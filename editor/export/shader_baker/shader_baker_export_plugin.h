@@ -137,12 +137,21 @@ protected:
 		Vector<PackedByteArray> variant_data;
 	};
 
+public:
+	enum ProfileBucket {
+		PROFILE_BUCKET_SHARED = 0,
+		PROFILE_BUCKET_HIGH = 1,
+		PROFILE_BUCKET_COMPACT = 2,
+	};
+
+protected:
 	struct ShaderGroupItem {
 		String cache_path;
 		LocalVector<int> variants;
 		LocalVector<WorkerThreadPool::TaskID> variant_tasks;
 		// Shipped in the lazily loaded extras rather than with the startup shaders.
 		bool extras = false;
+		ProfileBucket profile_bucket = PROFILE_BUCKET_SHARED;
 	};
 
 	// A variant whose stages have been compiled to SPIR-V but whose container
@@ -156,6 +165,7 @@ public:
 	struct SeparatePackFile {
 		String path;
 		Vector<uint8_t> data;
+		ProfileBucket profile_bucket = PROFILE_BUCKET_SHARED;
 	};
 
 protected:
@@ -191,6 +201,7 @@ protected:
 	// Cache directory names (group hashes) of the groups left out, so cache files
 	// a previous export baked for them are not shipped again from file_cache.
 	HashSet<String> pruned_group_dirs;
+	HashMap<String, ProfileBucket> group_dir_profile_buckets;
 	uint32_t pruned_group_count = 0;
 	uint32_t tasks_processed = 0;
 	uint32_t tasks_total = 0;

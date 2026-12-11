@@ -703,7 +703,17 @@ Error ProjectSettings::_setup(const String &p_path, const String &p_main_pack, b
 	// Attempt with a user-defined main pack first
 	auto load_shader_pack_beside = [&](const String &p_pack_path) {
 		if (p_pack_path.get_extension() == "pck") {
-			_load_resource_pack(p_pack_path.get_basename() + ".shaders.pck", false, 0, true);
+			const String base = p_pack_path.get_basename();
+			const String side_packs[] = {
+				base + ".shaders.pck",
+				base + ".shaders_high.pck",
+				base + ".shaders_compact.pck",
+			};
+			for (const String &side_pack : side_packs) {
+				if (FileAccess::exists(side_pack)) {
+					_load_resource_pack(side_pack, false, 0, true);
+				}
+			}
 		}
 	};
 

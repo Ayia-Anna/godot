@@ -286,6 +286,22 @@ const InternalConfig = function (initConfig) { // eslint-disable-line no-unused-
 		 */
 		shaderPack: null,
 		/**
+		 * Optional High-48 WebGPU binding-profile shader pack (``<name>.shaders_high.pck``).
+		 *
+		 * @ignore
+		 * @export
+		 * @type {?string}
+		 */
+		shaderPackHigh: null,
+		/**
+		 * Optional Compact-16 WebGPU binding-profile shader pack (``<name>.shaders_compact.pck``).
+		 *
+		 * @ignore
+		 * @export
+		 * @type {?string}
+		 */
+		shaderPackCompact: null,
+		/**
 		 * Optional deferred shader cache extras archive (``<name>.shaders_extra.bin``) fetched after startup.
 		 *
 		 * @ignore

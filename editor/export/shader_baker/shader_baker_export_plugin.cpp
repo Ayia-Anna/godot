@@ -337,16 +337,18 @@ void ShaderBakerExportPlugin::_end_customize_resources() {
 
 	// Either the main pack (add_file), the platform's separate shader pack, or
 	// the lazily loaded extras.
-	auto ship_file = [&](const String &p_path, const PackedByteArray &p_bytes, bool p_extras) {
+	auto ship_file = [&](const String &p_path, const PackedByteArray &p_bytes, bool p_extras, ProfileBucket p_bucket) {
 		if (p_extras) {
 			SeparatePackFile file;
 			file.path = p_path;
 			file.data = p_bytes;
+			file.profile_bucket = p_bucket;
 			extras_pack_files.push_back(file);
 		} else if (separate_pack) {
 			SeparatePackFile file;
 			file.path = p_path;
 			file.data = p_bytes;
+			file.profile_bucket = p_bucket;
 			separate_pack_files.push_back(file);
 		} else {
 			add_file(p_path, p_bytes, false);
@@ -363,7 +365,7 @@ void ShaderBakerExportPlugin::_end_customize_resources() {
 			}
 
 			PackedByteArray cache_file_bytes = ShaderRD::save_shader_cache_bytes(group_item.variants, work_result.variant_data);
-			ship_file(shader_cache_user_dir.path_join(group_item.cache_path), cache_file_bytes, group_item.extras);
+			ship_file(shader_cache_user_dir.path_join(group_item.cache_path), cache_file_bytes, group_item.extras, group_item.profile_bucket);
 
 			String cache_file_path = shader_cache_export_path.path_join(group_item.cache_path);
 			if (!DirAccess::exists(cache_file_path)) {
@@ -393,7 +395,8 @@ void ShaderBakerExportPlugin::_end_customize_resources() {
 				if (!shader_paths_processed.has(cache_list_line) && !pruned_group_dirs.has(cache_group_dir)) {
 					PackedByteArray cache_file_bytes = FileAccess::get_file_as_bytes(shader_cache_export_path.path_join(cache_list_line));
 					if (!cache_file_bytes.is_empty()) {
-						ship_file(shader_cache_user_dir.path_join(cache_list_line), cache_file_bytes, deferred_group_dirs.has(cache_group_dir));
+						const ProfileBucket bucket = group_dir_profile_buckets.has(cache_group_dir) ? group_dir_profile_buckets[cache_group_dir] : PROFILE_BUCKET_SHARED;
+						ship_file(shader_cache_user_dir.path_join(cache_list_line), cache_file_bytes, deferred_group_dirs.has(cache_group_dir), bucket);
 					}
 				}
 
@@ -418,6 +421,7 @@ void ShaderBakerExportPlugin::_end_customize_resources() {
 
 	shader_paths_processed.clear();
 	pruned_group_dirs.clear();
+	group_dir_profile_buckets.clear();
 	deferred_group_dirs.clear();
 	pruned_group_count = 0;
 	shader_work_results.clear();
@@ -737,6 +741,7 @@ void ShaderBakerExportPlugin::_compute_unmet_group_requirements(const Ref<Editor
 	deferred_group_requirements = 0;
 	pruned_group_dirs.clear();
 	deferred_group_dirs.clear();
+	group_dir_profile_buckets.clear();
 	pruned_group_count = 0;
 
 	if (active_platform.is_valid()) {
@@ -857,9 +862,22 @@ void ShaderBakerExportPlugin::_customize_shader_version(ShaderRD *p_shader, RID 
 		shader_paths_processed.insert(cache_path);
 		groups_to_compile.insert(i);
 
-		group_items[i].extras = (p_shader->get_group_bake_requirements(i) & deferred_group_requirements) != 0;
+		const uint32_t group_reqs = p_shader->get_group_bake_requirements(i);
+		ProfileBucket bucket = PROFILE_BUCKET_SHARED;
+		if (group_reqs & ShaderRD::GROUP_BAKE_REQUIRES_COMPACT_BINDING_PROFILE) {
+			bucket = PROFILE_BUCKET_COMPACT;
+		} else if (group_reqs & ShaderRD::GROUP_BAKE_REQUIRES_HIGH_BINDING_PROFILE) {
+			bucket = PROFILE_BUCKET_HIGH;
+		}
+		group_items[i].profile_bucket = bucket;
+		const String group_dir = p_shader->get_group_cache_dir_name(i);
+		if (!group_dir.is_empty()) {
+			group_dir_profile_buckets[group_dir] = bucket;
+		}
+
+		group_items[i].extras = (group_reqs & deferred_group_requirements) != 0;
 		if (group_items[i].extras) {
-			deferred_group_dirs.insert(p_shader->get_group_cache_dir_name(i));
+			deferred_group_dirs.insert(group_dir);
 		}
 		group_items[i].cache_path = cache_path;
 		group_items[i].variants = p_shader->get_group_to_variants(i);

@@ -130,8 +130,45 @@ Error EditorExportPlatformWeb::_validate_template_manifest(const Ref<EditorExpor
 	return OK;
 }
 
-Error EditorExportPlatformWeb::_save_shader_pack(const String &p_path, bool &r_written) {
+static Error _write_shader_pck_file(const String &p_path, Vector<ShaderBakerExportPlugin::SeparatePackFile> &p_files, bool &r_written) {
 	r_written = false;
+	if (p_files.is_empty()) {
+		return OK;
+	}
+
+	struct ByPath {
+		bool operator()(const ShaderBakerExportPlugin::SeparatePackFile &p_a, const ShaderBakerExportPlugin::SeparatePackFile &p_b) const {
+			return p_a.path < p_b.path;
+		}
+	};
+	p_files.sort_custom<ByPath>();
+
+	Ref<PCKPacker> packer;
+	packer.instantiate();
+	Error err = packer->pck_start(p_path);
+	if (err != OK) {
+		return err;
+	}
+	for (const ShaderBakerExportPlugin::SeparatePackFile &file : p_files) {
+		err = packer->add_file_from_buffer(file.path, file.data);
+		if (err != OK) {
+			return err;
+		}
+	}
+	err = packer->flush(false);
+	if (err != OK) {
+		return err;
+	}
+
+	r_written = true;
+	print_verbose(vformat("Web export: wrote %d baked shader cache files to '%s'.", p_files.size(), p_path));
+	return OK;
+}
+
+Error EditorExportPlatformWeb::_save_shader_packs(const String &p_base_path, bool &r_shared_written, bool &r_high_written, bool &r_compact_written) {
+	r_shared_written = false;
+	r_high_written = false;
+	r_compact_written = false;
 #ifdef RD_ENABLED
 	Vector<ShaderBakerExportPlugin::SeparatePackFile> files;
 	for (const Ref<EditorExportPlugin> &plugin : EditorExport::get_singleton()->get_export_plugins()) {
@@ -144,32 +181,40 @@ Error EditorExportPlatformWeb::_save_shader_pack(const String &p_path, bool &r_w
 		return OK;
 	}
 
-	struct ByPath {
-		bool operator()(const ShaderBakerExportPlugin::SeparatePackFile &p_a, const ShaderBakerExportPlugin::SeparatePackFile &p_b) const {
-			return p_a.path < p_b.path;
-		}
-	};
-	files.sort_custom<ByPath>();
-
-	Ref<PCKPacker> packer;
-	packer.instantiate();
-	Error err = packer->pck_start(p_path);
-	if (err != OK) {
-		return err;
-	}
+	Vector<ShaderBakerExportPlugin::SeparatePackFile> shared_files;
+	Vector<ShaderBakerExportPlugin::SeparatePackFile> high_files;
+	Vector<ShaderBakerExportPlugin::SeparatePackFile> compact_files;
 	for (const ShaderBakerExportPlugin::SeparatePackFile &file : files) {
-		err = packer->add_file_from_buffer(file.path, file.data);
-		if (err != OK) {
-			return err;
+		if (file.profile_bucket == ShaderBakerExportPlugin::PROFILE_BUCKET_HIGH) {
+			high_files.push_back(file);
+		} else if (file.profile_bucket == ShaderBakerExportPlugin::PROFILE_BUCKET_COMPACT) {
+			compact_files.push_back(file);
+		} else {
+			shared_files.push_back(file);
 		}
 	}
-	err = packer->flush(false);
+
+	// Only split out profile-specific side packs when BOTH High and Compact profiles
+	// were baked (Auto dual-profile mode); single-profile exports stay in one .shaders.pck.
+	if (high_files.is_empty() || compact_files.is_empty()) {
+		shared_files.append_array(high_files);
+		shared_files.append_array(compact_files);
+		high_files.clear();
+		compact_files.clear();
+	}
+
+	Error err = _write_shader_pck_file(p_base_path + ".shaders.pck", shared_files, r_shared_written);
 	if (err != OK) {
 		return err;
 	}
-
-	r_written = true;
-	print_verbose(vformat("Web export: wrote %d baked shader cache files to '%s'.", files.size(), p_path));
+	err = _write_shader_pck_file(p_base_path + ".shaders_high.pck", high_files, r_high_written);
+	if (err != OK) {
+		return err;
+	}
+	err = _write_shader_pck_file(p_base_path + ".shaders_compact.pck", compact_files, r_compact_written);
+	if (err != OK) {
+		return err;
+	}
 #endif
 	return OK;
 }
@@ -320,6 +365,12 @@ void EditorExportPlatformWeb::_fix_html(Vector<uint8_t> &p_html, const Ref<Edito
 	config["fileSizes"] = p_file_sizes;
 	if (p_file_sizes.has(p_name + ".shaders.pck")) {
 		config["shaderPack"] = p_name + ".shaders.pck";
+	}
+	if (p_file_sizes.has(p_name + ".shaders_high.pck")) {
+		config["shaderPackHigh"] = p_name + ".shaders_high.pck";
+	}
+	if (p_file_sizes.has(p_name + ".shaders_compact.pck")) {
+		config["shaderPackCompact"] = p_name + ".shaders_compact.pck";
 	}
 	if (p_file_sizes.has(p_name + ".shaders_extra.bin")) {
 		config["shaderExtras"] = p_name + ".shaders_extra.bin";
@@ -775,15 +826,22 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
 		return error;
 	}
 
-	// Write separate baked shader pack and lazy extras archive if shader baker produced them.
+	// Write separate baked shader packs (shared + optional High/Compact profile packs) and lazy extras archive.
 	const String shader_pack_path = base_path + ".shaders.pck";
-	if (FileAccess::exists(shader_pack_path)) {
-		DirAccess::remove_absolute(shader_pack_path);
+	const String shader_pack_high_path = base_path + ".shaders_high.pck";
+	const String shader_pack_compact_path = base_path + ".shaders_compact.pck";
+	const String old_packs[3] = { shader_pack_path, shader_pack_high_path, shader_pack_compact_path };
+	for (const String &old_pack : old_packs) {
+		if (FileAccess::exists(old_pack)) {
+			DirAccess::remove_absolute(old_pack);
+		}
 	}
 	bool shader_pack_written = false;
-	error = _save_shader_pack(shader_pack_path, shader_pack_written);
+	bool shader_pack_high_written = false;
+	bool shader_pack_compact_written = false;
+	error = _save_shader_packs(base_path, shader_pack_written, shader_pack_high_written, shader_pack_compact_written);
 	if (error != OK) {
-		add_message(EXPORT_MESSAGE_ERROR, TTR("Export"), vformat(TTR("Could not write file: \"%s\"."), shader_pack_path));
+		add_message(EXPORT_MESSAGE_ERROR, TTR("Export"), vformat(TTR("Could not write shader pack files beside: \"%s\"."), shader_pack_path));
 		return error;
 	}
 
@@ -831,6 +889,18 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
 		f = FileAccess::open(shader_pack_path, FileAccess::READ);
 		if (f.is_valid()) {
 			file_sizes[shader_pack_path.get_file()] = (uint64_t)f->get_length();
+		}
+	}
+	if (shader_pack_high_written) {
+		f = FileAccess::open(shader_pack_high_path, FileAccess::READ);
+		if (f.is_valid()) {
+			file_sizes[shader_pack_high_path.get_file()] = (uint64_t)f->get_length();
+		}
+	}
+	if (shader_pack_compact_written) {
+		f = FileAccess::open(shader_pack_compact_path, FileAccess::READ);
+		if (f.is_valid()) {
+			file_sizes[shader_pack_compact_path.get_file()] = (uint64_t)f->get_length();
 		}
 	}
 	if (shader_extras_written) {

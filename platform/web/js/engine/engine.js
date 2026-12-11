@@ -223,6 +223,16 @@ const Engine = (function () {
 					if (me.config.shaderPack) {
 						pending.push(me.preloadFile(me.config.shaderPack, me.config.shaderPack));
 					}
+					if (me.config.renderingDriver === 'webgpu') {
+						const dev = me.config.preinitializedWebGPUDevice;
+						const devLimits = (dev && dev.limits) ? dev.limits : {};
+						const isHighProfile = (devLimits['maxSampledTexturesPerShaderStage'] || 16) >= 48
+							&& (devLimits['maxStorageBuffersPerShaderStage'] || 8) >= 10;
+						const profileShaderPack = isHighProfile ? me.config.shaderPackHigh : me.config.shaderPackCompact;
+						if (profileShaderPack) {
+							pending.push(me.preloadFile(profileShaderPack, profileShaderPack));
+						}
+					}
 					return Promise.all(pending).then(function () {
 						const started = me.start.apply(me);
 						if (me.config.shaderExtras) {

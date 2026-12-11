@@ -3728,6 +3728,7 @@ void GI::init(SkyRD *p_sky) {
 			preprocess_modes.push_back("\n#define MODE_OCCLUSION\n");
 			preprocess_modes.push_back("\n#define MODE_STORE\n");
 			sdfgi_shader.preprocess.initialize(preprocess_modes, _sdfgi_preprocess_defines());
+			sdfgi_shader.preprocess.set_group_bake_requirements(0, ShaderRD::GROUP_BAKE_REQUIRES_HIGH_BINDING_PROFILE);
 			sdfgi_shader.preprocess_shader = sdfgi_shader.preprocess.version_create();
 			for (int i = 0; i < SDFGIShader::PRE_PROCESS_MAX; i++) {
 				sdfgi_shader.preprocess_pipeline[i].create_compute_pipeline(sdfgi_shader.preprocess.version_get_shader(sdfgi_shader.preprocess_shader, i));
@@ -3740,6 +3741,7 @@ void GI::init(SkyRD *p_sky) {
 			direct_light_modes.push_back("\n#define MODE_PROCESS_STATIC\n");
 			direct_light_modes.push_back("\n#define MODE_PROCESS_DYNAMIC\n");
 			sdfgi_shader.direct_light.initialize(direct_light_modes, _sdfgi_direct_light_defines());
+			sdfgi_shader.direct_light.set_group_bake_requirements(0, ShaderRD::GROUP_BAKE_REQUIRES_HIGH_BINDING_PROFILE);
 			sdfgi_shader.direct_light_shader = sdfgi_shader.direct_light.version_create();
 			for (int i = 0; i < SDFGIShader::DIRECT_LIGHT_MODE_MAX; i++) {
 				sdfgi_shader.direct_light_pipeline[i].create_compute_pipeline(sdfgi_shader.direct_light.version_get_shader(sdfgi_shader.direct_light_shader, i));
@@ -3754,6 +3756,7 @@ void GI::init(SkyRD *p_sky) {
 			integrate_modes.push_back("\n#define MODE_SCROLL\n");
 			integrate_modes.push_back("\n#define MODE_SCROLL_STORE\n");
 			sdfgi_shader.integrate.initialize(integrate_modes, _sdfgi_integrate_defines());
+			sdfgi_shader.integrate.set_group_bake_requirements(0, ShaderRD::GROUP_BAKE_REQUIRES_HIGH_BINDING_PROFILE);
 			sdfgi_shader.integrate_shader = sdfgi_shader.integrate.version_create();
 
 			for (int i = 0; i < SDFGIShader::INTEGRATE_MODE_MAX; i++) {
@@ -3864,6 +3867,7 @@ void GI::init(SkyRD *p_sky) {
 			Vector<String> debug_modes;
 			debug_modes.push_back("");
 			sdfgi_shader.debug.initialize(debug_modes, defines);
+			sdfgi_shader.debug.set_group_bake_requirements(0, ShaderRD::GROUP_BAKE_REQUIRES_HIGH_BINDING_PROFILE);
 			sdfgi_shader.debug_shader = sdfgi_shader.debug.version_create();
 			sdfgi_shader.debug_shader_version = sdfgi_shader.debug.version_get_shader(sdfgi_shader.debug_shader, 0);
 			sdfgi_shader.debug_pipeline.create_compute_pipeline(sdfgi_shader.debug_shader_version);
@@ -3878,6 +3882,7 @@ void GI::init(SkyRD *p_sky) {
 			versions.push_back("\n#define MODE_VISIBILITY\n#define USE_MULTIVIEW\n");
 
 			sdfgi_shader.debug_probes.initialize(versions, defines);
+			sdfgi_shader.debug_probes.set_group_bake_requirements(0, ShaderRD::GROUP_BAKE_REQUIRES_HIGH_BINDING_PROFILE);
 
 			// TODO disable multiview versions if turned off
 
