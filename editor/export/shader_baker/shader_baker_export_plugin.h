@@ -110,6 +110,13 @@ public:
 	// arranges for the runtime to receive it.
 	virtual bool uses_lazy_shader_extras(const Ref<EditorExportPreset> &p_preset) const { return false; }
 
+	// Optional: binding-profile ShaderRD::GroupBakeRequirement bits this export
+	// cannot select (e.g. desktop platforms omit WebGPU Compact groups; WebGPU
+	// selects High+Compact, High Only, or Compact Only from the preset).
+	virtual uint32_t get_unmet_profile_bake_requirements(const Ref<EditorExportPreset> &p_preset) const {
+		return 1 << 10; // ShaderRD::GROUP_BAKE_REQUIRES_COMPACT_BINDING_PROFILE
+	}
+
 	virtual ~ShaderBakerExportPluginPlatform() {}
 };
 

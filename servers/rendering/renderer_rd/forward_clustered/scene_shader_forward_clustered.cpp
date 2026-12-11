@@ -297,6 +297,28 @@ uint16_t SceneShaderForwardClustered::ShaderData::_get_shader_version(PipelineVe
 		case PIPELINE_VERSION_DEPTH_PASS_WITH_SDF:
 			return ShaderVersion::SHADER_VERSION_DEPTH_PASS_WITH_SDF + ubershader_base;
 		case PIPELINE_VERSION_COLOR_PASS: {
+			if (SceneShaderForwardClustered::singleton->compact_layout) {
+				int compact_flags = 0;
+
+				if (p_ubershader) {
+					compact_flags |= (1 << 0);
+				}
+
+				if (p_color_pass_flags & PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR) {
+					compact_flags |= (1 << 1);
+				}
+
+				if (p_color_pass_flags & PIPELINE_COLOR_PASS_FLAG_LIGHTMAP) {
+					compact_flags |= (1 << 2);
+				}
+
+				if (p_color_pass_flags & PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS) {
+					compact_flags |= (1 << 3);
+				}
+
+				return ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + SHADER_COLOR_PASS_FLAG_COUNT + compact_flags;
+			}
+
 			int shader_flags = 0;
 
 			if (p_ubershader) {
@@ -680,10 +702,11 @@ void SceneShaderForwardClustered::_refresh_sdf_variant_defines() {
 	}
 }
 
-void SceneShaderForwardClustered::init(const String p_defines) {
+void SceneShaderForwardClustered::init(const String p_defines, bool p_compact_layout) {
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 
 	emulate_point_size = !RD::get_singleton()->has_feature(RD::SUPPORTS_POINT_SIZE);
+	compact_layout = p_compact_layout;
 
 	depth_prepass_enabled = GLOBAL_GET("rendering/driver/depth_prepass/enable");
 
@@ -721,14 +744,14 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 
 		for (uint32_t ubershader = 0; ubershader < 2; ubershader++) {
 			const String base_define = ubershader ? "\n#define UBERSHADER\n" : "";
-			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_BASE, base_define + "\n#define MODE_RENDER_DEPTH\n", true)); // SHADER_VERSION_DEPTH_PASS
-			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_BASE, base_define + "\n#define MODE_RENDER_DEPTH\n#define MODE_DUAL_PARABOLOID\n", true)); // SHADER_VERSION_DEPTH_PASS_DP
-			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_BASE, base_define + "\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n", true)); // SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS
-			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_ADVANCED, base_define + "\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n#define MODE_RENDER_VOXEL_GI\n", false)); // SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI
+			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_DEPTH_BASE, base_define + "\n#define MODE_RENDER_DEPTH\n", true)); // SHADER_VERSION_DEPTH_PASS
+			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_DEPTH_BASE, base_define + "\n#define MODE_RENDER_DEPTH\n#define MODE_DUAL_PARABOLOID\n", true)); // SHADER_VERSION_DEPTH_PASS_DP
+			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_DEPTH_BASE, base_define + "\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n", true)); // SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS
+			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_DEPTH_ADVANCED, base_define + "\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n#define MODE_RENDER_VOXEL_GI\n", false)); // SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI
 			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MULTIVIEW, base_define + "\n#define USE_MULTIVIEW\n#define MODE_RENDER_DEPTH\n", false)); // SHADER_VERSION_DEPTH_PASS_MULTIVIEW
 			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MULTIVIEW, base_define + "\n#define USE_MULTIVIEW\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n", false)); // SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_MULTIVIEW
 			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_ADVANCED_MULTIVIEW, base_define + "\n#define USE_MULTIVIEW\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n#define MODE_RENDER_VOXEL_GI\n", false)); // SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI_MULTIVIEW
-			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_ADVANCED, base_define + "\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_MATERIAL\n", false)); // SHADER_VERSION_DEPTH_PASS_WITH_MATERIAL
+			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_DEPTH_ADVANCED, base_define + "\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_MATERIAL\n", false)); // SHADER_VERSION_DEPTH_PASS_WITH_MATERIAL
 			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_ADVANCED, _sdf_variant_define(base_define), false)); // SHADER_VERSION_DEPTH_PASS_WITH_SDF
 		}
 
@@ -760,22 +783,47 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 				group = SHADER_GROUP_MULTIVIEW;
 			}
 
-			shader_versions.push_back(ShaderRD::VariantDefine(group, version, false));
+			bool default_enabled = (group == SHADER_GROUP_BASE) && !compact_layout;
+			shader_versions.push_back(ShaderRD::VariantDefine(group, version, default_enabled));
+		}
+
+		// Compact (16-texture / 8-SSBO) color pass variants for WebGPU Core baseline adapters.
+		Vector<String> compact_color_pass_flags = {
+			"\n#define UBERSHADER\n",
+			"\n#define MODE_SEPARATE_SPECULAR\n",
+			"\n#define USE_LIGHTMAP\n",
+			"\n#define MOTION_VECTORS\n",
+		};
+		for (int i = 0; i < SHADER_COMPACT_COLOR_PASS_FLAG_COUNT; i++) {
+			String version = "\n#define WEBGPU_COMPACT_LAYOUT\n";
+			for (int j = 0; (1 << j) < SHADER_COMPACT_COLOR_PASS_FLAG_COUNT; j += 1) {
+				if ((1 << j) & i) {
+					version += compact_color_pass_flags[j];
+				}
+			}
+			bool advanced_group = (i & (1 << 1)) || (i & (1 << 2)) || (i & (1 << 3));
+			ShaderGroup group = advanced_group ? SHADER_GROUP_COMPACT_ADVANCED : SHADER_GROUP_COMPACT_BASE;
+			bool default_enabled = (group == SHADER_GROUP_COMPACT_BASE) && compact_layout;
+			shader_versions.push_back(ShaderRD::VariantDefine(group, version, default_enabled));
 		}
 
 		Vector<uint64_t> dynamic_buffers;
 		dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));
 		shader.initialize(shader_versions, p_defines, Vector<RD::PipelineImmutableSampler>(), dynamic_buffers);
-		shader.set_group_bake_requirements(SHADER_GROUP_ADVANCED, ShaderRD::GROUP_BAKE_REQUIRES_ADVANCED);
-		shader.set_group_bake_requirements(SHADER_GROUP_MULTIVIEW, ShaderRD::GROUP_BAKE_REQUIRES_XR);
-		shader.set_group_bake_requirements(SHADER_GROUP_ADVANCED_MULTIVIEW, ShaderRD::GROUP_BAKE_REQUIRES_ADVANCED | ShaderRD::GROUP_BAKE_REQUIRES_XR);
+		shader.set_group_bake_requirements(SHADER_GROUP_DEPTH_ADVANCED, ShaderRD::GROUP_BAKE_REQUIRES_ADVANCED);
+		shader.set_group_bake_requirements(SHADER_GROUP_BASE, ShaderRD::GROUP_BAKE_REQUIRES_HIGH_BINDING_PROFILE);
+		shader.set_group_bake_requirements(SHADER_GROUP_ADVANCED, ShaderRD::GROUP_BAKE_REQUIRES_ADVANCED | ShaderRD::GROUP_BAKE_REQUIRES_HIGH_BINDING_PROFILE);
+		shader.set_group_bake_requirements(SHADER_GROUP_MULTIVIEW, ShaderRD::GROUP_BAKE_REQUIRES_XR | ShaderRD::GROUP_BAKE_REQUIRES_HIGH_BINDING_PROFILE);
+		shader.set_group_bake_requirements(SHADER_GROUP_ADVANCED_MULTIVIEW, ShaderRD::GROUP_BAKE_REQUIRES_ADVANCED | ShaderRD::GROUP_BAKE_REQUIRES_XR | ShaderRD::GROUP_BAKE_REQUIRES_HIGH_BINDING_PROFILE);
+		shader.set_group_bake_requirements(SHADER_GROUP_COMPACT_BASE, ShaderRD::GROUP_BAKE_REQUIRES_COMPACT_BINDING_PROFILE);
+		shader.set_group_bake_requirements(SHADER_GROUP_COMPACT_ADVANCED, ShaderRD::GROUP_BAKE_REQUIRES_ADVANCED | ShaderRD::GROUP_BAKE_REQUIRES_COMPACT_BINDING_PROFILE);
 
 		// The SDF variant's defines come from device capabilities, so the shader
 		// baker has to be able to recompute them for the export target rather than
 		// bake the editor's flavor. See TASKS.md Task 31.
 		ShaderRD::add_general_defines_refresh_callback(&SceneShaderForwardClustered::_refresh_sdf_variant_defines);
 
-		if (RendererCompositorRD::get_singleton()->is_xr_enabled()) {
+		if (!compact_layout && RendererCompositorRD::get_singleton()->is_xr_enabled()) {
 			shader.enable_group(SHADER_GROUP_MULTIVIEW);
 		}
 	}
@@ -1118,10 +1166,18 @@ void SceneShaderForwardClustered::set_default_specialization(const ShaderSpecial
 }
 
 void SceneShaderForwardClustered::enable_multiview_shader_group() {
+	if (compact_layout) {
+		return;
+	}
 	shader.enable_group(SHADER_GROUP_MULTIVIEW);
 }
 
 void SceneShaderForwardClustered::enable_advanced_shader_group(bool p_needs_multiview) {
+	shader.enable_group(SHADER_GROUP_DEPTH_ADVANCED);
+	if (compact_layout) {
+		shader.enable_group(SHADER_GROUP_COMPACT_ADVANCED);
+		return;
+	}
 	if (p_needs_multiview || RendererCompositorRD::get_singleton()->is_xr_enabled()) {
 		shader.enable_group(SHADER_GROUP_ADVANCED_MULTIVIEW);
 	}
@@ -1129,10 +1185,16 @@ void SceneShaderForwardClustered::enable_advanced_shader_group(bool p_needs_mult
 }
 
 bool SceneShaderForwardClustered::is_multiview_shader_group_enabled() const {
+	if (compact_layout) {
+		return false;
+	}
 	return shader.is_group_enabled(SHADER_GROUP_MULTIVIEW);
 }
 
 bool SceneShaderForwardClustered::is_advanced_shader_group_enabled(bool p_multiview) const {
+	if (compact_layout) {
+		return shader.is_group_enabled(SHADER_GROUP_COMPACT_ADVANCED);
+	}
 	if (p_multiview) {
 		return shader.is_group_enabled(SHADER_GROUP_ADVANCED_MULTIVIEW);
 	} else {

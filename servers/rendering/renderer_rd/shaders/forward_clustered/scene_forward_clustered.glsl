@@ -1618,11 +1618,20 @@ void fragment_shader(in SceneData scene_data) {
 				if (decals.data[decal_index].albedo_rect != vec4(0.0)) {
 					//has albedo
 					vec4 decal_albedo;
+#ifdef WEBGPU_COMPACT_LAYOUT
+					if (sc_decal_use_mipmaps()) {
+						decal_albedo = textureGrad(sampler2D(decal_atlas, decal_sampler), uv_local.xz * decals.data[decal_index].albedo_rect.zw + decals.data[decal_index].albedo_rect.xy, ddx * decals.data[decal_index].albedo_rect.zw, ddy * decals.data[decal_index].albedo_rect.zw);
+					} else {
+						decal_albedo = textureLod(sampler2D(decal_atlas, decal_sampler), uv_local.xz * decals.data[decal_index].albedo_rect.zw + decals.data[decal_index].albedo_rect.xy, 0.0);
+					}
+					decal_albedo.rgb = webgpu_srgb_to_linear(decal_albedo.rgb);
+#else
 					if (sc_decal_use_mipmaps()) {
 						decal_albedo = textureGrad(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * decals.data[decal_index].albedo_rect.zw + decals.data[decal_index].albedo_rect.xy, ddx * decals.data[decal_index].albedo_rect.zw, ddy * decals.data[decal_index].albedo_rect.zw);
 					} else {
 						decal_albedo = textureLod(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * decals.data[decal_index].albedo_rect.zw + decals.data[decal_index].albedo_rect.xy, 0.0);
 					}
+#endif
 					decal_albedo *= decals.data[decal_index].modulate;
 					decal_albedo.a *= fade;
 					albedo = mix(albedo, decal_albedo.rgb, decal_albedo.a * decals.data[decal_index].albedo_mix);
@@ -1657,11 +1666,21 @@ void fragment_shader(in SceneData scene_data) {
 
 				if (decals.data[decal_index].emission_rect != vec4(0.0)) {
 					//emission is additive, so its independent from albedo
+#ifdef WEBGPU_COMPACT_LAYOUT
+					vec3 decal_emission;
+					if (sc_decal_use_mipmaps()) {
+						decal_emission = textureGrad(sampler2D(decal_atlas, decal_sampler), uv_local.xz * decals.data[decal_index].emission_rect.zw + decals.data[decal_index].emission_rect.xy, ddx * decals.data[decal_index].emission_rect.zw, ddy * decals.data[decal_index].emission_rect.zw).xyz;
+					} else {
+						decal_emission = textureLod(sampler2D(decal_atlas, decal_sampler), uv_local.xz * decals.data[decal_index].emission_rect.zw + decals.data[decal_index].emission_rect.xy, 0.0).xyz;
+					}
+					emission += webgpu_srgb_to_linear(decal_emission) * decals.data[decal_index].modulate.rgb * decals.data[decal_index].emission_energy * fade;
+#else
 					if (sc_decal_use_mipmaps()) {
 						emission += textureGrad(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * decals.data[decal_index].emission_rect.zw + decals.data[decal_index].emission_rect.xy, ddx * decals.data[decal_index].emission_rect.zw, ddy * decals.data[decal_index].emission_rect.zw).xyz * decals.data[decal_index].modulate.rgb * decals.data[decal_index].emission_energy * fade;
 					} else {
 						emission += textureLod(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * decals.data[decal_index].emission_rect.zw + decals.data[decal_index].emission_rect.xy, 0.0).xyz * decals.data[decal_index].modulate.rgb * decals.data[decal_index].emission_energy * fade;
 					}
+#endif
 				}
 			}
 		}
@@ -1825,6 +1844,7 @@ void fragment_shader(in SceneData scene_data) {
 #ifdef USE_LIGHTMAP
 
 	//lightmap
+#ifndef WEBGPU_COMPACT_LAYOUT
 	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_LIGHTMAP_CAPTURE)) { //has lightmap capture
 		uint index = instances.data[instance_index].gi_offset;
 
@@ -1851,9 +1871,15 @@ void fragment_shader(in SceneData scene_data) {
 								 c[4] * lightmap_captures.data[index].sh[8].rgb * (wnormal.x * wnormal.x - wnormal.y * wnormal.y)) *
 				scene_data.IBL_exposure_normalization;
 
-	} else if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_LIGHTMAP)) { // has actual lightmap
+	} else
+#endif
+	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_LIGHTMAP)) { // has actual lightmap
 		bool uses_sh = bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_SH_LIGHTMAP);
+#ifdef WEBGPU_COMPACT_LAYOUT
+		uint ofs = 0u;
+#else
 		uint ofs = instances.data[instance_index].gi_offset & 0xFFFF;
+#endif
 		uint slice = instances.data[instance_index].gi_offset >> 16;
 		vec3 uvw;
 		uvw.xy = uv2 * instances.data[instance_index].lightmap_uv_scale.zw + instances.data[instance_index].lightmap_uv_scale.xy;
@@ -1956,6 +1982,7 @@ void fragment_shader(in SceneData scene_data) {
 	}
 #else
 
+#ifndef WEBGPU_COMPACT_LAYOUT
 	if (sc_use_forward_gi() && bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_SDFGI)) { //has lightmap capture
 
 		//make vertex orientation the world one, but still align to camera
@@ -2062,11 +2089,13 @@ void fragment_shader(in SceneData scene_data) {
 		indirect_specular_light = spec_accum.rgb;
 		ambient_light = amb_accum.rgb;
 	}
+#endif // !WEBGPU_COMPACT_LAYOUT
 
 	if (!sc_use_forward_gi() && bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_GI_BUFFERS)) { //use GI buffers
 
 		vec2 coord;
 
+#ifndef WEBGPU_COMPACT_LAYOUT
 		if (implementation_data.gi_upscale_for_msaa) {
 			vec2 base_coord = screen_uv;
 			vec2 closest_coord = base_coord;
@@ -2095,6 +2124,9 @@ void fragment_shader(in SceneData scene_data) {
 		} else {
 			coord = screen_uv;
 		}
+#else
+		coord = screen_uv;
+#endif
 
 #ifdef USE_MULTIVIEW
 		vec4 buffer_ambient = textureLod(sampler2DArray(ambient_buffer, SAMPLER_LINEAR_CLAMP), vec3(coord, ViewIndex), 0.0);
@@ -2281,6 +2313,7 @@ void fragment_shader(in SceneData scene_data) {
 #endif // SPECULAR_OCCLUSION_DISABLED
 		ambient_light *= albedo.rgb;
 
+#ifndef WEBGPU_COMPACT_LAYOUT
 		if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_SSIL)) {
 #ifdef USE_MULTIVIEW
 			vec4 ssil = textureLod(sampler2DArray(ssil_buffer, SAMPLER_LINEAR_CLAMP), vec3(screen_uv, ViewIndex), 0.0);
@@ -2290,12 +2323,14 @@ void fragment_shader(in SceneData scene_data) {
 			ambient_light *= 1.0 - ssil.a;
 			ambient_light += ssil.rgb * albedo.rgb;
 		}
+#endif
 
 		//process ssr
 		if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_SSR)) {
 			bool resolve_ssr = bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_RESOLVE_SSR);
 
 			float ssr_mip_level = 0.0;
+#ifndef WEBGPU_COMPACT_LAYOUT
 			if (resolve_ssr) {
 #ifdef USE_MULTIVIEW
 				ssr_mip_level = textureLod(sampler2DArray(ssr_mip_level_buffer, SAMPLER_NEAREST_CLAMP), vec3(screen_uv, ViewIndex), 0.0).x;
@@ -2305,6 +2340,7 @@ void fragment_shader(in SceneData scene_data) {
 
 				ssr_mip_level *= 14.0;
 			}
+#endif
 
 #ifdef USE_MULTIVIEW
 			vec4 ssr = textureLod(sampler2DArray(ssr_buffer, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(screen_uv, ViewIndex), ssr_mip_level);
@@ -2395,7 +2431,7 @@ void fragment_shader(in SceneData scene_data) {
 
 		float shadowmask = 1.0;
 
-#ifdef USE_LIGHTMAP
+#if defined(USE_LIGHTMAP) && !defined(WEBGPU_COMPACT_LAYOUT)
 		uint shadowmask_mode = LIGHTMAP_SHADOWMASK_MODE_NONE;
 
 		if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_LIGHTMAP)) {
@@ -2416,7 +2452,7 @@ void fragment_shader(in SceneData scene_data) {
 		}
 
 		if (shadowmask_mode != LIGHTMAP_SHADOWMASK_MODE_ONLY) {
-#endif // USE_LIGHTMAP
+#endif // USE_LIGHTMAP && !WEBGPU_COMPACT_LAYOUT
 
 #ifdef USE_VERTEX_LIGHTING
 			// Only process the first light's shadow for vertex lighting.
@@ -2622,7 +2658,7 @@ void fragment_shader(in SceneData scene_data) {
 						}
 					}
 
-#ifdef USE_LIGHTMAP
+#if defined(USE_LIGHTMAP) && !defined(WEBGPU_COMPACT_LAYOUT)
 					if (shadowmask_mode == LIGHTMAP_SHADOWMASK_MODE_REPLACE) {
 						shadow = mix(shadow, shadowmask, smoothstep(directional_lights.data[i].fade_from, directional_lights.data[i].fade_to, vertex.z)); //done with negative values for performance
 					} else if (shadowmask_mode == LIGHTMAP_SHADOWMASK_MODE_OVERLAY) {
@@ -2630,7 +2666,7 @@ void fragment_shader(in SceneData scene_data) {
 					} else {
 #endif
 						shadow = mix(shadow, 1.0, smoothstep(directional_lights.data[i].fade_from, directional_lights.data[i].fade_to, vertex.z)); //done with negative values for performance
-#ifdef USE_LIGHTMAP
+#if defined(USE_LIGHTMAP) && !defined(WEBGPU_COMPACT_LAYOUT)
 					}
 #endif
 
@@ -2641,6 +2677,7 @@ void fragment_shader(in SceneData scene_data) {
 
 #undef BIAS_FUNC
 
+#ifndef WEBGPU_COMPACT_LAYOUT
 					//process sscs
 					if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_SSCS) && directional_lights.data[i].sscs_index != 0xFFFFFFFF) {
 #ifdef USE_MULTIVIEW
@@ -2652,6 +2689,7 @@ void fragment_shader(in SceneData scene_data) {
 
 						shadow = min(shadow, sscs_shadow);
 					}
+#endif
 				} // shadows
 
 				if (i < 4) {
@@ -2661,7 +2699,7 @@ void fragment_shader(in SceneData scene_data) {
 				}
 			}
 
-#ifdef USE_LIGHTMAP
+#if defined(USE_LIGHTMAP) && !defined(WEBGPU_COMPACT_LAYOUT)
 		} else { // shadowmask_mode == LIGHTMAP_SHADOWMASK_MODE_ONLY
 
 #ifdef USE_VERTEX_LIGHTING
@@ -2671,7 +2709,7 @@ void fragment_shader(in SceneData scene_data) {
 
 			shadow0 |= uint(clamp(shadowmask * 255.0, 0.0, 255.0));
 		}
-#endif // USE_LIGHTMAP
+#endif // USE_LIGHTMAP && !WEBGPU_COMPACT_LAYOUT
 
 #endif // SHADOWS_DISABLED
 
@@ -2926,6 +2964,7 @@ void fragment_shader(in SceneData scene_data) {
 		}
 	}
 
+#ifndef WEBGPU_COMPACT_LAYOUT
 	if (sc_cluster_has_area_light()) { // area lights
 
 		uint cluster_area_offset = cluster_offset + implementation_data.cluster_type_size * 2;
@@ -2986,6 +3025,7 @@ void fragment_shader(in SceneData scene_data) {
 			}
 		}
 	}
+#endif // !WEBGPU_COMPACT_LAYOUT
 #endif // !USE_VERTEX_LIGHTING
 #endif //!defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED)
 

@@ -739,6 +739,10 @@ void ShaderBakerExportPlugin::_compute_unmet_group_requirements(const Ref<Editor
 	deferred_group_dirs.clear();
 	pruned_group_count = 0;
 
+	if (active_platform.is_valid()) {
+		unmet_group_requirements |= active_platform->get_unmet_profile_bake_requirements(p_preset);
+	}
+
 	// Only with a capability override: without one the bake already covers just
 	// the groups the editor has enabled, and the target answers are the editor's.
 	if (!RD::get_singleton()->shader_bake_feature_override_is_active() || active_platform.is_null() || !active_platform->uses_variant_pruning(p_preset)) {

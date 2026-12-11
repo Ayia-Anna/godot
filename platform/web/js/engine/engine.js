@@ -209,7 +209,7 @@ const Engine = (function () {
 				const me = this;
 				let webgpuReady = Promise.resolve();
 				if (me.config.renderingDriver === 'webgpu' && !me.config.preinitializedWebGPUDevice) {
-					webgpuReady = Engine.requestWebGPUDevice(undefined, undefined, me.config.webgpuFallbackPolicy || 'allow_mobile').then(function (device) {
+					webgpuReady = Engine.requestWebGPUDevice(undefined, undefined, me.config.webgpuFallbackPolicy || 'allow_mobile', me.config.webgpuBindingProfile || 'auto').then(function (device) {
 						me.config.preinitializedWebGPUDevice = device;
 						if (typeof (me.config.onWebGPUDeviceLost) === 'function') {
 							device.lost.then(function (info) {
@@ -340,20 +340,24 @@ const Engine = (function () {
 	 * @param {!GPURequestAdapterOptions=} adapterOptions Optional adapter options.
 	 * @param {!GPUDeviceDescriptor=} deviceDescriptor Optional device descriptor.
 	 * @param {string=} fallbackPolicy Optional fallback policy (``'allow_mobile'``, ``'strict_forward_plus'``, ``'webgl_redirect'``).
+	 * @param {string=} bindingProfile Optional binding profile (``'auto'``, ``'high'``, ``'compact'``).
 	 * @returns {!Promise<!GPUDevice>} A promise resolving to the GPU device.
 	 * @function Engine.requestWebGPUDevice
 	 */
-	Engine.requestWebGPUDevice = function (adapterOptions, deviceDescriptor, fallbackPolicy) {
+	Engine.requestWebGPUDevice = function (adapterOptions, deviceDescriptor, fallbackPolicy, bindingProfile) {
 		if (typeof navigator === 'undefined' || !navigator.gpu) {
 			return Promise.reject(new Error(
 				'WebGPU is not supported in this browser.\n'
 				+ 'Try using a recent version of Chrome, Edge, Firefox, or Safari 26+.'
 			));
 		}
-		let forcedProfile = '';
+		let forcedProfile = (bindingProfile === 'compact') ? 'compact' : '';
 		try {
 			if (typeof window !== 'undefined' && window.location && window.location.search) {
-				forcedProfile = new URLSearchParams(window.location.search).get('webgpu_profile') || '';
+				const queryProfile = new URLSearchParams(window.location.search).get('webgpu_profile') || '';
+				if (queryProfile) {
+					forcedProfile = queryProfile;
+				}
 			}
 		} catch (e) { /* Ignore malformed query */ }
 		return navigator.gpu.requestAdapter(adapterOptions || {
@@ -368,12 +372,15 @@ const Engine = (function () {
 			const effectiveMaxTextures = forcedProfile === 'compact'
 				? 16
 				: (adapterLimits['maxSampledTexturesPerShaderStage'] || 16);
-			const profile = effectiveMaxTextures >= 48 ? 'high' : 'compact';
+			const effectiveMaxStorageBuffers = forcedProfile === 'compact'
+				? 8
+				: (adapterLimits['maxStorageBuffersPerShaderStage'] || 8);
+			const profile = (effectiveMaxTextures >= 48 && effectiveMaxStorageBuffers >= 10) ? 'high' : 'compact';
 
-			if (fallbackPolicy === 'strict_forward_plus' && effectiveMaxTextures < 48) {
+			if (fallbackPolicy === 'strict_forward_plus' && (effectiveMaxTextures < 48 || effectiveMaxStorageBuffers < 10)) {
 				return Promise.reject(new Error(
-					'Forward+ WebGPU requires at least 48 sampled textures per shader stage, '
-					+ `but this device only provides ${effectiveMaxTextures} (profile=${profile}).`
+					'Forward+ WebGPU requires at least 48 sampled textures and 10 storage buffers per shader stage, '
+					+ `but this device provides ${effectiveMaxTextures} textures and ${effectiveMaxStorageBuffers} storage buffers (profile=${profile}).`
 				));
 			}
 
@@ -409,6 +416,22 @@ const Engine = (function () {
 				desc.requiredLimits['maxStorageBuffersPerShaderStage'] = 8;
 				desc.requiredLimits['maxStorageTexturesPerShaderStage'] = 4;
 				desc.requiredLimits['maxComputeInvocationsPerWorkgroup'] = 256;
+				const compactPassthroughLimits = [
+					'maxStorageBufferBindingSize',
+					'maxBufferSize',
+					'maxUniformBufferBindingSize',
+					'maxTextureDimension1D',
+					'maxTextureDimension2D',
+					'maxTextureDimension3D',
+					'maxTextureArrayLayers',
+					'maxColorAttachmentBytesPerSample',
+				];
+				for (let li = 0; li < compactPassthroughLimits.length; li++) {
+					const key = compactPassthroughLimits[li];
+					if (adapterLimits[key] !== undefined && desc.requiredLimits[key] === undefined) {
+						desc.requiredLimits[key] = adapterLimits[key];
+					}
+				}
 			} else {
 				const limitsToRequest = [
 					'maxStorageBuffersPerShaderStage',
@@ -442,7 +465,7 @@ const Engine = (function () {
 				}
 			}
 			return adapter.requestDevice(desc).then(function (device) {
-				console.log(`[Godot] WebGPU device negotiated (profile=${profile}, maxSampledTexturesPerShaderStage=${device.limits['maxSampledTexturesPerShaderStage']}, maxStorageTexturesPerShaderStage=${device.limits['maxStorageTexturesPerShaderStage']})`); // eslint-disable-line no-console
+				console.log(`[Godot] WebGPU device negotiated (profile=${profile}, maxSampledTexturesPerShaderStage=${device.limits['maxSampledTexturesPerShaderStage']}, maxStorageBuffersPerShaderStage=${device.limits['maxStorageBuffersPerShaderStage']}, maxStorageTexturesPerShaderStage=${device.limits['maxStorageTexturesPerShaderStage']})`); // eslint-disable-line no-console
 				device.lost.then(function (info) {
 					const reason = info.reason || 'unknown';
 					const msg = info.message || '';

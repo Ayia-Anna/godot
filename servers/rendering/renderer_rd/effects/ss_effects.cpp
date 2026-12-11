@@ -64,10 +64,18 @@ SSEffects::SSEffects() {
 
 		ss_effects.downsample_shader.initialize(downsampler_modes);
 
+		// SS_EFFECTS_DOWNSAMPLE_FULL_MIPS binds 5 writeonly storage images (dest_image0..4),
+		// which exceeds WebGPU Core's baseline limit of 4 storage textures per stage.
+		if (RD::get_singleton()->limit_get(RD::LIMIT_MAX_STORAGE_IMAGES_PER_UNIFORM_SET) < 5) {
+			ss_effects.downsample_shader.set_variant_enabled(SS_EFFECTS_DOWNSAMPLE_FULL_MIPS, false);
+		}
+
 		ss_effects.downsample_shader_version = ss_effects.downsample_shader.version_create();
 
 		for (int i = 0; i < SS_EFFECTS_MAX; i++) {
-			ss_effects.pipelines[i].create_compute_pipeline(ss_effects.downsample_shader.version_get_shader(ss_effects.downsample_shader_version, i));
+			if (ss_effects.downsample_shader.is_variant_enabled(i)) {
+				ss_effects.pipelines[i].create_compute_pipeline(ss_effects.downsample_shader.version_get_shader(ss_effects.downsample_shader_version, i));
+			}
 		}
 
 		ss_effects.gather_constants_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(SSEffectsGatherConstants));
@@ -568,7 +576,7 @@ void SSEffects::downsample_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uin
 		downsample_mode++;
 		use_half_size = true;
 	} else if (ssao_half_size != ssil_half_size) {
-		if (use_mips) {
+		if (use_mips && ss_effects.downsample_shader.is_variant_enabled(SS_EFFECTS_DOWNSAMPLE_FULL_MIPS)) {
 			downsample_mode = SS_EFFECTS_DOWNSAMPLE_FULL_MIPS;
 			use_full_mips = true;
 		} else {
@@ -1457,6 +1465,15 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 /* Screen Space Reflection */
 
 void SSEffects::ssr_set_half_size(bool p_half_size) {
+#ifdef WEBGPU_ENABLED
+	// Forward+ Compact profile omits ssr_mip_level_buffer (full-res SSR resolve) to stay
+	// within the 16 sampled textures/stage budget, so keep SSR on its half-size path.
+	if (RD::get_singleton()->limit_get(RD::LIMIT_MAX_TEXTURES_PER_SHADER_STAGE) < 48 ||
+			RD::get_singleton()->limit_get(RD::LIMIT_MAX_STORAGE_BUFFERS_PER_SHADER_STAGE) < 10) {
+		ssr_half_size = true;
+		return;
+	}
+#endif
 	ssr_half_size = p_half_size;
 }
 

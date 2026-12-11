@@ -295,6 +295,8 @@ public:
 		GROUP_BAKE_REQUIRES_NO_IMAGE_ATOMICS = 1 << 6,
 		GROUP_BAKE_REQUIRES_VULKAN_MEMORY_MODEL = 1 << 7,
 		GROUP_BAKE_REQUIRES_NO_VULKAN_MEMORY_MODEL = 1 << 8,
+		GROUP_BAKE_REQUIRES_HIGH_BINDING_PROFILE = 1 << 9, // Forward+ High 48-texture / 10+-SSBO color pass variants.
+		GROUP_BAKE_REQUIRES_COMPACT_BINDING_PROFILE = 1 << 10, // Forward+ Compact 16-texture / 8-SSBO color pass variants.
 	};
 	void set_group_bake_requirements(int p_group, uint32_t p_requirements);
 	uint32_t get_group_bake_requirements(int p_group) const;

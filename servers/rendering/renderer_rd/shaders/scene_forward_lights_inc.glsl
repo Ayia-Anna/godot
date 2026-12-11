@@ -698,7 +698,11 @@ void light_process_omni(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 		vec2 proj_uv = local_v.xy * atlas_rect.zw;
 
 		// Clamp the uv coordinates to prevent bleeding from neighboring decals.
+#ifdef WEBGPU_COMPACT_LAYOUT
+		vec2 texel_size = 1.0 / vec2(textureSize(sampler2D(decal_atlas, light_projector_sampler), 0));
+#else
 		vec2 texel_size = 1.0 / vec2(textureSize(sampler2D(decal_atlas_srgb, light_projector_sampler), 0));
+#endif
 		proj_uv = clamp(proj_uv, texel_size * 0.5, atlas_rect.zw - texel_size * 0.5);
 
 		if (sc_projector_use_mipmaps()) {
@@ -734,12 +738,23 @@ void light_process_omni(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 				proj_uv_ddy = local_v_ddy.xy * atlas_rect.zw - proj_uv;
 			}
 
+#ifdef WEBGPU_COMPACT_LAYOUT
+			vec4 proj = textureGrad(sampler2D(decal_atlas, light_projector_sampler), proj_uv + atlas_rect.xy, proj_uv_ddx, proj_uv_ddy);
+			proj.rgb = webgpu_srgb_to_linear(proj.rgb);
+			color *= proj.rgb * proj.a;
+		} else {
+			vec4 proj = textureLod(sampler2D(decal_atlas, light_projector_sampler), proj_uv + atlas_rect.xy, 0.0);
+			proj.rgb = webgpu_srgb_to_linear(proj.rgb);
+			color *= proj.rgb * proj.a;
+		}
+#else
 			vec4 proj = textureGrad(sampler2D(decal_atlas_srgb, light_projector_sampler), proj_uv + atlas_rect.xy, proj_uv_ddx, proj_uv_ddy);
 			color *= proj.rgb * proj.a;
 		} else {
 			vec4 proj = textureLod(sampler2D(decal_atlas_srgb, light_projector_sampler), proj_uv + atlas_rect.xy, 0.0);
 			color *= proj.rgb * proj.a;
 		}
+#endif
 	}
 
 	vec3 light_rel_vec_norm = light_rel_vec / light_length;
@@ -937,12 +952,23 @@ void light_process_spot(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 			splane_ddy /= splane_ddy.w;
 			vec2 proj_uv_ddy = splane_ddy.xy * spot_lights.data[idx].projector_rect.zw - proj_uv;
 
+#ifdef WEBGPU_COMPACT_LAYOUT
+			vec4 proj = textureGrad(sampler2D(decal_atlas, light_projector_sampler), proj_uv + spot_lights.data[idx].projector_rect.xy, proj_uv_ddx, proj_uv_ddy);
+			proj.rgb = webgpu_srgb_to_linear(proj.rgb);
+			color *= proj.rgb * proj.a;
+		} else {
+			vec4 proj = textureLod(sampler2D(decal_atlas, light_projector_sampler), proj_uv + spot_lights.data[idx].projector_rect.xy, 0.0);
+			proj.rgb = webgpu_srgb_to_linear(proj.rgb);
+			color *= proj.rgb * proj.a;
+		}
+#else
 			vec4 proj = textureGrad(sampler2D(decal_atlas_srgb, light_projector_sampler), proj_uv + spot_lights.data[idx].projector_rect.xy, proj_uv_ddx, proj_uv_ddy);
 			color *= proj.rgb * proj.a;
 		} else {
 			vec4 proj = textureLod(sampler2D(decal_atlas_srgb, light_projector_sampler), proj_uv + spot_lights.data[idx].projector_rect.xy, 0.0);
 			color *= proj.rgb * proj.a;
 		}
+#endif
 	}
 
 	light_compute(normal, hvec3(light_rel_vec_norm), eye_vec, size, hvec3(color), false, spot_attenuation * shadow, f0, roughness, metallic, half(spot_lights.data[idx].specular_amount), albedo, alpha, screen_uv, energy_compensation,

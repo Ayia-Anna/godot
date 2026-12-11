@@ -386,8 +386,15 @@ RendererCompositorRD::RendererCompositorRD() {
 
 	String rendering_method = OS::get_singleton()->get_current_rendering_method();
 	uint64_t textures_per_stage = RD::get_singleton()->limit_get(RD::LIMIT_MAX_TEXTURES_PER_SHADER_STAGE);
+	uint64_t storage_buffers_per_stage = RD::get_singleton()->limit_get(RD::LIMIT_MAX_STORAGE_BUFFERS_PER_SHADER_STAGE);
+	bool supports_compact_forward_plus = false;
+#ifdef WEBGPU_ENABLED
+	// Forward+ ships a Compact 16-texture / 8-storage-buffer binding profile for WebGPU Core baseline adapters,
+	// so devices below 48 textures/stage still run real RenderForwardClustered instead of falling back to Mobile.
+	supports_compact_forward_plus = (textures_per_stage >= 16 && storage_buffers_per_stage >= 8);
+#endif
 
-	if (rendering_method == "mobile" || textures_per_stage < 48) {
+	if (rendering_method == "mobile" || ((textures_per_stage < 48 || storage_buffers_per_stage < 10) && !supports_compact_forward_plus)) {
 		if (rendering_method == "forward_plus") {
 			WARN_PRINT_ONCE("Platform supports less than 48 textures per stage which is less than required by the Clustered renderer. Attempting to fallback to the Mobile renderer.");
 		}

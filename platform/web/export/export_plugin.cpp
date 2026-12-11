@@ -345,6 +345,16 @@ void EditorExportPlatformWeb::_fix_html(Vector<uint8_t> &p_html, const Ref<Edito
 		} else {
 			config["webgpuFallbackPolicy"] = "allow_mobile";
 		}
+		if (p_preset->has("shader_baker/webgpu_binding_profiles")) {
+			const int profile_mode = int(p_preset->get("shader_baker/webgpu_binding_profiles"));
+			if (profile_mode == 1) {
+				config["webgpuBindingProfile"] = "high";
+			} else if (profile_mode == 2) {
+				config["webgpuBindingProfile"] = "compact";
+			} else {
+				config["webgpuBindingProfile"] = "auto";
+			}
+		}
 	} else {
 		config["renderingDriver"] = "opengl3";
 	}
@@ -593,7 +603,8 @@ void EditorExportPlatformWeb::get_export_options(List<ExportOption> *r_options) 
 	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "shader_baker/enabled"), false));
 	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "shader_baker/separate_pack"), true));
 	r_options->push_back(ExportOption(PropertyInfo(Variant::INT, "shader_baker/variant_pruning", PROPERTY_HINT_ENUM, "Disabled,Automatic"), 1));
-	r_options->push_back(ExportOption(PropertyInfo(Variant::INT, "rendering/webgpu_fallback_policy", PROPERTY_HINT_ENUM, "Allow Mobile WebGPU Fallback,Require Forward+ (Strict),Redirect to External WebGL URL"), 0));
+	r_options->push_back(ExportOption(PropertyInfo(Variant::INT, "shader_baker/webgpu_binding_profiles", PROPERTY_HINT_ENUM, "Auto (High 48 + Compact 16),High Only (48 Textures),Compact Only (16 Textures)"), 0));
+	r_options->push_back(ExportOption(PropertyInfo(Variant::INT, "rendering/webgpu_fallback_policy", PROPERTY_HINT_ENUM, "Auto Compact Forward+ / Fallback,Require High Forward+ (Strict),Redirect to External WebGL URL"), 0));
 	r_options->push_back(ExportOption(PropertyInfo(Variant::STRING, "rendering/webgl_fallback_url"), ""));
 }
 
@@ -607,7 +618,7 @@ bool EditorExportPlatformWeb::get_export_option_visibility(const EditorExportPre
 		return p_preset->get("variant/thread_support").operator bool();
 	}
 
-	if (p_option == "shader_baker/separate_pack" || p_option == "shader_baker/variant_pruning") {
+	if (p_option == "shader_baker/separate_pack" || p_option == "shader_baker/variant_pruning" || p_option == "shader_baker/webgpu_binding_profiles") {
 		return p_preset->get("shader_baker/enabled").operator bool();
 	}
 

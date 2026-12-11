@@ -32,6 +32,7 @@
 
 #include "drivers/webgpu/rendering_shader_container_webgpu.h"
 #include "drivers/webgpu/wgsl_bake_subprocess.h"
+#include "servers/rendering/renderer_rd/shader_rd.h"
 #include "servers/rendering/rendering_device.h"
 
 // Unlike the Vulkan/Metal/D3D12 platforms, this container format also bakes
@@ -121,4 +122,18 @@ bool ShaderBakerExportPluginPlatformWebGPU::uses_variant_pruning(const Ref<Edito
 // extras need; they go next to the separate shader pack, so only with one.
 bool ShaderBakerExportPluginPlatformWebGPU::uses_lazy_shader_extras(const Ref<EditorExportPreset> &p_preset) const {
 	return uses_variant_pruning(p_preset) && uses_separate_pack(p_preset);
+}
+
+uint32_t ShaderBakerExportPluginPlatformWebGPU::get_unmet_profile_bake_requirements(const Ref<EditorExportPreset> &p_preset) const {
+	if (p_preset.is_null() || !p_preset->has("shader_baker/webgpu_binding_profiles")) {
+		return 0; // Default: Auto (High 48 + Compact 16).
+	}
+	const int profile_mode = int(p_preset->get("shader_baker/webgpu_binding_profiles"));
+	if (profile_mode == 1) {
+		return ShaderRD::GROUP_BAKE_REQUIRES_COMPACT_BINDING_PROFILE; // High Only (48 textures).
+	}
+	if (profile_mode == 2) {
+		return ShaderRD::GROUP_BAKE_REQUIRES_HIGH_BINDING_PROFILE; // Compact Only (16 textures).
+	}
+	return 0; // Auto (High 48 + Compact 16).
 }

@@ -524,9 +524,26 @@ vec4 normal_roughness_compatibility(vec4 p_normal_roughness) {
 
 // https://google.github.io/filament/Filament.html#toc5.3.4.7
 // Note: We have an inverted Y-axis in the DFG; therefore, the roughness value must be inverted.
+#ifdef WEBGPU_COMPACT_LAYOUT
+vec3 webgpu_srgb_to_linear(vec3 p_srgb) {
+	return mix(p_srgb / 12.92, pow((p_srgb + 0.055) / 1.055, vec3(2.4)), greaterThan(p_srgb, vec3(0.04045)));
+}
+
+// Analytical Karis/Lazarov DFG fit (returns Filament multiscatter (A=bias, B=scale+bias))
+// so the Compact 16-texture Forward+ profile does not spend a sampled texture slot on the DFG LUT.
+vec2 prefiltered_dfg(float lod, float NoV) {
+	const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+	const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+	vec4 r = lod * c0 + c1;
+	float a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
+	vec2 ab = vec2(-1.04, 1.04) * a004 + r.zw;
+	return vec2(max(ab.y, 0.0), max(ab.x + ab.y, 1e-4));
+}
+#else
 vec2 prefiltered_dfg(float lod, float NoV) {
 	return textureLod(sampler2D(dfg, SAMPLER_LINEAR_CLAMP), vec2(NoV, 1.0 - lod), 0.0).rg;
 }
+#endif
 
 // Compute multiscatter compensation
 // https://google.github.io/filament/Filament.html#listing_energycompensationimpl

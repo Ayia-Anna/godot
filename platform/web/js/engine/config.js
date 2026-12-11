@@ -302,6 +302,14 @@ const InternalConfig = function (initConfig) { // eslint-disable-line no-unused-
 		 */
 		webgpuFallbackPolicy: null,
 		/**
+		 * Optional WebGPU binding profile selector (``'auto'``, ``'high'``, or ``'compact'``).
+		 *
+		 * @ignore
+		 * @export
+		 * @type {?string}
+		 */
+		webgpuBindingProfile: null,
+		/**
 		 * Optional external WebGL export URL used when ``webgpuFallbackPolicy === 'webgl_redirect'``.
 		 *
 		 * @ignore

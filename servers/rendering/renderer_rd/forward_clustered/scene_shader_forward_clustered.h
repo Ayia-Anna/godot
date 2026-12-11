@@ -44,10 +44,14 @@ private:
 
 public:
 	enum ShaderGroup {
-		SHADER_GROUP_BASE, // Always compiled at the beginning.
-		SHADER_GROUP_ADVANCED,
+		SHADER_GROUP_DEPTH_BASE, // Depth prepass & shadow pass (shared by High and Compact; always enabled).
+		SHADER_GROUP_DEPTH_ADVANCED, // VoxelGI & material depth passes (shared by High and Compact).
+		SHADER_GROUP_BASE, // High-tier (48-texture) base color pass.
+		SHADER_GROUP_ADVANCED, // High-tier (48-texture) advanced color pass + SDF voxelization.
 		SHADER_GROUP_MULTIVIEW,
 		SHADER_GROUP_ADVANCED_MULTIVIEW,
+		SHADER_GROUP_COMPACT_BASE, // Compact-tier (16-texture / 8-SSBO) base color pass.
+		SHADER_GROUP_COMPACT_ADVANCED, // Compact-tier (16-texture / 8-SSBO) advanced color pass.
 	};
 
 	// Not an enum because these values are constants that are processed as numbers
@@ -71,7 +75,8 @@ public:
 		SHADER_COLOR_PASS_FLAG_LIGHTMAP = 1 << 2,
 		SHADER_COLOR_PASS_FLAG_MULTIVIEW = 1 << 3,
 		SHADER_COLOR_PASS_FLAG_MOTION_VECTORS = 1 << 4,
-		SHADER_COLOR_PASS_FLAG_COUNT = 1 << 5
+		SHADER_COLOR_PASS_FLAG_COUNT = 1 << 5,
+		SHADER_COMPACT_COLOR_PASS_FLAG_COUNT = 1 << 4
 	};
 
 	enum PipelineVersion {
@@ -222,7 +227,7 @@ public:
 
 		RID version;
 
-		static const uint32_t VERTEX_INPUT_MASKS_SIZE = ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + SHADER_COLOR_PASS_FLAG_COUNT;
+		static const uint32_t VERTEX_INPUT_MASKS_SIZE = ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + SHADER_COLOR_PASS_FLAG_COUNT + SHADER_COMPACT_COLOR_PASS_FLAG_COUNT;
 		std::atomic<uint64_t> vertex_input_masks[VERTEX_INPUT_MASKS_SIZE] = {};
 
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
@@ -350,6 +355,7 @@ public:
 	ShaderCompiler compiler;
 	bool emulate_point_size = false;
 	bool depth_prepass_enabled = false;
+	bool compact_layout = false;
 
 	RID default_shader;
 	RID default_material;
@@ -383,7 +389,7 @@ public:
 	SceneShaderForwardClustered();
 	~SceneShaderForwardClustered();
 
-	void init(const String p_defines);
+	void init(const String p_defines, bool p_compact_layout = false);
 
 	// See scene_shader_forward_clustered.cpp: the SDF variant's defines depend on
 	// device capabilities, so they must be recomputable for the shader baker's

@@ -805,11 +805,11 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 		uint32_t ss_flags = 0;
 		if (p_opaque_render_buffers) {
 			ss_flags |= environment_get_ssao_enabled(p_render_data->environment) ? SCREEN_SPACE_EFFECTS_FLAGS_USE_SSAO : 0;
-			ss_flags |= environment_get_ssil_enabled(p_render_data->environment) ? SCREEN_SPACE_EFFECTS_FLAGS_USE_SSIL : 0;
+			ss_flags |= (!compact_layout && environment_get_ssil_enabled(p_render_data->environment)) ? SCREEN_SPACE_EFFECTS_FLAGS_USE_SSIL : 0;
 			ss_flags |= environment_get_ssr_enabled(p_render_data->environment) ? SCREEN_SPACE_EFFECTS_FLAGS_USE_SSR : 0;
-			ss_flags |= bool(GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/contact_shadow/enabled")) ? SCREEN_SPACE_EFFECTS_FLAGS_USE_SSCS : 0;
+			ss_flags |= (!compact_layout && bool(GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/contact_shadow/enabled"))) ? SCREEN_SPACE_EFFECTS_FLAGS_USE_SSCS : 0;
 
-			if (rd.is_valid()) {
+			if (!compact_layout && rd.is_valid()) {
 				Ref<RenderBufferDataForwardClustered> rb_data;
 				if (rd->has_custom_data(RB_SCOPE_FORWARD_CLUSTERED)) {
 					rb_data = rd->get_custom_data(RB_SCOPE_FORWARD_CLUSTERED);
@@ -1991,7 +1991,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool using_sdfgi = false;
 	bool using_voxelgi = false;
 	bool reverse_cull = p_render_data->scene_data->cam_transform.basis.determinant() < 0;
-	bool using_ssil = !is_reflection_probe && p_render_data->environment.is_valid() && environment_get_ssil_enabled(p_render_data->environment);
+	bool using_ssil = !compact_layout && !is_reflection_probe && p_render_data->environment.is_valid() && environment_get_ssil_enabled(p_render_data->environment);
 	bool using_motion_pass = rb_data.is_valid() && using_upscaling;
 
 	if (is_reflection_probe) {
@@ -2029,7 +2029,11 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		if (p_render_data->environment.is_valid()) {
 			if (environment_get_sdfgi_enabled(p_render_data->environment) && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_UNSHADED) {
-				using_sdfgi = true;
+				if (compact_layout) {
+					WARN_PRINT_ONCE("Forward+ Compact WebGPU profile does not support SDFGI (requires >= 48 sampled textures and >= 8 storage textures per stage); use VoxelGI or LightmapGI instead.");
+				} else {
+					using_sdfgi = true;
+				}
 			}
 			if (environment_get_ssr_enabled(p_render_data->environment)) {
 				if (!p_render_data->transparent_bg) {
@@ -2040,7 +2044,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			}
 		}
 
-		if (GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/contact_shadow/enabled")) {
+		if (!compact_layout && GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/contact_shadow/enabled")) {
 			using_sscs = true;
 		}
 
@@ -4298,7 +4302,10 @@ void RenderForwardClustered::sdfgi_update(const Ref<RenderSceneBuffers> &p_rende
 		sdfgi = rb->get_custom_data(RB_SCOPE_SDFGI);
 	}
 
-	bool needs_sdfgi = p_environment.is_valid() && environment_get_sdfgi_enabled(p_environment);
+	bool needs_sdfgi = !compact_layout && p_environment.is_valid() && environment_get_sdfgi_enabled(p_environment);
+	if (compact_layout && p_environment.is_valid() && environment_get_sdfgi_enabled(p_environment)) {
+		WARN_PRINT_ONCE("Forward+ Compact WebGPU profile does not support SDFGI; skipping SDFGI update.");
+	}
 	bool needs_reset = sdfgi.is_valid() ? sdfgi->version != gi.sdfgi_current_version : false;
 
 	if (!needs_sdfgi || needs_reset) {
@@ -5400,6 +5407,17 @@ void RenderForwardClustered::_update_shader_quality_settings() {
 RenderForwardClustered::RenderForwardClustered() {
 	use_first_instance = RD::get_singleton()->supports_first_instance_index();
 	geometry_first_sort = RD::get_singleton()->supports_batch_instance_draws();
+#ifdef WEBGPU_ENABLED
+	{
+		uint64_t textures_per_stage = RD::get_singleton()->limit_get(RD::LIMIT_MAX_TEXTURES_PER_SHADER_STAGE);
+		uint64_t storage_buffers_per_stage = RD::get_singleton()->limit_get(RD::LIMIT_MAX_STORAGE_BUFFERS_PER_SHADER_STAGE);
+		uint64_t storage_textures_per_stage = RD::get_singleton()->limit_get(RD::LIMIT_MAX_STORAGE_IMAGES_PER_UNIFORM_SET);
+		compact_layout = (textures_per_stage < 48 || storage_buffers_per_stage < 10);
+		if (compact_layout) {
+			print_line(vformat("Forward+ WebGPU: running in Compact binding profile (sampled_textures=%d, storage_buffers=%d, storage_textures=%d).", (int)textures_per_stage, (int)storage_buffers_per_stage, (int)storage_textures_per_stage));
+		}
+	}
+#endif
 	singleton = this;
 
 	/* SCENE SHADER */
@@ -5463,7 +5481,7 @@ RenderForwardClustered::RenderForwardClustered() {
 		}
 #endif
 
-		scene_shader.init(defines);
+		scene_shader.init(defines, compact_layout);
 	}
 
 	/* shadow sampler */
@@ -5555,6 +5573,9 @@ RenderForwardClustered::RenderForwardClustered() {
 	taa = memnew(RendererRD::TAA);
 	fsr2_effect = memnew(RendererRD::FSR2Effect);
 	ss_effects = memnew(RendererRD::SSEffects);
+	if (compact_layout) {
+		ss_effects->ssr_set_half_size(true);
+	}
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	motion_vectors_store = memnew(RendererRD::MotionVectorsStore);
 	mfx_temporal_effect = memnew(RendererRD::MFXTemporalEffect);
