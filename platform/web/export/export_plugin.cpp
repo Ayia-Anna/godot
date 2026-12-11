@@ -109,6 +109,8 @@ Error EditorExportPlatformWeb::_validate_template_manifest(const Ref<EditorExpor
 	const bool tpl_webgpu = manifest.get("webgpu", false);
 	const bool tpl_opengl3 = manifest.get("opengl3", true);
 	const int tpl_shader_ver = manifest.get("shaderContainerVersion", 0);
+	const bool wants_threads = p_preset->get("variant/thread_support").operator bool();
+	const bool wants_dlink = p_preset->get("variant/extensions_support").operator bool();
 
 	if (wants_webgpu && !tpl_webgpu) {
 		add_message(EXPORT_MESSAGE_ERROR, TTR("Prepare Templates"),
@@ -118,6 +120,18 @@ Error EditorExportPlatformWeb::_validate_template_manifest(const Ref<EditorExpor
 	if (!wants_webgpu && !tpl_opengl3) {
 		add_message(EXPORT_MESSAGE_ERROR, TTR("Prepare Templates"),
 				vformat(TTR("The selected Web export template \"%s\" was built without OpenGL3/WebGL2 support (opengl3=no), but rendering_method.web is \"%s\". Use a WebGL template or switch rendering_method.web to forward_plus/mobile."), p_template, rendering_method));
+		return ERR_CANT_CREATE;
+	}
+	if (manifest.has("threads") && bool(manifest["threads"]) != wants_threads) {
+		add_message(EXPORT_MESSAGE_ERROR, TTR("Prepare Templates"),
+				vformat(TTR("Web template thread support mismatch: preset has variant/thread_support=%s, but template \"%s\" was built with threads=%s."),
+						wants_threads ? "true" : "false", p_template, bool(manifest["threads"]) ? "true" : "false"));
+		return ERR_CANT_CREATE;
+	}
+	if (manifest.has("dlink") && bool(manifest["dlink"]) != wants_dlink) {
+		add_message(EXPORT_MESSAGE_ERROR, TTR("Prepare Templates"),
+				vformat(TTR("Web template GDExtension support mismatch: preset has variant/extensions_support=%s, but template \"%s\" was built with dlink_enabled=%s."),
+						wants_dlink ? "true" : "false", p_template, bool(manifest["dlink"]) ? "true" : "false"));
 		return ERR_CANT_CREATE;
 	}
 #ifdef WEBGPU_SHADER_BAKER_ENABLED

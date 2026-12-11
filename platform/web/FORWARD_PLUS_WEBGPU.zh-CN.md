@@ -1,5 +1,13 @@
 # Godot 4.8 正式版：让 HTML5 导出运行 Forward+ / WebGPU
 
+> **实现状态更新（2026-12-11，`4.8-webgpu-forward-plus` 分支）**：本设计方案的核心能力已在当前分支完成落地并经浏览器真机验证，包括：
+> - WebGPU RenderingDevice 驱动与 `emdawnwebgpu` 集成、桌面端 WGSL Shader Baker（`wgsl_convert_cli`）与离线变体裁剪；
+> - **High-48 / Compact-16 自动双档 Forward+ 布局**（`WEBGPU_COMPACT_LAYOUT`），支持低限额设备自动以真正的 `RenderForwardClustered` 运行 VoxelGI / SSAO / SSR / 体积雾 / 贴花 / TAA / GPU 粒子；
+> - **按档位拆分着色器包与浏览器按需下载**（`.shaders.pck` + `.shaders_high.pck` / `.shaders_compact.pck`）、模板 `godot.manifest.json` 能力校验与三档降级策略；
+> - 单线程（`threads=no`）、多线程（`threads=yes`，COOP/COEP + pthread pool）与 GDExtension 动态链接（`dlink_enabled=yes`，`godot.side.wasm`）模板构建及官方 `.tpz` 一键安装包脚本（[package_webgpu_tpz.py](./package_webgpu_tpz.py)）。
+>
+> **直接安装与使用请阅读：[Godot 4.8 Forward+ / WebGPU HTML5 导出使用指南（WEBGPU_USAGE.zh-CN.md）](./WEBGPU_USAGE.zh-CN.md)。** 下文保留原始调研、绑定账本与架构分析供开发参考。
+
 调研日期：2026-12-11。本文是引擎移植方案，不是已实现的功能说明。目标是让同一个 Godot 项目在浏览器中尽量保留桌面 Forward+ 的画面、材质和效果，而不是把 Compatibility 渲染器换个名字。
 
 **2026-12-11 复核。** 另一轮独立核对：逐条对照了本地工作树、参考仓库固定提交（浅克隆到临时目录后本地检索）、上游与分支的 Git 树、WebGPU/WGSL 规范源文件和 Dawn 的限额分级表。原文 75 个本地链接和 21 个指向参考仓库的链接全部能解析到所述代码，只有一个行号指偏；对分支行为的描述属实。本轮改了六处不准确或已过时的表述（集群构建的附件路径、High 档的绑定预算、作者测试记录的数字、“要逐项重新对齐 RD 接口”的工作量判断、分支异步读回的现状、那个行号），并新增：逐文件改动清单（§2）、实际绑定账本（§3）、分支可复用性的量化分类和它对引擎核心的改动（§6）、两条移植路线及冲突实测（§7）、复核方法与未验证项（§8）。**仍然没有构建引擎，也没有在浏览器里运行任何导出。**
