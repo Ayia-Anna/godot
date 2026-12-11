@@ -100,6 +100,9 @@ class EditorExportPlatformWeb : public EditorExportPlatform {
 		return splash;
 	}
 
+	Error _validate_template_manifest(const Ref<EditorExportPreset> &p_preset, const String &p_template);
+	Error _save_shader_pack(const String &p_path, bool &r_written);
+	Error _save_shader_extras(const String &p_path, bool &r_written);
 	Error _extract_template(const String &p_template, const String &p_dir, const String &p_name, bool pwa);
 	void _replace_strings(const HashMap<String, String> &p_replaces, Vector<uint8_t> &r_template);
 	void _fix_html(Vector<uint8_t> &p_html, const Ref<EditorExportPreset> &p_preset, const String &p_name, bool p_debug, BitField<EditorExportPlatform::DebugFlags> p_flags, const Vector<SharedObject> p_shared_objects, const Dictionary &p_file_sizes);

@@ -161,11 +161,23 @@ const engine = new Engine(GODOT_CONFIG);
 	}
 
 	const isWebGPU = GODOT_CONFIG['renderingDriver'] === 'webgpu';
+	const webgpuFallbackPolicy = GODOT_CONFIG['webgpuFallbackPolicy'] || 'allow_mobile';
+	const webglFallbackUrl = GODOT_CONFIG['webglFallbackUrl'] || '';
 	const missing = Engine.getMissingFeatures({
 		threads: GODOT_THREADS_ENABLED,
 		webgl: !isWebGPU,
 		webgpu: isWebGPU,
 	});
+
+	function tryWebGLFallbackRedirect(reasonText) {
+		if (isWebGPU && webgpuFallbackPolicy === 'webgl_redirect' && webglFallbackUrl) {
+			setStatusNotice(reasonText + '\nRedirecting to WebGL fallback...');
+			setStatusMode('notice');
+			window.location.replace(webglFallbackUrl);
+			return true;
+		}
+		return false;
+	}
 
 	function displayDeviceLostNotice(reason, message) {
 		const overlay = document.createElement('div');
@@ -192,6 +204,9 @@ const engine = new Engine(GODOT_CONFIG);
 	}
 
 	if (missing.length !== 0) {
+		if (isWebGPU && !Engine.isWebGPUAvailable() && tryWebGLFallbackRedirect('WebGPU is unavailable in this browser.')) {
+			return;
+		}
 		if (GODOT_CONFIG['serviceWorker'] && GODOT_CONFIG['ensureCrossOriginIsolationHeaders'] && 'serviceWorker' in navigator) {
 			let serviceWorkerRegistrationPromise;
 			try {
@@ -237,7 +252,12 @@ const engine = new Engine(GODOT_CONFIG);
 			},
 		}).then(() => {
 			setStatusMode('hidden');
-		}, displayFailureNotice);
+		}, (err) => {
+			const msg = err instanceof Error ? err.message : String(err);
+			if (!tryWebGLFallbackRedirect(msg)) {
+				displayFailureNotice(err);
+			}
+		});
 	}
 }());
 		</script>

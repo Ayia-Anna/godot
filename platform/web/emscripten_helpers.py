@@ -127,6 +127,25 @@ def create_template_zip(env, js, wasm, side):
         in_files.append("#misc/dist/html/offline-export.html")
         out_files.append(zip_dir.File("godot.offline.html"))
 
+        # Template capabilities manifest validated by the Web export plugin so a
+        # WebGPU/WebGL backend mismatch or shader container mismatch fails loudly.
+        manifest_data = {
+            "formatVersion": 1,
+            "engineVersion": get_build_version(False),
+            "webgpu": bool(env["webgpu"]),
+            "opengl3": bool(env["opengl3"]),
+            "threads": bool(env["threads"]),
+            "dlink": bool(env["dlink_enabled"]),
+            "shaderContainerVersion": 2 if env["webgpu"] else 0,
+            "supportsSeparateShaderPack": True,
+        }
+        manifest = env.Textfile(
+            target="#bin/godot${PROGSUFFIX}.manifest.json",
+            source=json.dumps(manifest_data, indent=2) + "\n",
+        )
+        in_files.append(manifest)
+        out_files.append(zip_dir.File("godot.manifest.json"))
+
     zip_files = env.NoCache(env.InstallAs(out_files, in_files))
     env.NoCache(
         env.Zip(

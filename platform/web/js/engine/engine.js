@@ -209,7 +209,7 @@ const Engine = (function () {
 				const me = this;
 				let webgpuReady = Promise.resolve();
 				if (me.config.renderingDriver === 'webgpu' && !me.config.preinitializedWebGPUDevice) {
-					webgpuReady = Engine.requestWebGPUDevice().then(function (device) {
+					webgpuReady = Engine.requestWebGPUDevice(undefined, undefined, me.config.webgpuFallbackPolicy || 'allow_mobile').then(function (device) {
 						me.config.preinitializedWebGPUDevice = device;
 						if (typeof (me.config.onWebGPUDeviceLost) === 'function') {
 							device.lost.then(function (info) {
@@ -219,12 +219,40 @@ const Engine = (function () {
 					});
 				}
 				return webgpuReady.then(function () {
-					return Promise.all([
-						me.init(exe),
-						me.preloadFile(pack, pack),
-					]).then(function () {
-						return me.start.apply(me);
+					const pending = [me.init(exe), me.preloadFile(pack, pack)];
+					if (me.config.shaderPack) {
+						pending.push(me.preloadFile(me.config.shaderPack, me.config.shaderPack));
+					}
+					return Promise.all(pending).then(function () {
+						const started = me.start.apply(me);
+						if (me.config.shaderExtras) {
+							me.loadShaderExtras(me.config.shaderExtras);
+						}
+						return started;
 					});
+				});
+			},
+
+			/**
+			 * Fetch deferred shader cache extras in the background and place them in Emscripten's FS.
+			 *
+			 * @export
+			 * @param {string} url The extras archive URL (``<name>.shaders_extra.bin``).
+			 * @return {!Promise} Resolves when installed or on non-fatal fetch failure.
+			 */
+			loadShaderExtras: function (url) {
+				const me = this;
+				return fetch(url).then(function (response) {
+					if (!response.ok) {
+						return null;
+					}
+					return response.arrayBuffer();
+				}).then(function (buffer) {
+					if (buffer && me.rtenv) {
+						me.rtenv['copyToFS']('/godot_shader_cache_extras.bin', buffer);
+					}
+				}).catch(function () {
+					// Non-fatal: missing extras fall back to runtime shader compilation.
 				});
 			},
 
@@ -311,24 +339,44 @@ const Engine = (function () {
 	 *
 	 * @param {!GPURequestAdapterOptions=} adapterOptions Optional adapter options.
 	 * @param {!GPUDeviceDescriptor=} deviceDescriptor Optional device descriptor.
+	 * @param {string=} fallbackPolicy Optional fallback policy (``'allow_mobile'``, ``'strict_forward_plus'``, ``'webgl_redirect'``).
 	 * @returns {!Promise<!GPUDevice>} A promise resolving to the GPU device.
 	 * @function Engine.requestWebGPUDevice
 	 */
-	Engine.requestWebGPUDevice = function (adapterOptions, deviceDescriptor) {
+	Engine.requestWebGPUDevice = function (adapterOptions, deviceDescriptor, fallbackPolicy) {
 		if (typeof navigator === 'undefined' || !navigator.gpu) {
 			return Promise.reject(new Error(
 				'WebGPU is not supported in this browser.\n'
-				+ 'Try using a recent version of Chrome, Edge, or Firefox.'
+				+ 'Try using a recent version of Chrome, Edge, Firefox, or Safari 26+.'
 			));
 		}
+		let forcedProfile = '';
+		try {
+			if (typeof window !== 'undefined' && window.location && window.location.search) {
+				forcedProfile = new URLSearchParams(window.location.search).get('webgpu_profile') || '';
+			}
+		} catch (e) { /* Ignore malformed query */ }
 		return navigator.gpu.requestAdapter(adapterOptions || {
 			powerPreference: 'high-performance',
 		}).then(function (adapter) {
 			if (!adapter) {
 				return Promise.reject(new Error(
-					'WebGPU adapter not found. Your GPU may not support WebGPU.'
+					'WebGPU adapter not found. Your GPU or browser configuration may not support WebGPU.'
 				));
 			}
+			const adapterLimits = adapter.limits || {};
+			const effectiveMaxTextures = forcedProfile === 'compact'
+				? 16
+				: (adapterLimits['maxSampledTexturesPerShaderStage'] || 16);
+			const profile = effectiveMaxTextures >= 48 ? 'high' : 'compact';
+
+			if (fallbackPolicy === 'strict_forward_plus' && effectiveMaxTextures < 48) {
+				return Promise.reject(new Error(
+					'Forward+ WebGPU requires at least 48 sampled textures per shader stage, '
+					+ `but this device only provides ${effectiveMaxTextures} (profile=${profile}).`
+				));
+			}
+
 			const desc = /** @type {!GPUDeviceDescriptor} */ (deviceDescriptor || {
 				requiredFeatures: [],
 			});
@@ -355,39 +403,46 @@ const Engine = (function () {
 					desc.requiredFeatures = (desc.requiredFeatures || []).concat([optionalFeatures[i]]);
 				}
 			}
-			const adapterLimits = adapter.limits || {};
 			desc.requiredLimits = desc.requiredLimits || {};
-			const limitsToRequest = [
-				'maxStorageBuffersPerShaderStage',
-				'maxStorageBufferBindingSize',
-				'maxBufferSize',
-				'maxUniformBufferBindingSize',
-				'maxUniformBuffersPerShaderStage',
-				'maxSampledTexturesPerShaderStage',
-				'maxSamplersPerShaderStage',
-				'maxColorAttachments',
-				'maxBindGroups',
-				'maxStorageTexturesPerShaderStage',
-				'maxComputeInvocationsPerWorkgroup',
-				'maxComputeWorkgroupSizeX',
-				'maxComputeWorkgroupSizeY',
-				'maxComputeWorkgroupSizeZ',
-				'maxComputeWorkgroupStorageSize',
-				'maxInterStageShaderVariables',
-				'maxInterStageShaderComponents',
-				'maxTextureDimension1D',
-				'maxTextureDimension2D',
-				'maxTextureDimension3D',
-				'maxTextureArrayLayers',
-				'maxColorAttachmentBytesPerSample',
-			];
-			for (let li = 0; li < limitsToRequest.length; li++) {
-				const key = limitsToRequest[li];
-				if (adapterLimits[key] !== undefined && desc.requiredLimits[key] === undefined) {
-					desc.requiredLimits[key] = adapterLimits[key];
+			if (forcedProfile === 'compact') {
+				desc.requiredLimits['maxSampledTexturesPerShaderStage'] = 16;
+				desc.requiredLimits['maxStorageBuffersPerShaderStage'] = 8;
+				desc.requiredLimits['maxStorageTexturesPerShaderStage'] = 4;
+				desc.requiredLimits['maxComputeInvocationsPerWorkgroup'] = 256;
+			} else {
+				const limitsToRequest = [
+					'maxStorageBuffersPerShaderStage',
+					'maxStorageBufferBindingSize',
+					'maxBufferSize',
+					'maxUniformBufferBindingSize',
+					'maxUniformBuffersPerShaderStage',
+					'maxSampledTexturesPerShaderStage',
+					'maxSamplersPerShaderStage',
+					'maxColorAttachments',
+					'maxBindGroups',
+					'maxStorageTexturesPerShaderStage',
+					'maxComputeInvocationsPerWorkgroup',
+					'maxComputeWorkgroupSizeX',
+					'maxComputeWorkgroupSizeY',
+					'maxComputeWorkgroupSizeZ',
+					'maxComputeWorkgroupStorageSize',
+					'maxInterStageShaderVariables',
+					'maxInterStageShaderComponents',
+					'maxTextureDimension1D',
+					'maxTextureDimension2D',
+					'maxTextureDimension3D',
+					'maxTextureArrayLayers',
+					'maxColorAttachmentBytesPerSample',
+				];
+				for (let li = 0; li < limitsToRequest.length; li++) {
+					const key = limitsToRequest[li];
+					if (adapterLimits[key] !== undefined && desc.requiredLimits[key] === undefined) {
+						desc.requiredLimits[key] = adapterLimits[key];
+					}
 				}
 			}
 			return adapter.requestDevice(desc).then(function (device) {
+				console.log(`[Godot] WebGPU device negotiated (profile=${profile}, maxSampledTexturesPerShaderStage=${device.limits['maxSampledTexturesPerShaderStage']}, maxStorageTexturesPerShaderStage=${device.limits['maxStorageTexturesPerShaderStage']})`); // eslint-disable-line no-console
 				device.lost.then(function (info) {
 					const reason = info.reason || 'unknown';
 					const msg = info.message || '';

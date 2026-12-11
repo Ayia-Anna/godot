@@ -35,10 +35,13 @@
 
 #include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
+#include "core/io/json.h"
+#include "core/io/pck_packer.h"
 #include "core/io/zip_io.h"
 #include "core/os/os.h"
 #include "editor/editor_string_names.h"
 #include "editor/export/editor_export.h"
+#include "editor/export/shader_baker/shader_baker_export_plugin.h"
 #include "editor/file_system/editor_paths.h"
 #include "editor/import/resource_importer_texture_settings.h"
 #include "editor/settings/editor_settings.h"
@@ -46,10 +49,171 @@
 #include "scene/resources/image_texture.h"
 #ifdef RD_ENABLED
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
+#include "servers/rendering/renderer_rd/shader_rd.h"
+#endif
+#ifdef WEBGPU_SHADER_BAKER_ENABLED
+#include "drivers/webgpu/rendering_shader_container_webgpu.h"
 #endif
 
 #include "modules/modules_enabled.gen.h" // IWYU pragma: keep. For mono.
 #include "modules/svg/image_loader_svg.h"
+
+Error EditorExportPlatformWeb::_validate_template_manifest(const Ref<EditorExportPreset> &p_preset, const String &p_template) {
+	Ref<FileAccess> io_fa;
+	zlib_filefunc_def io = zipio_create_io(&io_fa);
+	unzFile pkg = unzOpen2(p_template.utf8().get_data(), &io);
+	if (!pkg) {
+		add_message(EXPORT_MESSAGE_ERROR, TTR("Prepare Templates"), vformat(TTR("Could not open template for export: \"%s\"."), p_template));
+		return ERR_FILE_NOT_FOUND;
+	}
+
+	bool has_manifest = false;
+	String manifest_json;
+	if (unzGoToFirstFile(pkg) == UNZ_OK) {
+		do {
+			unz_file_info info;
+			char fname[16384];
+			unzGetCurrentFileInfo(pkg, &info, fname, 16384, nullptr, 0, nullptr, 0);
+			if (String::utf8(fname) == "godot.manifest.json") {
+				Vector<uint8_t> data;
+				data.resize(info.uncompressed_size);
+				unzOpenCurrentFile(pkg);
+				unzReadCurrentFile(pkg, data.ptrw(), data.size());
+				unzCloseCurrentFile(pkg);
+				manifest_json = String::utf8((const char *)data.ptr(), data.size());
+				has_manifest = true;
+				break;
+			}
+		} while (unzGoToNextFile(pkg) == UNZ_OK);
+	}
+	unzClose(pkg);
+
+	const String rendering_method = get_project_setting(p_preset, "rendering/renderer/rendering_method.web");
+	const bool wants_webgpu = (rendering_method == "forward_plus" || rendering_method == "mobile");
+
+	if (!has_manifest) {
+		if (wants_webgpu) {
+			add_message(EXPORT_MESSAGE_ERROR, TTR("Prepare Templates"),
+					vformat(TTR("The selected Web export template \"%s\" has no capability manifest (godot.manifest.json) and appears to be a standard WebGL-only template. Build or select a WebGPU-enabled Web template (webgpu=yes) to export Forward+/Mobile for Web."), p_template));
+			return ERR_CANT_CREATE;
+		}
+		return OK;
+	}
+
+	Variant parsed = JSON::parse_string(manifest_json);
+	if (parsed.get_type() != Variant::DICTIONARY) {
+		add_message(EXPORT_MESSAGE_WARNING, TTR("Prepare Templates"), vformat(TTR("Could not parse godot.manifest.json inside template \"%s\"."), p_template));
+		return OK;
+	}
+	Dictionary manifest = parsed;
+	const bool tpl_webgpu = manifest.get("webgpu", false);
+	const bool tpl_opengl3 = manifest.get("opengl3", true);
+	const int tpl_shader_ver = manifest.get("shaderContainerVersion", 0);
+
+	if (wants_webgpu && !tpl_webgpu) {
+		add_message(EXPORT_MESSAGE_ERROR, TTR("Prepare Templates"),
+				vformat(TTR("The selected Web export template \"%s\" was built without WebGPU support (webgpu=no), but rendering_method.web is \"%s\"."), p_template, rendering_method));
+		return ERR_CANT_CREATE;
+	}
+	if (!wants_webgpu && !tpl_opengl3) {
+		add_message(EXPORT_MESSAGE_ERROR, TTR("Prepare Templates"),
+				vformat(TTR("The selected Web export template \"%s\" was built without OpenGL3/WebGL2 support (opengl3=no), but rendering_method.web is \"%s\". Use a WebGL template or switch rendering_method.web to forward_plus/mobile."), p_template, rendering_method));
+		return ERR_CANT_CREATE;
+	}
+#ifdef WEBGPU_SHADER_BAKER_ENABLED
+	if (wants_webgpu && p_preset->get("shader_baker/enabled").operator bool() && tpl_shader_ver != (int)RenderingShaderContainerWebGPU::FORMAT_VERSION) {
+		add_message(EXPORT_MESSAGE_ERROR, TTR("Prepare Templates"),
+				vformat(TTR("WebGPU shader container version mismatch: template \"%s\" expects version %d, but this editor bakes version %d. Rebuild the Web template from the same commit as the editor."), p_template, tpl_shader_ver, (int)RenderingShaderContainerWebGPU::FORMAT_VERSION));
+		return ERR_CANT_CREATE;
+	}
+#endif
+	return OK;
+}
+
+Error EditorExportPlatformWeb::_save_shader_pack(const String &p_path, bool &r_written) {
+	r_written = false;
+#ifdef RD_ENABLED
+	Vector<ShaderBakerExportPlugin::SeparatePackFile> files;
+	for (const Ref<EditorExportPlugin> &plugin : EditorExport::get_singleton()->get_export_plugins()) {
+		ShaderBakerExportPlugin *baker = Object::cast_to<ShaderBakerExportPlugin>(plugin.ptr());
+		if (baker != nullptr) {
+			files.append_array(baker->take_separate_pack_files());
+		}
+	}
+	if (files.is_empty()) {
+		return OK;
+	}
+
+	struct ByPath {
+		bool operator()(const ShaderBakerExportPlugin::SeparatePackFile &p_a, const ShaderBakerExportPlugin::SeparatePackFile &p_b) const {
+			return p_a.path < p_b.path;
+		}
+	};
+	files.sort_custom<ByPath>();
+
+	Ref<PCKPacker> packer;
+	packer.instantiate();
+	Error err = packer->pck_start(p_path);
+	if (err != OK) {
+		return err;
+	}
+	for (const ShaderBakerExportPlugin::SeparatePackFile &file : files) {
+		err = packer->add_file_from_buffer(file.path, file.data);
+		if (err != OK) {
+			return err;
+		}
+	}
+	err = packer->flush(false);
+	if (err != OK) {
+		return err;
+	}
+
+	r_written = true;
+	print_verbose(vformat("Web export: wrote %d baked shader cache files to '%s'.", files.size(), p_path));
+#endif
+	return OK;
+}
+
+Error EditorExportPlatformWeb::_save_shader_extras(const String &p_path, bool &r_written) {
+	r_written = false;
+#ifdef RD_ENABLED
+	Vector<ShaderBakerExportPlugin::SeparatePackFile> files;
+	for (const Ref<EditorExportPlugin> &plugin : EditorExport::get_singleton()->get_export_plugins()) {
+		ShaderBakerExportPlugin *baker = Object::cast_to<ShaderBakerExportPlugin>(plugin.ptr());
+		if (baker != nullptr) {
+			files.append_array(baker->take_extras_pack_files());
+		}
+	}
+	if (files.is_empty()) {
+		return OK;
+	}
+
+	const String cache_prefix = ShaderRD::get_shader_cache_user_dir() + "/";
+	Vector<Pair<String, Vector<uint8_t>>> entries;
+	for (const ShaderBakerExportPlugin::SeparatePackFile &file : files) {
+		ERR_CONTINUE_MSG(!file.path.begins_with(cache_prefix), vformat("Shader extras file '%s' is outside the shader cache.", file.path));
+		entries.push_back(Pair<String, Vector<uint8_t>>(file.path.trim_prefix(cache_prefix), file.data));
+	}
+	if (entries.is_empty()) {
+		return OK;
+	}
+	struct ByPath {
+		bool operator()(const Pair<String, Vector<uint8_t>> &p_a, const Pair<String, Vector<uint8_t>> &p_b) const {
+			return p_a.first < p_b.first;
+		}
+	};
+	entries.sort_custom<ByPath>();
+
+	Ref<FileAccess> f = FileAccess::open(p_path, FileAccess::WRITE);
+	if (f.is_null()) {
+		return ERR_CANT_CREATE;
+	}
+	f->store_buffer(ShaderRD::build_shader_cache_extras(entries));
+	r_written = true;
+	print_verbose(vformat("Web export: wrote %d deferred shader cache files to '%s'.", entries.size(), p_path));
+#endif
+	return OK;
+}
 
 Error EditorExportPlatformWeb::_extract_template(const String &p_template, const String &p_dir, const String &p_name, bool pwa) {
 	Ref<FileAccess> io_fa;
@@ -75,8 +239,8 @@ Error EditorExportPlatformWeb::_extract_template(const String &p_template, const
 
 		String file = String::utf8(fname);
 
-		// Skip folders.
-		if (file.ends_with("/")) {
+		// Skip folders and build-time template capability manifest.
+		if (file.ends_with("/") || file == "godot.manifest.json") {
 			continue;
 		}
 
@@ -154,6 +318,12 @@ void EditorExportPlatformWeb::_fix_html(Vector<uint8_t> &p_html, const Ref<Edito
 	config["executable"] = p_name;
 	config["args"] = args;
 	config["fileSizes"] = p_file_sizes;
+	if (p_file_sizes.has(p_name + ".shaders.pck")) {
+		config["shaderPack"] = p_name + ".shaders.pck";
+	}
+	if (p_file_sizes.has(p_name + ".shaders_extra.bin")) {
+		config["shaderExtras"] = p_name + ".shaders_extra.bin";
+	}
 	config["ensureCrossOriginIsolationHeaders"] = (bool)p_preset->get("progressive_web_app/ensure_cross_origin_isolation_headers");
 
 	config["godotPoolSize"] = p_preset->get("threads/godot_pool_size");
@@ -166,6 +336,15 @@ void EditorExportPlatformWeb::_fix_html(Vector<uint8_t> &p_html, const Ref<Edito
 			web_driver = "webgpu";
 		}
 		config["renderingDriver"] = web_driver;
+		const int policy = int(p_preset->get("rendering/webgpu_fallback_policy"));
+		if (policy == 1) {
+			config["webgpuFallbackPolicy"] = "strict_forward_plus";
+		} else if (policy == 2) {
+			config["webgpuFallbackPolicy"] = "webgl_redirect";
+			config["webglFallbackUrl"] = String(p_preset->get("rendering/webgl_fallback_url")).strip_edges();
+		} else {
+			config["webgpuFallbackPolicy"] = "allow_mobile";
+		}
 	} else {
 		config["renderingDriver"] = "opengl3";
 	}
@@ -412,6 +591,10 @@ void EditorExportPlatformWeb::get_export_options(List<ExportOption> *r_options) 
 	r_options->push_back(ExportOption(PropertyInfo(Variant::INT, "threads/emscripten_pool_size"), 8));
 	r_options->push_back(ExportOption(PropertyInfo(Variant::INT, "threads/godot_pool_size"), 4));
 	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "shader_baker/enabled"), false));
+	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "shader_baker/separate_pack"), true));
+	r_options->push_back(ExportOption(PropertyInfo(Variant::INT, "shader_baker/variant_pruning", PROPERTY_HINT_ENUM, "Disabled,Automatic"), 1));
+	r_options->push_back(ExportOption(PropertyInfo(Variant::INT, "rendering/webgpu_fallback_policy", PROPERTY_HINT_ENUM, "Allow Mobile WebGPU Fallback,Require Forward+ (Strict),Redirect to External WebGL URL"), 0));
+	r_options->push_back(ExportOption(PropertyInfo(Variant::STRING, "rendering/webgl_fallback_url"), ""));
 }
 
 bool EditorExportPlatformWeb::get_export_option_visibility(const EditorExportPreset *p_preset, const String &p_option) const {
@@ -422,6 +605,14 @@ bool EditorExportPlatformWeb::get_export_option_visibility(const EditorExportPre
 
 	if (p_option == "threads/godot_pool_size" || p_option == "threads/emscripten_pool_size") {
 		return p_preset->get("variant/thread_support").operator bool();
+	}
+
+	if (p_option == "shader_baker/separate_pack" || p_option == "shader_baker/variant_pruning") {
+		return p_preset->get("shader_baker/enabled").operator bool();
+	}
+
+	if (p_option == "rendering/webgl_fallback_url") {
+		return int(p_preset->get("rendering/webgpu_fallback_policy")) == 2;
 	}
 
 	return true;
@@ -498,6 +689,10 @@ bool EditorExportPlatformWeb::has_valid_project_configuration(const Ref<EditorEx
 	const String rendering_method = get_project_setting(p_preset, "rendering/renderer/rendering_method.web");
 	if (rendering_method == "forward_plus" || rendering_method == "mobile") {
 		err += TTR("WebGPU rendering is experimental. Ensure your target browsers support WebGPU and that you export with a WebGPU-enabled Web template.") + "\n";
+		if (int(p_preset->get("rendering/webgpu_fallback_policy")) == 2 && String(p_preset->get("rendering/webgl_fallback_url")).strip_edges().is_empty()) {
+			err += TTR("\"WebGL Fallback URL\" (rendering/webgl_fallback_url) must be set when using the \"Redirect to External WebGL URL\" fallback policy.") + "\n";
+			valid = false;
+		}
 		if (!p_preset->get("shader_baker/enabled").operator bool()) {
 			err += TTR("\"Shader Baker\" (shader_baker/enabled) is disabled. Exported WebGPU builds will translate shaders on the player's machine at runtime, causing startup stutter.") + "\n";
 		} else {
@@ -554,12 +749,41 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
 		return ERR_FILE_NOT_FOUND;
 	}
 
+	// Validate template capabilities (WebGPU vs WebGL & shader container version) before baking.
+	Error error = _validate_template_manifest(p_preset, template_path);
+	if (error != OK) {
+		return error;
+	}
+
 	// Export pck and shared objects
 	Vector<SharedObject> shared_objects;
 	String pck_path = base_path + ".pck";
-	Error error = save_pack(p_preset, p_debug, pck_path, &shared_objects);
+	error = save_pack(p_preset, p_debug, pck_path, &shared_objects);
 	if (error != OK) {
 		add_message(EXPORT_MESSAGE_ERROR, TTR("Export"), vformat(TTR("Could not write file: \"%s\"."), pck_path));
+		return error;
+	}
+
+	// Write separate baked shader pack and lazy extras archive if shader baker produced them.
+	const String shader_pack_path = base_path + ".shaders.pck";
+	if (FileAccess::exists(shader_pack_path)) {
+		DirAccess::remove_absolute(shader_pack_path);
+	}
+	bool shader_pack_written = false;
+	error = _save_shader_pack(shader_pack_path, shader_pack_written);
+	if (error != OK) {
+		add_message(EXPORT_MESSAGE_ERROR, TTR("Export"), vformat(TTR("Could not write file: \"%s\"."), shader_pack_path));
+		return error;
+	}
+
+	const String shader_extras_path = base_path + ".shaders_extra.bin";
+	if (FileAccess::exists(shader_extras_path)) {
+		DirAccess::remove_absolute(shader_extras_path);
+	}
+	bool shader_extras_written = false;
+	error = _save_shader_extras(shader_extras_path, shader_extras_written);
+	if (error != OK) {
+		add_message(EXPORT_MESSAGE_ERROR, TTR("Export"), vformat(TTR("Could not write file: \"%s\"."), shader_extras_path));
 		return error;
 	}
 
@@ -591,6 +815,18 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
 	f = FileAccess::open(base_path + ".wasm", FileAccess::READ);
 	if (f.is_valid()) {
 		file_sizes[base_name + ".wasm"] = (uint64_t)f->get_length();
+	}
+	if (shader_pack_written) {
+		f = FileAccess::open(shader_pack_path, FileAccess::READ);
+		if (f.is_valid()) {
+			file_sizes[shader_pack_path.get_file()] = (uint64_t)f->get_length();
+		}
+	}
+	if (shader_extras_written) {
+		f = FileAccess::open(shader_extras_path, FileAccess::READ);
+		if (f.is_valid()) {
+			file_sizes[shader_extras_path.get_file()] = (uint64_t)f->get_length();
+		}
 	}
 
 	// Read the HTML shell file (custom or from template).

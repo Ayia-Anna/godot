@@ -278,6 +278,38 @@ const InternalConfig = function (initConfig) { // eslint-disable-line no-unused-
 		 */
 		renderingDriver: null,
 		/**
+		 * Optional separate baked shader pack (``<name>.shaders.pck``) preloaded beside the main pack.
+		 *
+		 * @ignore
+		 * @export
+		 * @type {?string}
+		 */
+		shaderPack: null,
+		/**
+		 * Optional deferred shader cache extras archive (``<name>.shaders_extra.bin``) fetched after startup.
+		 *
+		 * @ignore
+		 * @export
+		 * @type {?string}
+		 */
+		shaderExtras: null,
+		/**
+		 * WebGPU fallback policy (``'allow_mobile'``, ``'strict_forward_plus'``, or ``'webgl_redirect'``).
+		 *
+		 * @ignore
+		 * @export
+		 * @type {?string}
+		 */
+		webgpuFallbackPolicy: null,
+		/**
+		 * Optional external WebGL export URL used when ``webgpuFallbackPolicy === 'webgl_redirect'``.
+		 *
+		 * @ignore
+		 * @export
+		 * @type {?string}
+		 */
+		webglFallbackUrl: null,
+		/**
 		 * Pre-initialized WebGPU ``GPUDevice`` to hand to the Emscripten module.
 		 *
 		 * @ignore

@@ -701,10 +701,16 @@ Error ProjectSettings::_setup(const String &p_path, const String &p_main_pack, b
 	}
 
 	// Attempt with a user-defined main pack first
+	auto load_shader_pack_beside = [&](const String &p_pack_path) {
+		if (p_pack_path.get_extension() == "pck") {
+			_load_resource_pack(p_pack_path.get_basename() + ".shaders.pck", false, 0, true);
+		}
+	};
 
 	if (!p_main_pack.is_empty()) {
 		bool ok = _load_resource_pack(p_main_pack, false, 0, true);
 		ERR_FAIL_COND_V_MSG(!ok, ERR_CANT_OPEN, vformat("Cannot open resource pack '%s'.", p_main_pack));
+		load_shader_pack_beside(p_main_pack);
 
 		Error err = _load_settings_text_or_binary("res://project.godot", "res://project.binary");
 #ifdef OVERRIDE_ENABLED
@@ -751,6 +757,10 @@ Error ProjectSettings::_setup(const String &p_path, const String &p_main_pack, b
 			// Try to load data pack at the location of the executable.
 			// As mentioned above, we have two potential names to attempt.
 			found = _load_resource_pack(exec_dir.path_join(exec_basename + ".pck"), false, 0, true) || _load_resource_pack(exec_dir.path_join(exec_filename + ".pck"), false, 0, true);
+			if (found) {
+				load_shader_pack_beside(exec_dir.path_join(exec_basename + ".pck"));
+				load_shader_pack_beside(exec_dir.path_join(exec_filename + ".pck"));
+			}
 		}
 
 		if (!found) {
