@@ -168,6 +168,9 @@ struct WGShader {
 	// Merged bind group layout for the PC group when it also has material uniforms.
 	// nullptr = PC group has no other uniforms; pipeline uses the universal PC-only layout.
 	WGPUBindGroupLayout merged_pc_group_layout = nullptr;
+	// True when the shader only accesses push constants in the vertex stage (allows using
+	// the vertex-only PC layout so the ring buffer does not consume a fragment SSBO slot).
+	bool push_constant_vertex_only = false;
 
 	// Reflection data for uniform set creation:
 	//   bind_group_infos[set_index].entries[binding_index] → layout entry + Godot type.

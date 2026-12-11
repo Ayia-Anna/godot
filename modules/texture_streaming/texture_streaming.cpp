@@ -283,7 +283,7 @@ void TextureStreaming::_on_settings_changed() {
 }
 
 void TextureStreaming::_start_streaming() {
-	if (feedback_buffer_thread.is_started()) {
+	if (streaming_active.load(std::memory_order_relaxed)) {
 		return; // Already running.
 	}
 
@@ -293,10 +293,13 @@ void TextureStreaming::_start_streaming() {
 		return;
 	}
 
+	streaming_active.store(true, std::memory_order_relaxed);
+#ifdef THREADS_ENABLED
 	feedback_buffer_thread.start(_feedback_buffer_thread_func, this);
 	texture_reload_thread.start(_texture_reload_thread_func, this);
+#endif
 
-	// Use frame_post_draw for continuous per-frame feedback submission.
+	// Use frame_post_draw for continuous per-frame feedback submission (and cooperative main-loop processing when threads are disabled).
 	Error err = RenderingServer::get_singleton()->connect("frame_post_draw", callable_mp(this, &TextureStreaming::_feedback_frame_done_callback));
 	if (err != OK) {
 		ERR_PRINT("Failed to connect frame post draw signal.");
@@ -310,7 +313,7 @@ void TextureStreaming::_start_streaming() {
 }
 
 void TextureStreaming::_stop_streaming() {
-	if (!feedback_buffer_thread.is_started()) {
+	if (!streaming_active.exchange(false, std::memory_order_relaxed)) {
 		return; // Not running.
 	}
 
@@ -323,12 +326,20 @@ void TextureStreaming::_stop_streaming() {
 		rs->disconnect("frame_post_draw", callable_mp(this, &TextureStreaming::_feedback_frame_done_callback));
 	}
 
-	// Stop the feedback processing thread first — no more budget fitting or mip decisions.
+	// Stop the feedback processing and I/O threads first — no more budget fitting or mip decisions.
 	command_queue.request_exit();
 	io_command_queue.request_exit();
 
-	feedback_buffer_thread.wait_to_finish();
-	texture_reload_thread.wait_to_finish();
+	if (feedback_buffer_thread.is_started()) {
+		feedback_buffer_thread.wait_to_finish();
+	} else {
+		command_queue.flush();
+	}
+	if (texture_reload_thread.is_started()) {
+		texture_reload_thread.wait_to_finish();
+	} else {
+		io_command_queue.flush();
+	}
 
 	// Clean up feedback buffer pool. The MaterialFeedbackBuffer destructor
 	// schedules RD resource cleanup on the render thread via call_on_render_thread.
@@ -387,6 +398,16 @@ void TextureStreaming::_feedback_frame_done_callback() {
 void TextureStreaming::_feedback_frame_done_callback_render_thread() {
 	if (!initialized.load(std::memory_order_relaxed)) {
 		return;
+	}
+
+	// On single-threaded builds (e.g., Web threads=no), drain feedback processing and a bounded
+	// per-frame slice of mip reload operations cooperatively on the main/render loop.
+	if (!feedback_buffer_thread.is_started()) {
+		command_queue.flush();
+	}
+	if (!texture_reload_thread.is_started()) {
+		constexpr uint32_t SINGLE_THREAD_MAX_RELOADS_PER_FRAME = 4;
+		io_command_queue.flush_budget(flushing_count.load(std::memory_order_relaxed) > 0 ? UINT32_MAX : SINGLE_THREAD_MAX_RELOADS_PER_FRAME);
 	}
 
 	// Throttle feedback buffer submission to once every 30ms
@@ -812,9 +833,9 @@ void TextureStreaming::_do_texture_reload(RID p_state_rid) {
 
 	bool is_flushing = flushing_count.load(std::memory_order_relaxed) > 0;
 
-	// Throttle I/O operations to limit disk/memory bandwidth usage.
-	// Skip throttling during flush for immediate loading.
-	if (!is_flushing && setting_max_ops_per_second > 0) {
+	// Throttle I/O operations to limit disk/memory bandwidth usage (background thread only;
+	// single-threaded builds rely on per-frame command budgeting and must never sleep the main loop).
+	if (!is_flushing && texture_reload_thread.is_started() && setting_max_ops_per_second > 0) {
 		const uint64_t min_interval_usec = 1000000 / setting_max_ops_per_second;
 		if (min_interval_usec > 0) {
 			const uint64_t sleep_threshold_usec = 2000;
@@ -867,9 +888,17 @@ void TextureStreaming::_texture_remove_finalize(CompletionVoid *p_completion, RI
 
 void TextureStreaming::flush_texture_streaming() {
 	print_verbose("Texture Streaming flush requested.");
-	if (!feedback_buffer_thread.is_started()) {
+	if (!streaming_active.load(std::memory_order_relaxed)) {
 		// Not running — nothing to flush, signal immediately.
 		callable_mp(this, &TextureStreaming::_emit_flush_completed).call_deferred();
+		return;
+	}
+	if (!feedback_buffer_thread.is_started()) {
+		command_queue.flush();
+		_flush_texture_streaming_impl();
+		if (!texture_reload_thread.is_started()) {
+			io_command_queue.flush();
+		}
 		return;
 	}
 	command_queue.push_internal("_flush_texture_streaming_impl", this, &TextureStreaming::_flush_texture_streaming_impl);

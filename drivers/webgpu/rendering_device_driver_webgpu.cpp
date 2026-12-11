@@ -880,6 +880,14 @@ RenderingDeviceDriverWebGPU::~RenderingDeviceDriverWebGPU() {
 		submit_latency = nullptr;
 	}
 	// Release push constant resources.
+	if (push_constant_vertex_bind_group) {
+		wgpuBindGroupRelease(push_constant_vertex_bind_group);
+		push_constant_vertex_bind_group = nullptr;
+	}
+	if (push_constant_vertex_bind_group_layout) {
+		wgpuBindGroupLayoutRelease(push_constant_vertex_bind_group_layout);
+		push_constant_vertex_bind_group_layout = nullptr;
+	}
 	if (push_constant_bind_group) {
 		wgpuBindGroupRelease(push_constant_bind_group);
 		push_constant_bind_group = nullptr;
@@ -1058,6 +1066,21 @@ Error RenderingDeviceDriverWebGPU::initialize(uint32_t p_device_index, uint32_t 
 		bg_desc.entries = &bg_entry;
 		push_constant_bind_group = wgpuDeviceCreateBindGroup(device, &bg_desc);
 		ERR_FAIL_COND_V(push_constant_bind_group == nullptr, ERR_CANT_CREATE);
+
+		// Vertex-only variant so vertex-only push constants (e.g. Forward+ draw_call)
+		// do not consume a fragment storage buffer slot on 8-SSBO WebGPU Core devices.
+		WGPUBindGroupLayoutEntry pc_v_entry = pc_entry;
+		pc_v_entry.visibility = WGPUShaderStage_Vertex;
+		WGPUBindGroupLayoutDescriptor v_layout_desc = {};
+		v_layout_desc.entryCount = 1;
+		v_layout_desc.entries = &pc_v_entry;
+		push_constant_vertex_bind_group_layout = wgpuDeviceCreateBindGroupLayout(device, &v_layout_desc);
+		ERR_FAIL_COND_V(push_constant_vertex_bind_group_layout == nullptr, ERR_CANT_CREATE);
+
+		WGPUBindGroupDescriptor v_bg_desc = bg_desc;
+		v_bg_desc.layout = push_constant_vertex_bind_group_layout;
+		push_constant_vertex_bind_group = wgpuDeviceCreateBindGroup(device, &v_bg_desc);
+		ERR_FAIL_COND_V(push_constant_vertex_bind_group == nullptr, ERR_CANT_CREATE);
 	}
 
 	// Create a persistent empty bind group for pipeline layout gaps.
@@ -5382,6 +5405,10 @@ RDD::ShaderID RenderingDeviceDriverWebGPU::shader_create_from_container(const Re
 						} else {
 							bool is_readonly = wgsl_ssbo_readonly.has(k) ? wgsl_ssbo_readonly[k] : !u.writable;
 							entry.buffer.type = is_readonly ? WGPUBufferBindingType_ReadOnlyStorage : WGPUBufferBindingType_Storage;
+							if (entry.buffer.type == WGPUBufferBindingType_Storage) {
+								// WebGPU forbids writable storage buffers in the vertex stage.
+								entry.visibility &= ~WGPUShaderStage_Vertex;
+							}
 						}
 						bge.layout_entry = entry;
 					} break;
@@ -5421,6 +5448,9 @@ RDD::ShaderID RenderingDeviceDriverWebGPU::shader_create_from_container(const Re
 							} else {
 								bool is_readonly = wgsl_ssbo_readonly.has(k) ? wgsl_ssbo_readonly[k] : !u.writable;
 								entry.buffer.type = is_readonly ? WGPUBufferBindingType_ReadOnlyStorage : WGPUBufferBindingType_Storage;
+								if (entry.buffer.type == WGPUBufferBindingType_Storage) {
+									entry.visibility &= ~WGPUShaderStage_Vertex;
+								}
 							}
 						}
 						// Only buffer bindings support dynamic offsets; storage textures must not set it.
@@ -5677,7 +5707,9 @@ RDD::ShaderID RenderingDeviceDriverWebGPU::shader_create_from_container(const Re
 					}
 					WGPUBindGroupLayoutEntry pc_entry = {};
 					pc_entry.binding = PUSH_CONSTANT_RING_BINDING;
-					pc_entry.visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment | WGPUShaderStage_Compute;
+					const uint32_t pc_key = ((uint32_t)pc_group << 16) | PUSH_CONSTANT_RING_BINDING;
+					const WGPUShaderStage pc_vis = resolve_stage_visibility(pc_key, WGPUShaderStage_Vertex | WGPUShaderStage_Fragment | WGPUShaderStage_Compute);
+					pc_entry.visibility = pc_vis ? pc_vis : (WGPUShaderStage_Vertex | WGPUShaderStage_Fragment | WGPUShaderStage_Compute);
 					pc_entry.buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
 					pc_entry.buffer.hasDynamicOffset = true;
 					pc_entry.buffer.minBindingSize = 0;
@@ -5716,8 +5748,16 @@ RDD::ShaderID RenderingDeviceDriverWebGPU::shader_create_from_container(const Re
 					}
 					all_layouts[i] = shader->merged_pc_group_layout;
 				} else {
-					// No material uniforms at this group — use the universal PC-only layout.
-					all_layouts[i] = push_constant_bind_group_layout;
+					// No material uniforms at this group — use the vertex-only PC layout when only
+					// the vertex stage reads push constants (saves a fragment SSBO slot on 8-SSBO devices).
+					const uint32_t pc_key = ((uint32_t)pc_group << 16) | PUSH_CONSTANT_RING_BINDING;
+					const WGPUShaderStage pc_vis = resolve_stage_visibility(pc_key, WGPUShaderStage_Vertex | WGPUShaderStage_Fragment | WGPUShaderStage_Compute);
+					if (pc_vis == WGPUShaderStage_Vertex && push_constant_vertex_bind_group_layout != nullptr) {
+						shader->push_constant_vertex_only = true;
+						all_layouts[i] = push_constant_vertex_bind_group_layout;
+					} else {
+						all_layouts[i] = push_constant_bind_group_layout;
+					}
 				}
 			} else if (i < set_count) {
 				// Check if this set is empty (no uniforms defined in GLSL).
@@ -8362,10 +8402,11 @@ void RenderingDeviceDriverWebGPU::_flush_push_constants(WGCommandBuffer *p_cmd_b
 	// - Otherwise, fall back to the universal PC-only bind group.
 	WGPUBindGroup pc_bind_group_to_use;
 	bool use_merged = (p_shader->merged_pc_group_layout && p_cmd_buf->current_pc_bind_group != nullptr);
+	WGPUBindGroupLayout pc_only_layout = p_shader->push_constant_vertex_only ? push_constant_vertex_bind_group_layout : push_constant_bind_group_layout;
 	if (use_merged) {
 		pc_bind_group_to_use = p_cmd_buf->current_pc_bind_group;
 	} else {
-		pc_bind_group_to_use = push_constant_bind_group;
+		pc_bind_group_to_use = p_shader->push_constant_vertex_only ? push_constant_vertex_bind_group : push_constant_bind_group;
 	}
 
 	// Task 7.5: If the merged PC group also contains material dynamic-offset UBOs,
@@ -8406,7 +8447,7 @@ void RenderingDeviceDriverWebGPU::_flush_push_constants(WGCommandBuffer *p_cmd_b
 	if (p_shader->push_constant_bind_group < WGCommandBuffer::MAX_BIND_GROUPS) {
 		auto &pc_bs = p_cmd_buf->last_bound_state[p_shader->push_constant_bind_group];
 		pc_bs.group = pc_bind_group_to_use;
-		pc_bs.layout = use_merged ? p_shader->merged_pc_group_layout : push_constant_bind_group_layout;
+		pc_bs.layout = use_merged ? p_shader->merged_pc_group_layout : pc_only_layout;
 		if (!use_merged) {
 			pc_bs.source_set = nullptr;
 		}
@@ -9407,9 +9448,12 @@ void RenderingDeviceDriverWebGPU::_reconcile_bind_groups(WGCommandBuffer *p_cmd_
 		const bool is_pc_slot = (p_shader->push_constant_size > 0 && i == p_shader->push_constant_bind_group);
 		if (is_pc_slot && (p_shader->merged_pc_group_layout == nullptr || bs.source_set == nullptr)) {
 			// The PC-only group belongs to _flush_push_constants(), which binds
-			// it from the universal layout right after this function returns --
-			// including on the first draw of a pass, where nothing is recorded
-			// at this slot yet.
+			// it from the matching universal layout right after this function returns.
+			// If a different PC-only layout (e.g. all-stage vs vertex-only) is currently
+			// bound here, force _flush_push_constants() to rebind even if data didn't change.
+			if (p_cmd_buf->push_constant_data_len > 0) {
+				p_cmd_buf->push_constants_dirty = true;
+			}
 			continue;
 		}
 		if (bs.group == nullptr) {

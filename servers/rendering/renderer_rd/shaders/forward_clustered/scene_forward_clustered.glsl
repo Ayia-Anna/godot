@@ -880,7 +880,7 @@ void main() {
 
 /* Varyings */
 
-#if defined(TEXTURE_STREAMING) && !defined(MODE_RENDER_DEPTH) && (defined(UV_USED) || defined(STREAMING_LOD_USED))
+#if defined(TEXTURE_STREAMING) && !defined(MODE_RENDER_DEPTH) && (defined(UV_USED) || defined(STREAMING_LOD_USED)) && !(defined(WEBGPU_COMPACT_LAYOUT) && defined(UBERSHADER) && defined(USE_LIGHTMAP))
 // Since material feedback writes to a ssbo buffer, early fragment tests likely get disabled by the
 // driver so unless we want really bad performance, we need to force enable it again.
 //
@@ -1374,7 +1374,7 @@ void fragment_shader(in SceneData scene_data) {
 #endif // ALPHA_SCISSOR_USED
 
 #if defined(UV_USED) || defined(STREAMING_LOD_USED)
-#if defined(TEXTURE_STREAMING)
+#if defined(TEXTURE_STREAMING) && !(defined(WEBGPU_COMPACT_LAYOUT) && defined(UBERSHADER) && defined(USE_LIGHTMAP))
 #if !defined(MODE_RENDER_DEPTH)
 	if (sc_material_feedback()) {
 		// Instance has materials which require feedback.

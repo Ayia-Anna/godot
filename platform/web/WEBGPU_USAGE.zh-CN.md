@@ -71,7 +71,7 @@ WebGPU 核心默认限额仅保证每着色阶段 `16` 张采样纹理与 `8` �
   - 完整保留原版 Forward+ 绑定布局与全部高阶特效（含 SDFGI、完整多 Lightmap/VoxelGI 槽位等）。
   - 浏览器只下载 `index.shaders.pck`（共享着色器）+ `index.shaders_high.pck`。
 - **Compact-16 档**（移动端 / 核显 / WebGPU 核心默认限额设备，`tex >= 16` 且 `ssbo >= 8`）：
-  - 仍然运行真正的 **`RenderForwardClustered`**（而非退化到 Mobile），通过 `WEBGPU_COMPACT_LAYOUT` 将引擎场景着色器收紧至 10 张采样纹理 + 7 个片元 SSBO，保留 **VoxelGI、SSAO、半分辨率 SSR、体积雾、贴花、反射探针、TAA、GPU 粒子** 等核心 Forward+ 特性，并为材质留出纹理槽位。
+  - 仍然运行真正的 **`RenderForwardClustered`**（而非退化到 Mobile），通过 `WEBGPU_COMPACT_LAYOUT` 与顶点独占 Push Constant 布局将引擎场景着色器收紧至 `≤ 10` 张采样纹理与 `≤ 8` 个片元 SSBO，保留 **VoxelGI、SSAO、半分辨率 SSR、体积雾、贴花、反射探针、TAA、GPU 粒子与 4.8 Mip 纹理流送** 等核心 Forward+ 特性，并为材质留出纹理槽位。
   - 浏览器只下载 `index.shaders.pck` + `index.shaders_compact.pck`，不下载 `shaders_high.pck`。
 - **单档裁剪**：若只面向高配 PC 或只面向轻量全端，可将 `shader_baker/webgpu_binding_profiles` 设为 `High Only` 或 `Compact Only`，只生成单个 `index.shaders.pck`，进一步减小服务端磁盘占用。
 - **调试强制切档**：测试时可在页面 URL 追加 `?webgpu_profile=compact` 或 `?webgpu_profile=high`，强制按对应限额申请 `GPUDevice` 并验证渲染与分包加载。
@@ -142,6 +142,7 @@ python platform/web/package_webgpu_tpz.py
 
 ## 6. 已知限制与实践建议
 
+- **4.8 Mip 纹理流送（`StreamedTexture2D`）**：已完整适配 WebGPU 导出，**单线程（`threads=no`，主循环每帧预算分片）与多线程（`threads=yes`）模板、High-48 与 Compact-16 双档均可直接启用**（在项目设置中开启 `rendering/textures/streaming/enabled = true` 并将贴图导入为 `Texture2D Streamed` / `.stex`）。
 - **GI 选型建议**：跨平台（尤其是移动端、集显及 macOS）优先选择 **VoxelGI / LightmapGI**。SDFGI 强依赖高 storage texture 上限，仅在 High-48 高限额设备上启用，Compact-16 档会自动跳过 SDFGI 以保障稳定渲染。
 - **同步 GPU 读回**：浏览器不支持阻塞主线程等待 GPU 完成。请避免在渲染循环中高频调用同步 `get_image()` / `texture_get_data()` / `buffer_get_data()`，优先使用异步接口。
 - **WebGPU 模板默认不含 WebGL（`opengl3=no`）**：这是为了显著减小 WASM 体积；如果需要兼容不支持 WebGPU 的旧浏览器，可另建一份 WebGL 2 导出并在 WebGPU 导出预设里配置 `rendering/webgpu_fallback_policy = Redirect to External WebGL URL`。

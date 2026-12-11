@@ -105,6 +105,7 @@ private:
 		mutable BinaryMutex mutex;
 		mutable ConditionVariable condvar;
 		LocalVector<uint8_t> command_mem;
+		uint64_t read_offset = 0; // Always accessed under `mutex`.
 		bool pending = false; // Always accessed under `mutex`; no atomic needed.
 		bool should_exit = false; // Always accessed under `mutex`; no atomic needed.
 
@@ -120,27 +121,28 @@ private:
 			new (cmd) T(p_method_name, std::forward<Args>(p_args)...);
 		}
 
-		void _flush_locked(MutexLock<BinaryMutex> &p_lock) {
+		uint32_t _flush_locked(MutexLock<BinaryMutex> &p_lock, uint32_t p_max_commands = UINT32_MAX) {
 			if (!pending) {
-				return;
+				return 0;
 			}
 
 			// Buffer to copy command into before unlocking.
 			// This protects against reallocs invalidating the pointer during execution.
 			char cmd_buffer[MAX_COMMAND_SIZE];
 
-			uint64_t read_ptr = 0;
-			while (read_ptr < command_mem.size()) {
-				uint64_t size = *(uint64_t *)&command_mem[read_ptr];
-				read_ptr += sizeof(uint64_t);
+			uint32_t executed = 0;
+			while (read_offset < command_mem.size() && executed < p_max_commands) {
+				uint64_t size = *(uint64_t *)&command_mem[read_offset];
+				read_offset += sizeof(uint64_t);
 
-				CommandBase *cmd = reinterpret_cast<CommandBase *>(&command_mem[read_ptr]);
+				CommandBase *cmd = reinterpret_cast<CommandBase *>(&command_mem[read_offset]);
 
 				// Copy command to local buffer so we can safely unlock during execution.
 				// The copy is shallow - complex types like Callable share internal data with the original.
 				memcpy(cmd_buffer, (char *)cmd, size);
 
-				read_ptr += size;
+				uint64_t cmd_offset = read_offset;
+				read_offset += size;
 
 				// Unlock while executing the command (allows new commands to be pushed)
 				p_lock.temp_unlock();
@@ -151,12 +153,17 @@ private:
 				// We must not destroy before call() because the backup is a shallow copy
 				// that shares internal data (e.g., Callable's bound arguments).
 				// Handle potential realloc that may have happened during unlock.
-				cmd = reinterpret_cast<CommandBase *>(&command_mem[read_ptr - size]);
+				cmd = reinterpret_cast<CommandBase *>(&command_mem[cmd_offset]);
 				cmd->~CommandBase();
+				executed++;
 			}
 
-			command_mem.clear();
-			pending = false;
+			if (read_offset >= command_mem.size()) {
+				command_mem.clear();
+				read_offset = 0;
+				pending = false;
+			}
+			return executed;
 		}
 
 	public:
@@ -185,6 +192,12 @@ private:
 			_flush_locked(lock);
 		}
 
+		// Flush up to p_max_commands pending commands (for cooperative main-loop execution when threads are disabled).
+		uint32_t flush_budget(uint32_t p_max_commands) {
+			MutexLock lock(mutex);
+			return _flush_locked(lock, p_max_commands);
+		}
+
 		// Wait for commands or exit signal, then flush. Returns true if should continue, false if should exit.
 		// This is the main loop function for the processing thread.
 		bool wait_and_flush() {
@@ -211,6 +224,7 @@ private:
 			MutexLock lock(mutex);
 			should_exit = false;
 			pending = false;
+			read_offset = 0;
 			command_mem.clear();
 		}
 
@@ -525,6 +539,7 @@ private:
 	void _feedback_frame_done_callback_render_thread();
 	RID _feedback_buffer_get_next();
 
+	std::atomic<bool> streaming_active{ false };
 	std::atomic<bool> initialized{ false };
 	std::atomic<uint32_t> flushing_count{ 0 };
 

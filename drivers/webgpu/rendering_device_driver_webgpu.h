@@ -219,6 +219,10 @@ class RenderingDeviceDriverWebGPU : public RenderingDeviceDriver {
 	WGPUBindGroupLayout push_constant_bind_group_layout = nullptr;
 	// Bind group backed by the ring buffer (reused every frame with dynamic offsets).
 	WGPUBindGroup push_constant_bind_group = nullptr;
+	// Vertex-only variant for shaders that only read push constants in the vertex stage
+	// (avoids spending a fragment-stage storage buffer slot on 8-SSBO WebGPU Core adapters).
+	WGPUBindGroupLayout push_constant_vertex_bind_group_layout = nullptr;
+	WGPUBindGroup push_constant_vertex_bind_group = nullptr;
 
 	// Empty bind group for filling pipeline layout gaps.
 	// Firefox/wgpu requires ALL bind group slots to be set before draw calls.

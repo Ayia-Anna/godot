@@ -3868,6 +3868,7 @@ Vector<uint8_t> lower_subgroup_ops(const Vector<uint8_t> &p_bytes) {
 	// explicitly lower makes it bail, so a shader can never come out half-lowered
 	// with its capabilities stripped.
 	static constexpr uint16_t OP_CAPABILITY = 17;
+	static constexpr uint16_t OP_GROUP_NONUNIFORM_ELECT = 333;
 	static constexpr uint16_t OP_GROUP_NONUNIFORM_FIRST = 333;
 	static constexpr uint16_t OP_GROUP_NONUNIFORM_LAST = 364;
 	static constexpr uint16_t OP_GROUP_NONUNIFORM_BROADCAST = 337;
@@ -3898,6 +3899,7 @@ Vector<uint8_t> lower_subgroup_ops(const Vector<uint8_t> &p_bytes) {
 	// --- Pass 1: decide whether the whole module can be lowered, and collect the
 	// ballot results so their liveness can be checked.
 	HashSet<uint32_t> ballot_results;
+	uint32_t elect_bool_type_id = 0;
 	bool found_any = false;
 
 	uint32_t pos = 5;
@@ -3911,7 +3913,10 @@ Vector<uint8_t> lower_subgroup_ops(const Vector<uint8_t> &p_bytes) {
 
 		if (op >= OP_GROUP_NONUNIFORM_FIRST && op <= OP_GROUP_NONUNIFORM_LAST) {
 			found_any = true;
-			if (op == OP_GROUP_NONUNIFORM_BROADCAST_FIRST && wc == 5) {
+			if (op == OP_GROUP_NONUNIFORM_ELECT && wc == 4) {
+				// With one lane, the active invocation is always elected (`true`).
+				elect_bool_type_id = read_word(data, len, pos + 1);
+			} else if (op == OP_GROUP_NONUNIFORM_BROADCAST_FIRST && wc == 5) {
 				// Lowerable.
 			} else if (op == OP_GROUP_NONUNIFORM_BROADCAST && wc == 6) {
 				// Lowerable.
@@ -3925,7 +3930,7 @@ Vector<uint8_t> lower_subgroup_ops(const Vector<uint8_t> &p_bytes) {
 					return p_bytes; // ExclusiveScan or clustered/partitioned: not ours to fold.
 				}
 			} else {
-				// Elect, votes, shuffles, quad ops, a surviving BallotBitCount:
+				// Votes, shuffles, quad ops, a surviving BallotBitCount:
 				// not lowered here, so leave the module exactly as it is.
 				return p_bytes;
 			}
@@ -3936,6 +3941,24 @@ Vector<uint8_t> lower_subgroup_ops(const Vector<uint8_t> &p_bytes) {
 
 	if (!found_any) {
 		return p_bytes;
+	}
+
+	uint32_t const_true_id = 0;
+	if (elect_bool_type_id != 0) {
+		pos = 5;
+		while (pos < total_words) {
+			uint32_t w0 = read_word(data, len, pos);
+			uint32_t wc = (w0 >> 16);
+			uint16_t op = (uint16_t)(w0 & 0xFFFF);
+			if (wc == 0 || pos + wc > total_words) {
+				break;
+			}
+			if (op == OP_CONSTANT_TRUE && wc == 3 && read_word(data, len, pos + 1) == elect_bool_type_id) {
+				const_true_id = read_word(data, len, pos + 2);
+				break;
+			}
+			pos += wc;
+		}
 	}
 
 	// A ballot's single-lane result is `uvec4(pred ? 1 : 0, 0, 0, 0)`: with one
@@ -4003,11 +4026,15 @@ Vector<uint8_t> lower_subgroup_ops(const Vector<uint8_t> &p_bytes) {
 	// --- Pass 2: rewrite.
 	const uint32_t nop_word = (1u << 16) | 0u; // OpNop.
 
-	// Ids for anything that has to be synthesized: the missing 0/1 constants and
+	// Ids for anything that has to be synthesized: the missing true / 0 / 1 constants and
 	// one OpSelect result per ballot.
 	uint32_t next_id = read_word(data, len, 3); // Header bound.
+	bool inject_true = (elect_bool_type_id != 0 && const_true_id == 0);
 	bool inject_zero = (!ballot_results.is_empty() && const_zero_id == 0);
 	bool inject_one = (!ballot_results.is_empty() && const_one_id == 0);
+	if (inject_true) {
+		const_true_id = next_id++;
+	}
 	if (inject_zero) {
 		const_zero_id = next_id++;
 	}
@@ -4047,7 +4074,12 @@ Vector<uint8_t> lower_subgroup_ops(const Vector<uint8_t> &p_bytes) {
 
 		// The synthesized constants go right before the first function, which in a
 		// valid module is after every type and constant declaration.
-		if (op == OP_FUNCTION && (inject_zero || inject_one)) {
+		if (op == OP_FUNCTION && (inject_true || inject_zero || inject_one)) {
+			if (inject_true) {
+				push_word(out, (3u << 16) | (uint32_t)OP_CONSTANT_TRUE);
+				push_word(out, elect_bool_type_id);
+				push_word(out, const_true_id);
+			}
 			if (inject_zero) {
 				push_word(out, (4u << 16) | (uint32_t)OP_CONSTANT);
 				push_word(out, uint_type_id);
@@ -4060,8 +4092,18 @@ Vector<uint8_t> lower_subgroup_ops(const Vector<uint8_t> &p_bytes) {
 				push_word(out, const_one_id);
 				push_word(out, 1u);
 			}
+			inject_true = false;
 			inject_zero = false;
 			inject_one = false;
+		}
+
+		if (op == OP_GROUP_NONUNIFORM_ELECT && wc == 4) {
+			push_word(out, (4u << 16) | (uint32_t)OP_COPY_OBJECT);
+			push_word(out, read_word(data, len, pos + 1)); // Result type (bool).
+			push_word(out, read_word(data, len, pos + 2)); // Result id.
+			push_word(out, const_true_id);
+			pos += wc;
+			continue;
 		}
 
 		// `x = op(scope, x)` for one lane is `x`. OpCopyObject is shorter than
