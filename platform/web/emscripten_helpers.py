@@ -138,6 +138,7 @@ def create_template_zip(env, js, wasm, side):
             "dlink": bool(env["dlink_enabled"]),
             "shaderContainerVersion": 2 if env["webgpu"] else 0,
             "supportsSeparateShaderPack": True,
+            "supportsZstdShaderPack": True,
         }
         manifest = env.Textfile(
             target="#bin/godot${PROGSUFFIX}.manifest.json",

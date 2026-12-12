@@ -710,9 +710,56 @@ Error ProjectSettings::_setup(const String &p_path, const String &p_main_pack, b
 				base + ".shaders_compact.pck",
 			};
 			for (const String &side_pack : side_packs) {
-				if (FileAccess::exists(side_pack)) {
-					_load_resource_pack(side_pack, false, 0, true);
+				if (!FileAccess::exists(side_pack)) {
+					continue;
 				}
+				// Transparently decompress Zstd-LDM wrapped shader packs ("GDSZ" + u64 raw_size + zstd frame).
+				bool is_gdsz = false;
+				uint64_t raw_size = 0;
+				Vector<uint8_t> compressed_payload;
+				{
+					Ref<FileAccess> sf = FileAccess::open(side_pack, FileAccess::READ);
+					if (sf.is_valid() && sf->get_length() >= 12) {
+						uint8_t magic[4];
+						sf->get_buffer(magic, 4);
+						if (magic[0] == 'G' && magic[1] == 'D' && magic[2] == 'S' && magic[3] == 'Z') {
+							is_gdsz = true;
+							raw_size = sf->get_64();
+							const uint64_t payload_len = sf->get_length() - 12;
+							if (raw_size > 0 && raw_size <= (512ULL * 1024ULL * 1024ULL) && payload_len > 0) {
+								compressed_payload.resize((int64_t)payload_len);
+								sf->get_buffer(compressed_payload.ptrw(), (int64_t)payload_len);
+							}
+						}
+					}
+				}
+				if (is_gdsz) {
+					if (compressed_payload.is_empty()) {
+						ERR_PRINT(vformat("Invalid compressed shader pack header in '%s'.", side_pack));
+						continue;
+					}
+					Vector<uint8_t> decompressed;
+					decompressed.resize((int64_t)raw_size);
+					const bool prev_ldm = Compression::zstd_long_distance_matching;
+					const int prev_wlog = Compression::zstd_window_log_size;
+					Compression::zstd_long_distance_matching = true;
+					Compression::zstd_window_log_size = 27;
+					const int64_t dec_len = Compression::decompress(decompressed.ptrw(), (int64_t)raw_size, compressed_payload.ptr(), compressed_payload.size(), Compression::MODE_ZSTD);
+					Compression::zstd_long_distance_matching = prev_ldm;
+					Compression::zstd_window_log_size = prev_wlog;
+					if (dec_len != (int64_t)raw_size) {
+						ERR_PRINT(vformat("Failed to decompress Zstd shader pack '%s' (got %d, expected %d).", side_pack, (int64_t)dec_len, (int64_t)raw_size));
+						continue;
+					}
+					Ref<FileAccess> wf = FileAccess::open(side_pack, FileAccess::WRITE);
+					if (wf.is_null()) {
+						ERR_PRINT(vformat("Could not unpack Zstd shader pack '%s' in-place.", side_pack));
+						continue;
+					}
+					wf->store_buffer(decompressed.ptr(), decompressed.size());
+					wf.unref();
+				}
+				_load_resource_pack(side_pack, false, 0, true);
 			}
 		}
 	};

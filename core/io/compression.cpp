@@ -127,8 +127,11 @@ int64_t Compression::compress(uint8_t *p_dst, const uint8_t *p_src, int64_t p_sr
 				ZSTD_CCtx_setParameter(cctx, ZSTD_c_windowLog, zstd_window_log_size);
 			}
 			const int64_t max_dst_size = get_max_compressed_buffer_size(p_src_size, MODE_ZSTD);
-			const size_t ret = ZSTD_compressCCtx(cctx, p_dst, max_dst_size, p_src, p_src_size, zstd_level);
+			const size_t ret = ZSTD_compress2(cctx, p_dst, max_dst_size, p_src, p_src_size);
 			ZSTD_freeCCtx(cctx);
+			if (ZSTD_isError(ret)) {
+				return -1;
+			}
 			return (int64_t)ret;
 		} break;
 	}

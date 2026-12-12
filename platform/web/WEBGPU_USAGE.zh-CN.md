@@ -53,7 +53,7 @@ rendering_device/driver.web="webgpu"
 | `html/base_path` | 按需填写（如 `/` 或 `/仓库名/`） | SPA `/斜杠` 深层路由的资源根路径，自动在 `<head>` 注入 `<base href="...">` 并写入 `GODOT_CONFIG.basePath`，防止 `/a/b` 子路径下资源 404 |
 | `html/generate_spa_404` | 按需开启（GitHub Pages `/斜杠` 路由填 `true`） | 在导出目录自动生成 GitHub Pages 兼容的 `404.html`，将直达深层路径重定向回 `index.html` 并在引擎启动前用 `history.replaceState` 无感还原原始 URL（保留查询参数） |
 | `shader_baker/enabled` | **`true`** | 强烈建议开启；导出时将引擎与材质 SPIR-V 离线烘焙为 WGSL，避免浏览器首帧卡顿 |
-| `shader_baker/separate_pack` | **`true`** | 将烘焙着色器拆出独立 `.shaders*.pck`，减少主包体积并支持按设备档位按需下载 |
+| `shader_baker/separate_pack` | **`true`** | 将烘焙着色器拆出独立 `.shaders*.pck` 并自动做 WGSL 词法精简 + 64 MB 窗口 Zstd LDM 压缩（`GDSZ` 容器，常见项目着色器总下载仅 **0.35–0.5 MB**），大幅减小主包体积并支持按设备档位按需下载 |
 | `shader_baker/variant_pruning` | **`Automatic`** | 自动裁剪当前项目未使用的引擎变体（如未启用 SDFGI / 纹理流送时跳过对应变体） |
 | `shader_baker/webgpu_binding_profiles` | **`Auto (High 48 + Compact 16)`** | 同时烘焙 High-48 与 Compact-16 独立着色器包；浏览器按 GPU 限额只下载匹配的那一份 |
 | `rendering/webgpu_fallback_policy` | **`Auto Compact Forward+ / Fallback`** | 三选一：自动选档、严格要求 High-48、或无 WebGPU 时自动跳转外部 WebGL 页面 |
@@ -107,7 +107,7 @@ Cross-Origin-Embedder-Policy: require-corp
 - **GitHub Pages 一键最佳实践**：
   1. 模板选 **单线程（`variant/thread_support = false`）**（无需 COOP/COEP 响应头，且完整支持 4.8 Mip 纹理流送与 Compact-16）。
   2. 导出预设开启：`html/precompress_gzip = true`、`html/base_path = "/你的仓库名/"`（个人主页根仓库填 `"/"`）、`html/generate_spa_404 = true`。
-  3. 将导出目录推送到 GitHub Pages 分支即可。访客下载体积可从 ~120 MB 降至 **~17 MB**，并可直接分享 `https://<user>.github.io/<repo>/camera/close` 这类深层路径链接。
+  3. 将导出目录推送到 GitHub Pages 分支即可。访客下载体积可从 ~120 MB 降至 **~11.8 MB**（其中全套 Forward+ 烘焙着色器仅 ~0.35–0.50 MB），并可直接分享 `https://<user>.github.io/<repo>/camera/close` 这类深层路径链接。
 - **GDScript 响应 `/斜杠` 路由示例**（读取初始路径 + 点击无刷新改地址栏 + 响应浏览器前进/后退）：
   ```gdscript
   var _base_path := "/"

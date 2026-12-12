@@ -117,6 +117,99 @@ static bool _bake_keeps_spirv() {
 	static const bool keep = OS::get_singleton()->get_environment("WEBGPU_BAKE_KEEP_SPIRV") == "1";
 	return keep;
 }
+
+// Lossless lexical WGSL minifier for offline shader baking.
+// WGSL has no string literals and no preprocessor directives, so stripping
+// comments, indentation, blank lines, and spaces around self-delimiting
+// punctuation is strictly syntax-preserving and leaves every identifier,
+// attribute (@group/@binding/@id), and operator token intact.
+static String _minify_wgsl(const String &p_wgsl) {
+	const CharString utf8 = p_wgsl.utf8();
+	const char *s = utf8.get_data();
+	const int n = utf8.length();
+	if (s == nullptr || n <= 0) {
+		return p_wgsl;
+	}
+
+	std::string no_comments;
+	no_comments.reserve((size_t)n);
+	for (int i = 0; i < n;) {
+		if (s[i] == '/' && i + 1 < n && s[i + 1] == '/') {
+			i += 2;
+			while (i < n && s[i] != '\n') {
+				i++;
+			}
+		} else if (s[i] == '/' && i + 1 < n && s[i + 1] == '*') {
+			int depth = 1;
+			i += 2;
+			while (i < n && depth > 0) {
+				if (s[i] == '/' && i + 1 < n && s[i + 1] == '*') {
+					depth++;
+					i += 2;
+				} else if (s[i] == '*' && i + 1 < n && s[i + 1] == '/') {
+					depth--;
+					i += 2;
+				} else {
+					i++;
+				}
+			}
+			no_comments.push_back(' ');
+		} else {
+			no_comments.push_back(s[i]);
+			i++;
+		}
+	}
+
+	auto is_safe_delim = [](char p_c) -> bool {
+		return p_c == '(' || p_c == ')' || p_c == '[' || p_c == ']' ||
+				p_c == '{' || p_c == '}' || p_c == ';' || p_c == ',' || p_c == ':';
+	};
+
+	std::string out;
+	out.reserve(no_comments.size());
+	const size_t len = no_comments.size();
+	size_t line_start = 0;
+	while (line_start < len) {
+		size_t line_end = no_comments.find('\n', line_start);
+		if (line_end == std::string::npos) {
+			line_end = len;
+		}
+		// Trim leading and trailing horizontal whitespace on this line.
+		size_t b = line_start;
+		size_t e = line_end;
+		while (b < e && (no_comments[b] == ' ' || no_comments[b] == '\t' || no_comments[b] == '\r')) {
+			b++;
+		}
+		while (e > b && (no_comments[e - 1] == ' ' || no_comments[e - 1] == '\t' || no_comments[e - 1] == '\r')) {
+			e--;
+		}
+		if (b < e) {
+			if (!out.empty()) {
+				out.push_back('\n');
+			}
+			bool pending_space = false;
+			char last_emitted = '\0';
+			for (size_t i = b; i < e; i++) {
+				char c = no_comments[i];
+				if (c == ' ' || c == '\t' || c == '\r') {
+					pending_space = true;
+					continue;
+				}
+				if (pending_space) {
+					if (last_emitted != '\0' && !is_safe_delim(last_emitted) && !is_safe_delim(c)) {
+						out.push_back(' ');
+					}
+					pending_space = false;
+				}
+				out.push_back(c);
+				last_emitted = c;
+			}
+		}
+		line_start = (line_end < len) ? (line_end + 1) : len;
+	}
+
+	return String::utf8(out.c_str(), (int)out.size());
+}
 #endif
 
 bool RenderingShaderContainerWebGPU::_set_code_from_spirv(const ReflectShader &p_shader) {
@@ -156,6 +249,9 @@ bool RenderingShaderContainerWebGPU::_set_code_from_spirv(const ReflectShader &p
 				String::utf8(shader_name.get_data(), shader_name.length()),
 				RDC::SHADER_STAGE_NAMES[stage.shader_stage]);
 		String wgsl = webgpu::bake_wgsl_via_subprocess(spirv_bytes.ptr(), (int)spirv_bytes.size(), &wgsl_impossible, bake_context);
+		if (!wgsl.is_empty()) {
+			wgsl = _minify_wgsl(wgsl);
+		}
 		wgsl_code.write[i] = wgsl.is_empty() ? CharString() : wgsl.utf8();
 		stage_wgsl_impossible[i] = wgsl_impossible;
 

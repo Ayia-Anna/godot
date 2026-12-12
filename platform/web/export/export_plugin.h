@@ -100,8 +100,8 @@ class EditorExportPlatformWeb : public EditorExportPlatform {
 		return splash;
 	}
 
-	Error _validate_template_manifest(const Ref<EditorExportPreset> &p_preset, const String &p_template);
-	Error _save_shader_packs(const String &p_base_path, bool &r_shared_written, bool &r_high_written, bool &r_compact_written);
+	Error _validate_template_manifest(const Ref<EditorExportPreset> &p_preset, const String &p_template, bool &r_supports_zstd_shader_pack);
+	Error _save_shader_packs(const String &p_base_path, bool p_compress_zstd, bool &r_shared_written, bool &r_high_written, bool &r_compact_written);
 	Error _save_shader_extras(const String &p_path, bool &r_written);
 	Error _extract_template(const String &p_template, const String &p_dir, const String &p_name, bool pwa);
 	void _replace_strings(const HashMap<String, String> &p_replaces, Vector<uint8_t> &r_template);

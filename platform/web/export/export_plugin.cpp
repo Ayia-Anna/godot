@@ -59,7 +59,8 @@
 #include "modules/modules_enabled.gen.h" // IWYU pragma: keep. For mono.
 #include "modules/svg/image_loader_svg.h"
 
-Error EditorExportPlatformWeb::_validate_template_manifest(const Ref<EditorExportPreset> &p_preset, const String &p_template) {
+Error EditorExportPlatformWeb::_validate_template_manifest(const Ref<EditorExportPreset> &p_preset, const String &p_template, bool &r_supports_zstd_shader_pack) {
+	r_supports_zstd_shader_pack = false;
 	Ref<FileAccess> io_fa;
 	zlib_filefunc_def io = zipio_create_io(&io_fa);
 	unzFile pkg = unzOpen2(p_template.utf8().get_data(), &io);
@@ -110,6 +111,7 @@ Error EditorExportPlatformWeb::_validate_template_manifest(const Ref<EditorExpor
 	const bool tpl_webgpu = manifest.get("webgpu", false);
 	const bool tpl_opengl3 = manifest.get("opengl3", true);
 	const int tpl_shader_ver = manifest.get("shaderContainerVersion", 0);
+	r_supports_zstd_shader_pack = manifest.get("supportsZstdShaderPack", false);
 	const bool wants_threads = p_preset->get("variant/thread_support").operator bool();
 	const bool wants_dlink = p_preset->get("variant/extensions_support").operator bool();
 
@@ -145,7 +147,7 @@ Error EditorExportPlatformWeb::_validate_template_manifest(const Ref<EditorExpor
 	return OK;
 }
 
-static Error _write_shader_pck_file(const String &p_path, Vector<ShaderBakerExportPlugin::SeparatePackFile> &p_files, bool &r_written) {
+static Error _write_shader_pck_file(const String &p_path, Vector<ShaderBakerExportPlugin::SeparatePackFile> &p_files, bool p_compress_zstd, bool &r_written) {
 	r_written = false;
 	if (p_files.is_empty()) {
 		return OK;
@@ -174,13 +176,52 @@ static Error _write_shader_pck_file(const String &p_path, Vector<ShaderBakerExpo
 	if (err != OK) {
 		return err;
 	}
+	packer.unref();
+
+	if (p_compress_zstd) {
+		Vector<uint8_t> raw_pck;
+		{
+			Ref<FileAccess> rf = FileAccess::open(p_path, FileAccess::READ);
+			if (rf.is_valid()) {
+				raw_pck.resize(rf->get_length());
+				if (!raw_pck.is_empty()) {
+					rf->get_buffer(raw_pck.ptrw(), raw_pck.size());
+				}
+			}
+		}
+		if (!raw_pck.is_empty()) {
+			const int prev_level = Compression::zstd_level;
+			const bool prev_ldm = Compression::zstd_long_distance_matching;
+			const int prev_wlog = Compression::zstd_window_log_size;
+			Compression::zstd_level = 15;
+			Compression::zstd_long_distance_matching = true;
+			Compression::zstd_window_log_size = 26; // 64 MiB window for cross-material WGSL deduplication.
+			const int64_t max_dst = Compression::get_max_compressed_buffer_size(raw_pck.size(), Compression::MODE_ZSTD);
+			Vector<uint8_t> zstd_buf;
+			zstd_buf.resize(max_dst);
+			const int64_t comp_size = Compression::compress(zstd_buf.ptrw(), raw_pck.ptr(), raw_pck.size(), Compression::MODE_ZSTD);
+			Compression::zstd_level = prev_level;
+			Compression::zstd_long_distance_matching = prev_ldm;
+			Compression::zstd_window_log_size = prev_wlog;
+			if (comp_size > 0 && (comp_size + 12) < raw_pck.size()) {
+				Ref<FileAccess> wf = FileAccess::open(p_path, FileAccess::WRITE);
+				if (wf.is_valid()) {
+					const uint8_t magic[4] = { 'G', 'D', 'S', 'Z' };
+					wf->store_buffer(magic, 4);
+					wf->store_64((uint64_t)raw_pck.size());
+					wf->store_buffer(zstd_buf.ptr(), comp_size);
+					print_verbose(vformat("Web export: Zstd-LDM compressed '%s' from %d to %d bytes.", p_path, (int64_t)raw_pck.size(), comp_size + 12));
+				}
+			}
+		}
+	}
 
 	r_written = true;
 	print_verbose(vformat("Web export: wrote %d baked shader cache files to '%s'.", p_files.size(), p_path));
 	return OK;
 }
 
-Error EditorExportPlatformWeb::_save_shader_packs(const String &p_base_path, bool &r_shared_written, bool &r_high_written, bool &r_compact_written) {
+Error EditorExportPlatformWeb::_save_shader_packs(const String &p_base_path, bool p_compress_zstd, bool &r_shared_written, bool &r_high_written, bool &r_compact_written) {
 	r_shared_written = false;
 	r_high_written = false;
 	r_compact_written = false;
@@ -218,15 +259,15 @@ Error EditorExportPlatformWeb::_save_shader_packs(const String &p_base_path, boo
 		compact_files.clear();
 	}
 
-	Error err = _write_shader_pck_file(p_base_path + ".shaders.pck", shared_files, r_shared_written);
+	Error err = _write_shader_pck_file(p_base_path + ".shaders.pck", shared_files, p_compress_zstd, r_shared_written);
 	if (err != OK) {
 		return err;
 	}
-	err = _write_shader_pck_file(p_base_path + ".shaders_high.pck", high_files, r_high_written);
+	err = _write_shader_pck_file(p_base_path + ".shaders_high.pck", high_files, p_compress_zstd, r_high_written);
 	if (err != OK) {
 		return err;
 	}
-	err = _write_shader_pck_file(p_base_path + ".shaders_compact.pck", compact_files, r_compact_written);
+	err = _write_shader_pck_file(p_base_path + ".shaders_compact.pck", compact_files, p_compress_zstd, r_compact_written);
 	if (err != OK) {
 		return err;
 	}
@@ -932,7 +973,8 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
 	}
 
 	// Validate template capabilities (WebGPU vs WebGL & shader container version) before baking.
-	Error error = _validate_template_manifest(p_preset, template_path);
+	bool supports_zstd_shader_pack = false;
+	Error error = _validate_template_manifest(p_preset, template_path, supports_zstd_shader_pack);
 	if (error != OK) {
 		return error;
 	}
@@ -959,7 +1001,7 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
 	bool shader_pack_written = false;
 	bool shader_pack_high_written = false;
 	bool shader_pack_compact_written = false;
-	error = _save_shader_packs(base_path, shader_pack_written, shader_pack_high_written, shader_pack_compact_written);
+	error = _save_shader_packs(base_path, supports_zstd_shader_pack, shader_pack_written, shader_pack_high_written, shader_pack_compact_written);
 	if (error != OK) {
 		add_message(EXPORT_MESSAGE_ERROR, TTR("Export"), vformat(TTR("Could not write shader pack files beside: \"%s\"."), shader_pack_path));
 		return error;
@@ -1014,12 +1056,12 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
 	const bool precompress_gzip = p_preset->get("html/precompress_gzip").operator bool();
 	Dictionary file_sizes;
 	Array gzip_files;
-	auto register_export_binary = [&](const String &p_file_path) -> Error {
+	auto register_export_binary = [&](const String &p_file_path, bool p_allow_gzip = true) -> Error {
 		if (!FileAccess::exists(p_file_path)) {
 			return OK;
 		}
 		const String logical_name = p_file_path.get_file();
-		if (precompress_gzip) {
+		if (precompress_gzip && p_allow_gzip) {
 			uint64_t gz_size = 0;
 			Error gz_err = _gzip_file_and_replace(p_file_path, gz_size);
 			if (gz_err != OK) {
@@ -1045,20 +1087,22 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
 	if (error != OK) {
 		return error;
 	}
+	// Zstd-LDM compressed shader packs ("GDSZ") are already far smaller than gzip; skip double-gzipping them.
+	const bool gzip_shader_packs = !supports_zstd_shader_pack;
 	if (shader_pack_written) {
-		error = register_export_binary(shader_pack_path);
+		error = register_export_binary(shader_pack_path, gzip_shader_packs);
 		if (error != OK) {
 			return error;
 		}
 	}
 	if (shader_pack_high_written) {
-		error = register_export_binary(shader_pack_high_path);
+		error = register_export_binary(shader_pack_high_path, gzip_shader_packs);
 		if (error != OK) {
 			return error;
 		}
 	}
 	if (shader_pack_compact_written) {
-		error = register_export_binary(shader_pack_compact_path);
+		error = register_export_binary(shader_pack_compact_path, gzip_shader_packs);
 		if (error != OK) {
 			return error;
 		}
