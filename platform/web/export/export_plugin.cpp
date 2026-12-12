@@ -34,6 +34,7 @@
 #include "run_icon_svg.gen.h"
 
 #include "core/config/project_settings.h"
+#include "core/io/compression.h"
 #include "core/io/dir_access.h"
 #include "core/io/json.h"
 #include "core/io/pck_packer.h"
@@ -358,7 +359,97 @@ void EditorExportPlatformWeb::_replace_strings(const HashMap<String, String> &p_
 	}
 }
 
-void EditorExportPlatformWeb::_fix_html(Vector<uint8_t> &p_html, const Ref<EditorExportPreset> &p_preset, const String &p_name, bool p_debug, BitField<EditorExportPlatform::DebugFlags> p_flags, const Vector<SharedObject> p_shared_objects, const Dictionary &p_file_sizes) {
+static String _normalize_spa_base_path(const String &p_raw) {
+	String base = p_raw.strip_edges().replace("\\", "/");
+	if (base.is_empty()) {
+		return String();
+	}
+	if (!base.begins_with("/")) {
+		base = "/" + base;
+	}
+	while (base.contains("//")) {
+		base = base.replace("//", "/");
+	}
+	if (!base.ends_with("/")) {
+		base += "/";
+	}
+	return base;
+}
+
+static Error _gzip_file_and_replace(const String &p_path, uint64_t &r_gz_size) {
+	r_gz_size = 0;
+	Vector<uint8_t> src;
+	{
+		Ref<FileAccess> f = FileAccess::open(p_path, FileAccess::READ);
+		if (f.is_null()) {
+			return ERR_FILE_CANT_OPEN;
+		}
+		src.resize(f->get_length());
+		if (!src.is_empty()) {
+			f->get_buffer(src.ptrw(), src.size());
+		}
+	}
+
+	const int64_t max_dst = Compression::get_max_compressed_buffer_size(src.size(), Compression::MODE_GZIP);
+	Vector<uint8_t> dst;
+	dst.resize(max_dst);
+	const int prev_level = Compression::gzip_level;
+	Compression::gzip_level = 9;
+	const int64_t compressed_size = Compression::compress(dst.ptrw(), src.ptr(), src.size(), Compression::MODE_GZIP);
+	Compression::gzip_level = prev_level;
+	if (compressed_size < 0) {
+		return ERR_CANT_CREATE;
+	}
+
+	const String gz_path = p_path + ".gz";
+	{
+		Ref<FileAccess> out = FileAccess::open(gz_path, FileAccess::WRITE);
+		if (out.is_null()) {
+			return ERR_FILE_CANT_WRITE;
+		}
+		out->store_buffer(dst.ptr(), compressed_size);
+	}
+
+	DirAccess::remove_absolute(p_path);
+	r_gz_size = (uint64_t)compressed_size;
+	return OK;
+}
+
+static Error _write_spa_404(const String &p_dir, const String &p_base_path) {
+	const String target = p_base_path.is_empty() ? String("/") : p_base_path;
+	const String target_json = Variant(target).to_json_string();
+	String html;
+	html += "<!DOCTYPE html>\n";
+	html += "<html lang=\"en\">\n";
+	html += "<head>\n";
+	html += "\t<meta charset=\"utf-8\">\n";
+	html += "\t<title>Redirecting...</title>\n";
+	html += "\t<script>\n";
+	html += "(function () {\n";
+	html += "\tvar base = " + target_json + ";\n";
+	html += "\tvar route = window.location.pathname + window.location.search + window.location.hash;\n";
+	html += "\tvar saved = false;\n";
+	html += "\ttry {\n";
+	html += "\t\tsessionStorage.setItem('__godot_spa_redirect__', route);\n";
+	html += "\t\tsaved = true;\n";
+	html += "\t} catch (e) {}\n";
+	html += "\twindow.location.replace(saved ? base : (base + '?_gd_route=' + encodeURIComponent(route)));\n";
+	html += "})();\n";
+	html += "\t</script>\n";
+	html += "</head>\n";
+	html += "<body></body>\n";
+	html += "</html>\n";
+
+	Ref<FileAccess> f = FileAccess::open(p_dir.path_join("404.html"), FileAccess::WRITE);
+	if (f.is_null()) {
+		return ERR_FILE_CANT_WRITE;
+	}
+	CharString cs = html.utf8();
+	f->store_buffer(reinterpret_cast<const uint8_t *>(cs.get_data()), cs.length());
+	return OK;
+}
+
+void EditorExportPlatformWeb::_fix_html(Vector<uint8_t> &p_html, const Ref<EditorExportPreset> &p_preset, const String &p_name, bool p_debug, BitField<EditorExportPlatform::DebugFlags> p_flags, const Vector<SharedObject> p_shared_objects, const Dictionary &p_file_sizes, const Array &p_gzip_files) {
 	// Engine.js config
 	Dictionary config;
 	Array libs;
@@ -377,6 +468,16 @@ void EditorExportPlatformWeb::_fix_html(Vector<uint8_t> &p_html, const Ref<Edito
 	config["executable"] = p_name;
 	config["args"] = args;
 	config["fileSizes"] = p_file_sizes;
+	if (!p_gzip_files.is_empty()) {
+		config["gzipFiles"] = p_gzip_files;
+	}
+	String spa_base_path = _normalize_spa_base_path(p_preset->get("html/base_path"));
+	if (spa_base_path.is_empty() && p_preset->get("html/generate_spa_404").operator bool()) {
+		spa_base_path = "/";
+	}
+	if (!spa_base_path.is_empty()) {
+		config["basePath"] = spa_base_path;
+	}
 	if (p_file_sizes.has(p_name + ".shaders.pck")) {
 		config["shaderPack"] = p_name + ".shaders.pck";
 	}
@@ -438,6 +539,7 @@ void EditorExportPlatformWeb::_fix_html(Vector<uint8_t> &p_html, const Ref<Edito
 	const String str_config = Variant(config).to_json_string();
 	const String custom_head_include = p_preset->get("html/head_include");
 	HashMap<String, String> replaces;
+	replaces["$GODOT_BASE_TAG"] = spa_base_path.is_empty() ? String() : ("<base href=\"" + spa_base_path.xml_escape(true) + "\" />");
 	replaces["$GODOT_URL"] = p_name + ".js";
 	replaces["$GODOT_PROJECT_NAME"] = get_project_setting(p_preset, "application/config/name");
 	replaces["$GODOT_HEAD_INCLUDE"] = head_include + custom_head_include;
@@ -527,9 +629,10 @@ Error EditorExportPlatformWeb::_build_pwa(const Ref<EditorExportPreset> &p_prese
 	replaces["___GODOT_CACHE___"] = Variant(cache_files).to_json_string();
 
 	// Heavy files that are cached on demand.
+	const String gz_suffix = p_preset->get("html/precompress_gzip").operator bool() ? ".gz" : "";
 	Array opt_cache_files = {
-		name + ".wasm",
-		name + ".pck"
+		name + ".wasm" + gz_suffix,
+		name + ".pck" + gz_suffix
 	};
 	if (extensions) {
 		opt_cache_files.push_back(name + ".side.wasm");
@@ -653,6 +756,9 @@ void EditorExportPlatformWeb::get_export_options(List<ExportOption> *r_options) 
 	r_options->push_back(ExportOption(PropertyInfo(Variant::INT, "html/canvas_resize_policy", PROPERTY_HINT_ENUM, "None,Project,Adaptive"), 2));
 	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "html/focus_canvas_on_start"), true));
 	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "html/experimental_virtual_keyboard"), false));
+	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "html/precompress_gzip"), false));
+	r_options->push_back(ExportOption(PropertyInfo(Variant::STRING, "html/base_path"), ""));
+	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "html/generate_spa_404"), false));
 	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "progressive_web_app/enabled"), false));
 	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "progressive_web_app/ensure_cross_origin_isolation_headers"), true));
 	r_options->push_back(ExportOption(PropertyInfo(Variant::STRING, "progressive_web_app/offline_page", PROPERTY_HINT_FILE, "*.html"), ""));
@@ -889,45 +995,85 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
 		return error;
 	}
 
-	// Parse generated file sizes (pck and wasm, to help show a meaningful loading bar).
-	Dictionary file_sizes;
-	Ref<FileAccess> f = FileAccess::open(pck_path, FileAccess::READ);
-	if (f.is_valid()) {
-		file_sizes[pck_path.get_file()] = (uint64_t)f->get_length();
+	// Clean up stale precompressed .gz artifacts from earlier exports.
+	const String stale_gz_files[6] = {
+		pck_path + ".gz",
+		base_path + ".wasm.gz",
+		shader_pack_path + ".gz",
+		shader_pack_high_path + ".gz",
+		shader_pack_compact_path + ".gz",
+		shader_extras_path + ".gz",
+	};
+	for (const String &gz_file : stale_gz_files) {
+		if (FileAccess::exists(gz_file)) {
+			DirAccess::remove_absolute(gz_file);
+		}
 	}
-	f = FileAccess::open(base_path + ".wasm", FileAccess::READ);
-	if (f.is_valid()) {
-		file_sizes[base_name + ".wasm"] = (uint64_t)f->get_length();
+
+	// Parse generated file sizes (optionally precompressing into .gz for static hosts like GitHub Pages).
+	const bool precompress_gzip = p_preset->get("html/precompress_gzip").operator bool();
+	Dictionary file_sizes;
+	Array gzip_files;
+	auto register_export_binary = [&](const String &p_file_path) -> Error {
+		if (!FileAccess::exists(p_file_path)) {
+			return OK;
+		}
+		const String logical_name = p_file_path.get_file();
+		if (precompress_gzip) {
+			uint64_t gz_size = 0;
+			Error gz_err = _gzip_file_and_replace(p_file_path, gz_size);
+			if (gz_err != OK) {
+				add_message(EXPORT_MESSAGE_ERROR, TTR("Export"), vformat(TTR("Could not gzip-compress file: \"%s\"."), p_file_path));
+				return gz_err;
+			}
+			file_sizes[logical_name] = gz_size;
+			gzip_files.push_back(logical_name);
+		} else {
+			Ref<FileAccess> rf = FileAccess::open(p_file_path, FileAccess::READ);
+			if (rf.is_valid()) {
+				file_sizes[logical_name] = (uint64_t)rf->get_length();
+			}
+		}
+		return OK;
+	};
+
+	error = register_export_binary(pck_path);
+	if (error != OK) {
+		return error;
+	}
+	error = register_export_binary(base_path + ".wasm");
+	if (error != OK) {
+		return error;
 	}
 	if (shader_pack_written) {
-		f = FileAccess::open(shader_pack_path, FileAccess::READ);
-		if (f.is_valid()) {
-			file_sizes[shader_pack_path.get_file()] = (uint64_t)f->get_length();
+		error = register_export_binary(shader_pack_path);
+		if (error != OK) {
+			return error;
 		}
 	}
 	if (shader_pack_high_written) {
-		f = FileAccess::open(shader_pack_high_path, FileAccess::READ);
-		if (f.is_valid()) {
-			file_sizes[shader_pack_high_path.get_file()] = (uint64_t)f->get_length();
+		error = register_export_binary(shader_pack_high_path);
+		if (error != OK) {
+			return error;
 		}
 	}
 	if (shader_pack_compact_written) {
-		f = FileAccess::open(shader_pack_compact_path, FileAccess::READ);
-		if (f.is_valid()) {
-			file_sizes[shader_pack_compact_path.get_file()] = (uint64_t)f->get_length();
+		error = register_export_binary(shader_pack_compact_path);
+		if (error != OK) {
+			return error;
 		}
 	}
 	if (shader_extras_written) {
-		f = FileAccess::open(shader_extras_path, FileAccess::READ);
-		if (f.is_valid()) {
-			file_sizes[shader_extras_path.get_file()] = (uint64_t)f->get_length();
+		error = register_export_binary(shader_extras_path);
+		if (error != OK) {
+			return error;
 		}
 	}
 
 	// Read the HTML shell file (custom or from template).
 	const String html_path = custom_html.is_empty() ? base_path + ".html" : custom_html;
 	Vector<uint8_t> html;
-	f = FileAccess::open(html_path, FileAccess::READ);
+	Ref<FileAccess> f = FileAccess::open(html_path, FileAccess::READ);
 	if (f.is_null()) {
 		add_message(EXPORT_MESSAGE_ERROR, TTR("Export"), vformat(TTR("Could not read HTML shell: \"%s\"."), html_path));
 		return ERR_FILE_CANT_READ;
@@ -937,13 +1083,21 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
 	f.unref(); // close file.
 
 	// Generate HTML file with replaced strings.
-	_fix_html(html, p_preset, base_name, p_debug, p_flags, shared_objects, file_sizes);
+	_fix_html(html, p_preset, base_name, p_debug, p_flags, shared_objects, file_sizes, gzip_files);
 	Error err = _write_or_error(html.ptr(), html.size(), p_path);
 	if (err != OK) {
 		// Message is supplied by the subroutine method.
 		return err;
 	}
 	html.resize(0);
+
+	if (p_preset->get("html/generate_spa_404").operator bool()) {
+		err = _write_spa_404(base_dir, _normalize_spa_base_path(p_preset->get("html/base_path")));
+		if (err != OK) {
+			add_message(EXPORT_MESSAGE_ERROR, TTR("Export"), vformat(TTR("Could not write SPA 404 redirect page in: \"%s\"."), base_dir));
+			return err;
+		}
+	}
 
 	// Export splash (why?)
 	Ref<Image> splash = _get_project_splash(p_preset);

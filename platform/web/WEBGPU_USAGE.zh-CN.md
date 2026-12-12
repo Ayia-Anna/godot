@@ -49,6 +49,9 @@ rendering_device/driver.web="webgpu"
 | --- | --- | --- |
 | `variant/thread_support` | `false`（普通托管）或 `true`（跨源隔离托管） | 开启后使用 pthread 线程池，需服务器返回 COOP/COEP 响应头 |
 | `variant/extensions_support` | `false`（按需开启） | 开启后使用 `index.wasm` + `index.side.wasm` 动态链接模板以支持 GDExtension |
+| `html/precompress_gzip` | 按需开启（**GitHub Pages 强烈推荐 `true`**） | 导出时自动将 `.wasm`/`.pck`/`.shaders*.pck`/`.shaders_extra.bin` 压为 `.gz` 并删除原文件（体积缩减 ~80%），由浏览器原生 `DecompressionStream('gzip')` 边下载边流式解压，无需服务器配置 `Content-Encoding` |
+| `html/base_path` | 按需填写（如 `/` 或 `/仓库名/`） | SPA `/斜杠` 深层路由的资源根路径，自动在 `<head>` 注入 `<base href="...">` 并写入 `GODOT_CONFIG.basePath`，防止 `/a/b` 子路径下资源 404 |
+| `html/generate_spa_404` | 按需开启（GitHub Pages `/斜杠` 路由填 `true`） | 在导出目录自动生成 GitHub Pages 兼容的 `404.html`，将直达深层路径重定向回 `index.html` 并在引擎启动前用 `history.replaceState` 无感还原原始 URL（保留查询参数） |
 | `shader_baker/enabled` | **`true`** | 强烈建议开启；导出时将引擎与材质 SPIR-V 离线烘焙为 WGSL，避免浏览器首帧卡顿 |
 | `shader_baker/separate_pack` | **`true`** | 将烘焙着色器拆出独立 `.shaders*.pck`，减少主包体积并支持按设备档位按需下载 |
 | `shader_baker/variant_pruning` | **`Automatic`** | 自动裁剪当前项目未使用的引擎变体（如未启用 SDFGI / 纹理流送时跳过对应变体） |
@@ -99,11 +102,37 @@ Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
 ```
 
-### 4.3 生产部署建议
+### 4.3 生产部署建议（含 GitHub Pages 静态托管与 `/斜杠` 路由）
 
-- 确保 `.wasm` 文件的响应头为 `Content-Type: application/wasm`。
-- 对 `.wasm`、`.pck`、`.shaders*.pck`、`.js` 开启 **Brotli（br）或 Gzip** 传输压缩（`.wasm` 与烘焙 `.shaders*.pck` 压缩率极高，实际网络传输可降至原始体积的 25%–35%）。
-- 每次升级引擎提交重新导出时，保证 `index.js`、`index.wasm`（及 `index.side.wasm`）、`index.pck`、`index.shaders*.pck` 同步覆盖发布，避免浏览器缓存旧版着色器包导致缓存哈希失配。
+- **GitHub Pages 一键最佳实践**：
+  1. 模板选 **单线程（`variant/thread_support = false`）**（无需 COOP/COEP 响应头，且完整支持 4.8 Mip 纹理流送与 Compact-16）。
+  2. 导出预设开启：`html/precompress_gzip = true`、`html/base_path = "/你的仓库名/"`（个人主页根仓库填 `"/"`）、`html/generate_spa_404 = true`。
+  3. 将导出目录推送到 GitHub Pages 分支即可。访客下载体积可从 ~120 MB 降至 **~17 MB**，并可直接分享 `https://<user>.github.io/<repo>/camera/close` 这类深层路径链接。
+- **GDScript 响应 `/斜杠` 路由示例**（读取初始路径 + 点击无刷新改地址栏 + 响应浏览器前进/后退）：
+  ```gdscript
+  var _base_path := "/"
+  var _popstate_cb
+
+  func _ready() -> void:
+  	if OS.has_feature("web"):
+  		_base_path = str(JavaScriptBridge.eval("(typeof GODOT_CONFIG !== 'undefined' && GODOT_CONFIG.basePath) ? GODOT_CONFIG.basePath : '/'"))
+  		_popstate_cb = JavaScriptBridge.create_callback(func(_args): _apply_browser_route())
+  		JavaScriptBridge.get_interface("window").addEventListener("popstate", _popstate_cb)
+  		_apply_browser_route()
+
+  func _apply_browser_route() -> void:
+  	var raw := str(JavaScriptBridge.eval("window.location.pathname || '/'"))
+  	var rel := ("/" + raw.substr(_base_path.length())) if (_base_path != "/" and raw.begins_with(_base_path)) else raw
+  	# 按 rel（例如 "/camera/close"、"/state/night"）切换你的镜头或场景状态
+
+  func navigate(rel_route: String) -> void:
+  	if OS.has_feature("web"):
+  		var target := _base_path + rel_route.trim_prefix("/") + str(JavaScriptBridge.eval("window.location.search || ''"))
+  		JavaScriptBridge.eval("window.history.pushState({}, '', %s)" % [JSON.stringify(target)])
+  	_apply_browser_route()
+  ```
+- **自建服务器（Nginx / Cloudflare 等）**：确保 `.wasm` 响应头为 `Content-Type: application/wasm`；如果未开 `html/precompress_gzip`，建议在服务端对 `.wasm`、`.pck`、`.shaders*.pck`、`.js` 开启 Brotli / Gzip 压缩。
+- 每次升级引擎提交重新导出时，保证 `index.js`、`index.wasm`（或 `.gz`）、`index.pck`（或 `.gz`）、`index.shaders*.pck`（或 `.gz`）同步覆盖发布，避免浏览器缓存旧版着色器包导致缓存哈希失配。
 
 ---
 

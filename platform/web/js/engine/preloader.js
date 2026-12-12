@@ -26,21 +26,35 @@ const Preloader = /** @constructor */ function () { // eslint-disable-line no-un
 		}), { headers: response.headers });
 	}
 
-	function loadFetch(file, tracker, fileSize, raw) {
+	function loadFetch(file, tracker, fileSize, raw, gzip) {
+		const fetchUrl = gzip ? `${file}.gz` : file;
 		tracker[file] = {
 			total: fileSize || 0,
 			loaded: 0,
 			done: false,
 		};
-		return fetch(file).then(function (response) {
+		return fetch(fetchUrl).then(function (response) {
 			if (!response.ok) {
-				return Promise.reject(new Error(`Failed loading file '${file}'`));
+				return Promise.reject(new Error(`Failed loading file '${fetchUrl}'`));
 			}
 			const tr = getTrackedResponse(response, tracker[file]);
-			if (raw) {
-				return Promise.resolve(tr);
+			let out = tr;
+			if (gzip) {
+				const enc = (response.headers.get('content-encoding') || '').toLowerCase();
+				if (enc.indexOf('gzip') === -1) {
+					if (typeof (DecompressionStream) === 'undefined') {
+						return Promise.reject(new Error(`Cannot decompress '${fetchUrl}': browser lacks DecompressionStream('gzip').`));
+					}
+					const decompressed = tr.body.pipeThrough(new DecompressionStream('gzip'));
+					out = new Response(decompressed, {
+						headers: raw ? [['content-type', 'application/wasm']] : response.headers,
+					});
+				}
 			}
-			return tr.arrayBuffer();
+			if (raw) {
+				return Promise.resolve(out);
+			}
+			return out.arrayBuffer();
 		});
 	}
 
@@ -100,16 +114,16 @@ const Preloader = /** @constructor */ function () { // eslint-disable-line no-un
 		progressFunc = callback;
 	};
 
-	this.loadPromise = function (file, fileSize, raw = false) {
-		return retry(loadFetch.bind(null, file, loadingFiles, fileSize, raw), DOWNLOAD_ATTEMPTS_MAX);
+	this.loadPromise = function (file, fileSize, raw = false, gzip = false) {
+		return retry(loadFetch.bind(null, file, loadingFiles, fileSize, raw, gzip), DOWNLOAD_ATTEMPTS_MAX);
 	};
 
 	this.preloadedFiles = [];
-	this.preload = function (pathOrBuffer, destPath, fileSize) {
+	this.preload = function (pathOrBuffer, destPath, fileSize, gzip = false) {
 		let buffer = null;
 		if (typeof pathOrBuffer === 'string') {
 			const me = this;
-			return this.loadPromise(pathOrBuffer, fileSize).then(function (buf) {
+			return this.loadPromise(pathOrBuffer, fileSize, false, gzip).then(function (buf) {
 				me.preloadedFiles.push({
 					path: destPath || pathOrBuffer,
 					buffer: buf,

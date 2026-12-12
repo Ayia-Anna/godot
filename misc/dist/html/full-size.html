@@ -2,6 +2,25 @@
 <html lang="en">
 	<head>
 		<meta charset="utf-8">
+		$GODOT_BASE_TAG
+		<script>
+(function () {
+	var restored = null;
+	try {
+		restored = sessionStorage.getItem('__godot_spa_redirect__');
+		if (restored) {
+			sessionStorage.removeItem('__godot_spa_redirect__');
+		}
+	} catch (e) {}
+	if (!restored && window.location.search) {
+		var params = new URLSearchParams(window.location.search);
+		restored = params.get('_gd_route');
+	}
+	if (restored && restored.charAt(0) === '/' && restored.charAt(1) !== '/') {
+		window.history.replaceState(null, '', restored);
+	}
+})();
+		</script>
 		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
 		<title>$GODOT_PROJECT_NAME</title>
 		<style>

@@ -41,10 +41,10 @@ const Engine = (function () {
 	 *
 	 * @function Engine.load
 	 */
-	Engine.load = function (basePath, size) {
+	Engine.load = function (basePath, size, gzip = false) {
 		if (loadPromise == null) {
 			loadPath = basePath;
-			loadPromise = preloader.loadPromise(`${loadPath}.wasm`, size, true);
+			loadPromise = preloader.loadPromise(`${loadPath}.wasm`, size, true, gzip);
 			requestAnimationFrame(preloader.animateProgress);
 		}
 		return loadPromise;
@@ -86,7 +86,9 @@ const Engine = (function () {
 						initPromise = Promise.reject(new Error('A base path must be provided when calling `init` and the engine is not loaded.'));
 						return initPromise;
 					}
-					Engine.load(basePath, this.config.fileSizes[`${basePath}.wasm`]);
+					const wasmName = `${basePath}.wasm`;
+					const wasmGzip = Array.isArray(this.config.gzipFiles) && this.config.gzipFiles.indexOf(wasmName) !== -1;
+					Engine.load(basePath, this.config.fileSizes[wasmName], wasmGzip);
 				}
 				const me = this;
 				function doInit(promise) {
@@ -132,7 +134,8 @@ const Engine = (function () {
 			 */
 			preloadFile: function (file, path) {
 				const size = typeof (file) == 'string' ? this.config.fileSizes[file] : 0;
-				return preloader.preload(file, path, size);
+				const isGzip = typeof (file) == 'string' && Array.isArray(this.config.gzipFiles) && this.config.gzipFiles.indexOf(file) !== -1;
+				return preloader.preload(file, path, size, isGzip);
 			},
 
 			/**
@@ -252,9 +255,17 @@ const Engine = (function () {
 			 */
 			loadShaderExtras: function (url) {
 				const me = this;
-				return fetch(url).then(function (response) {
+				const isGzip = Array.isArray(me.config.gzipFiles) && me.config.gzipFiles.indexOf(url) !== -1;
+				const fetchUrl = isGzip ? `${url}.gz` : url;
+				return fetch(fetchUrl).then(function (response) {
 					if (!response.ok) {
 						return null;
+					}
+					if (isGzip) {
+						const enc = (response.headers.get('content-encoding') || '').toLowerCase();
+						if (enc.indexOf('gzip') === -1 && typeof (DecompressionStream) !== 'undefined') {
+							return new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+						}
 					}
 					return response.arrayBuffer();
 				}).then(function (buffer) {

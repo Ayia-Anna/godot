@@ -334,6 +334,24 @@ const InternalConfig = function (initConfig) { // eslint-disable-line no-unused-
 		 */
 		webglFallbackUrl: null,
 		/**
+		 * Logical filenames whose exported files are precompressed as ``<name>.gz`` and
+		 * decompressed client-side via ``DecompressionStream('gzip')`` (for static hosts like GitHub Pages).
+		 *
+		 * @ignore
+		 * @export
+		 * @type {!Array<string>}
+		 */
+		gzipFiles: [],
+		/**
+		 * Optional SPA base URL path (e.g. ``'/'`` or ``'/my-repo/'``) used alongside ``<base href>``
+		 * so games can resolve clean ``/slash`` routes reliably.
+		 *
+		 * @ignore
+		 * @export
+		 * @type {string}
+		 */
+		basePath: '',
+		/**
 		 * Pre-initialized WebGPU ``GPUDevice`` to hand to the Emscripten module.
 		 *
 		 * @ignore
