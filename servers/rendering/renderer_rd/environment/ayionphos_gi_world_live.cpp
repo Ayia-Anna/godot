@@ -47,7 +47,8 @@ static _FORCE_INLINE_ void _wl_add_uniform(LocalVector<RD::Uniform> &r_uniforms,
 	r_uniforms.push_back(u);
 }
 
-void AyionphosGIWorldLive::init() {
+void AyionphosGIWorldLive::init(bool p_use_octmap_array) {
+	use_octmap_array = p_use_octmap_array;
 }
 
 void AyionphosGIWorldLive::_ensure_initialized() {
@@ -59,7 +60,13 @@ void AyionphosGIWorldLive::_ensure_initialized() {
 
 	Vector<String> modes;
 	modes.push_back("");
-	String defines = native_light_storage ? "\n#define AY_NATIVE_LIGHT_STORAGE\n" : "";
+	String defines;
+	if (native_light_storage) {
+		defines += "\n#define AY_NATIVE_LIGHT_STORAGE\n";
+	}
+	if (use_octmap_array) {
+		defines += "\n#define USE_RADIANCE_OCTMAP_ARRAY\n";
+	}
 	direct_light_shader.initialize(modes, defines);
 	direct_light_version = direct_light_shader.version_create();
 	direct_light_pipeline = RD::get_singleton()->compute_pipeline_create(direct_light_shader.version_get_shader(direct_light_version, 0));
@@ -88,7 +95,13 @@ void AyionphosGIWorldLive::free() {
 void AyionphosGIWorldLive::update_direct_light(
 		Ref<GI::SDFGI> p_sdfgi,
 		const RenderDataRD *p_render_data,
+		RID p_rc_ubo,
+		RID p_rc_indirection_buf,
+		RID p_rc_radiance_atlas,
+		RID p_sky_tex,
+		bool p_has_sky_radiance,
 		RID p_linear_sampler,
+		RID p_linear_mipmap_sampler,
 		RID p_point_sampler,
 		const Color &p_fallback_sky_color,
 		float p_sky_energy,
@@ -128,8 +141,9 @@ void AyionphosGIWorldLive::update_direct_light(
 	ubo.cascade_count = cascade_count;
 	ubo.grid_size = float(p_sdfgi->cascade_size);
 	ubo.y_mult = y_mult;
-	ubo.bounce_feedback = CLAMP(p_bounce_feedback, 0.0f, 0.92f);
+	ubo.bounce_feedback = CLAMP(p_bounce_feedback, 0.0f, 0.88f);
 	ubo.frame_index = p_frame_index;
+	ubo.has_sky_radiance = p_has_sky_radiance ? 1u : 0u;
 
 	// Collect Directional Lights (with real CSM world-to-shadow matrices) + Omni/Spot Lights
 	uint32_t dir_count = 0;
@@ -274,22 +288,14 @@ void AyionphosGIWorldLive::update_direct_light(
 	}
 
 	RID shader = direct_light_shader.version_get_shader(direct_light_version, 0);
-	RID default_3d_black = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_3D_BLACK);
 	RID sdf_ids[MAX_CASCADES];
 	for (uint32_t c = 0; c < MAX_CASCADES; c++) {
 		sdf_ids[c] = p_sdfgi->cascades[MIN(c, cascade_count - 1)].sdf_tex;
 	}
 
-	// Update outer -> inner cascade order so inner cascades immediately receive fresh multi-bounce light from coarser cascades!
-	for (int ci = int(cascade_count) - 1; ci >= 0; ci--) {
-		uint32_t c = uint32_t(ci);
+	for (uint32_t c = 0; c < cascade_count; c++) {
 		GI::SDFGI::Cascade &cas = p_sdfgi->cascades[c];
-
-		bool has_bounce = (c + 1 < cascade_count);
-		uint32_t bc = has_bounce ? (c + 1) : c;
 		ubo.cascade_idx = c;
-		ubo.has_bounce_source = has_bounce ? 1.0f : 0.0f;
-		ubo.bounce_cascade_idx = bc;
 
 		// Full update on dirty/initial frames, 2-frame interleaved amortization thereafter for smooth WebGPU performance
 		if (cas.all_dynamic_lights_dirty || p_frame_index < 6u) {
@@ -312,14 +318,16 @@ void AyionphosGIWorldLive::update_direct_light(
 		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 5, sdf_ids[1]);
 		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 6, sdf_ids[2]);
 		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 7, dir_shadow_tex);
-		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 8, has_bounce ? p_sdfgi->cascades[bc].light_tex : default_3d_black);
-		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 9, has_bounce ? p_sdfgi->cascades[bc].light_aniso_0_tex : default_3d_black);
-		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 10, has_bounce ? p_sdfgi->cascades[bc].light_aniso_1_tex : default_3d_black);
+		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 8, p_rc_radiance_atlas);
+		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 9, p_rc_ubo);
+		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 10, p_rc_indirection_buf);
 		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 11, p_linear_sampler);
 		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 12, p_point_sampler);
 		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 13, cas.light_data);
 		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 14, cas.light_aniso_0_tex);
 		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 15, cas.light_aniso_1_tex);
+		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 16, p_sky_tex);
+		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 17, p_linear_mipmap_sampler);
 
 		RD::ComputeListID cl = RD::get_singleton()->compute_list_begin();
 		RD::get_singleton()->compute_list_bind_compute_pipeline(cl, direct_light_pipeline);

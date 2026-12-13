@@ -726,7 +726,7 @@ SHADER_REGISTRY = [
     ("servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_resolve.glsl",
      GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
 
-    # ── AyionphosGI (Phase 1) ───────────────────────────────────────
+    # ── AyionphosGI ─────────────────────────────────────────────────
     ("servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_hiz_downsample.glsl",
      GENERAL_DEFINES_NONE, [
         ("mip0", "\n#define MODE_MIP0\n", [COMP]),
@@ -760,10 +760,23 @@ SHADER_REGISTRY = [
         ("rgbe", "", [COMP]),
         ("native_rgba16f", "\n#define AY_NATIVE_LIGHT_STORAGE\n", [COMP]),
     ]),
+    ("servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_world_direct_light.glsl",
+     "\n#define USE_RADIANCE_OCTMAP_ARRAY\n", [
+        ("rgbe_octmap_array", "", [COMP]),
+        ("native_rgba16f_octmap_array", "\n#define AY_NATIVE_LIGHT_STORAGE\n", [COMP]),
+    ]),
     ("servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_world_trace.glsl",
      GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
     ("servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_world_trace.glsl",
      "\n#define USE_RADIANCE_OCTMAP_ARRAY\n", [("octmap_array", "", [COMP])]),
+    ("servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_radiance_cache.glsl",
+     GENERAL_DEFINES_NONE, [
+        ("manage_pool", "\n#define MODE_MANAGE_POOL\n", [COMP]),
+        ("allocate_schedule", "\n#define MODE_ALLOCATE_AND_SCHEDULE\n", [COMP]),
+        ("setup_indirect", "\n#define MODE_SETUP_INDIRECT\n", [COMP]),
+        ("trace_filter", "\n#define MODE_TRACE_AND_FILTER\n", [COMP]),
+        ("commit_border", "\n#define MODE_COMMIT_BORDER\n", [COMP]),
+    ]),
     ("servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_probe_filter.glsl",
      GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
     ("servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_probe_to_sh.glsl",

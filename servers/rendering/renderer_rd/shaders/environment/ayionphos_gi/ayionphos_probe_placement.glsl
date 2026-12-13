@@ -5,6 +5,7 @@
 #VERSION_DEFINES
 
 #include "ayionphos_common_inc.glsl"
+#include "ayionphos_rc_inc.glsl"
 
 #ifdef MODE_SETUP_INDIRECT
 layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
@@ -32,12 +33,23 @@ layout(set = 0, binding = 7, std430) restrict buffer AdaptiveProbeBuf {
 }
 adaptive_probes;
 
-void write_probe_gbuffer(ivec2 p_atlas_coord, ivec2 p_screen_pos, float p_device_z) {
+#ifdef MODE_UNIFORM
+layout(set = 0, binding = 8, std140) uniform RadianceCacheUBO {
+	AyRCUniformData rc;
+};
+
+layout(set = 0, binding = 9, std430) restrict buffer RCCellMarkBuf {
+	uint last_used[];
+}
+rc_cell_mark;
+#endif
+
+vec3 write_probe_gbuffer(ivec2 p_atlas_coord, ivec2 p_screen_pos, float p_device_z) {
 	if (p_device_z <= 0.0) {
 		imageStore(dst_probe_depth, p_atlas_coord, vec4(-1.0, 0.0, 0.0, 0.0));
 		imageStore(dst_probe_normal, p_atlas_coord, vec4(0.5, 0.5, 0.0, 0.0));
 		imageStore(dst_probe_world_pos, p_atlas_coord, vec4(0.0));
-		return;
+		return vec3(0.0);
 	}
 
 	vec2 uv = (vec2(p_screen_pos) + 0.5) * ay_frame.inv_screen_size;
@@ -56,6 +68,7 @@ void write_probe_gbuffer(ivec2 p_atlas_coord, ivec2 p_screen_pos, float p_device
 	imageStore(dst_probe_depth, p_atlas_coord, vec4(linear_depth, 0.0, 0.0, 0.0));
 	imageStore(dst_probe_normal, p_atlas_coord, vec4(oct_n, 0.0, 0.0));
 	imageStore(dst_probe_world_pos, p_atlas_coord, vec4(world_pos, is_dynamic ? 1.0 : 0.0));
+	return world_pos;
 }
 #endif
 
@@ -92,7 +105,35 @@ void main() {
 		}
 	}
 
-	write_probe_gbuffer(tile_coord, screen_pos, dev_z);
+	vec3 world_pos = write_probe_gbuffer(tile_coord, screen_pos, dev_z);
+
+	// Mark surrounding 2x2x2 World Radiance Cache cells so GPU-driven pool allocates probes on visible surfaces
+	if (dev_z > 0.0 && rc.enabled != 0u) {
+		uint rc_c = ay_rc_find_clipmap(rc, world_pos);
+		if (rc_c < AY_RC_CLIPMAPS) {
+			vec3 fcell = world_pos * rc.clipmap_spacing[rc_c].y - vec3(rc.clipmap_origin_cell[rc_c].xyz) - vec3(0.5);
+			ivec3 base_world = rc.clipmap_origin_cell[rc_c].xyz + ivec3(floor(fcell));
+			for (int dz = 0; dz < 2; dz++) {
+				for (int dy = 0; dy < 2; dy++) {
+					for (int dx = 0; dx < 2; dx++) {
+						ivec3 wc = base_world + ivec3(dx, dy, dz);
+						if (ay_rc_world_cell_in_clipmap(rc, rc_c, wc)) {
+							uint cell_idx = ay_rc_toroidal_cell_index(rc_c, wc);
+							atomicMax(rc_cell_mark.last_used[cell_idx], rc.frame_index);
+						}
+					}
+				}
+			}
+			// Also mark enclosing coarser cell for cascade 1/2 world bounce coverage
+			if (rc_c + 1u < AY_RC_CLIPMAPS) {
+				uint c2 = rc_c + 1u;
+				ivec3 wc2 = ivec3(floor(world_pos * rc.clipmap_spacing[c2].y));
+				if (ay_rc_world_cell_in_clipmap(rc, c2, wc2)) {
+					atomicMax(rc_cell_mark.last_used[ay_rc_toroidal_cell_index(c2, wc2)], rc.frame_index);
+				}
+			}
+		}
+	}
 #endif
 
 #ifdef MODE_ADAPTIVE

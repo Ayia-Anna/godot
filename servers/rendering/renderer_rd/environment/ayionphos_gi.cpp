@@ -74,6 +74,7 @@ AyionphosGI::QualityConfig AyionphosGI::_get_quality_config(RSE::EnvironmentAyio
 			cfg.srao_steps = 4;
 			cfg.hiz_iterations = 24;
 			cfg.filter_passes = 1;
+			cfg.rc_max_updates = 128;
 			cfg.half_res_integrate = true;
 		} break;
 		case RSE::ENV_AYIONPHOS_GI_QUALITY_WEB_MEDIUM: {
@@ -83,6 +84,7 @@ AyionphosGI::QualityConfig AyionphosGI::_get_quality_config(RSE::EnvironmentAyio
 			cfg.srao_steps = 5;
 			cfg.hiz_iterations = 32;
 			cfg.filter_passes = 2;
+			cfg.rc_max_updates = 256;
 			cfg.half_res_integrate = false;
 		} break;
 		case RSE::ENV_AYIONPHOS_GI_QUALITY_HIGH: {
@@ -92,6 +94,7 @@ AyionphosGI::QualityConfig AyionphosGI::_get_quality_config(RSE::EnvironmentAyio
 			cfg.srao_steps = 5;
 			cfg.hiz_iterations = 36;
 			cfg.filter_passes = 2;
+			cfg.rc_max_updates = 384;
 			cfg.half_res_integrate = false;
 		} break;
 		case RSE::ENV_AYIONPHOS_GI_QUALITY_EPIC:
@@ -102,6 +105,7 @@ AyionphosGI::QualityConfig AyionphosGI::_get_quality_config(RSE::EnvironmentAyio
 			cfg.srao_steps = 6;
 			cfg.hiz_iterations = 44;
 			cfg.filter_passes = 2;
+			cfg.rc_max_updates = 512;
 			cfg.half_res_integrate = false;
 		} break;
 	}
@@ -144,6 +148,7 @@ void AyionphosGI::RenderBuffersAyionphosGI::free_data() {
 	_free_rid(indirect_args_buf);
 	_free_rid(frame_ubo);
 	_free_rid(world_trace_ubo);
+	rc_state.free_data();
 	max_compacted_rays = 0;
 
 	internal_size = Size2i();
@@ -240,7 +245,8 @@ void AyionphosGI::RenderBuffersAyionphosGI::ensure_buffers(const Size2i &p_inter
 
 void AyionphosGI::init(SkyRD *p_sky) {
 	sky = p_sky;
-	world_live.init();
+	world_live.init(sky && sky->sky_use_octmap_array);
+	radiance_cache.init();
 	quality = RSE::EnvironmentAyionphosGIQuality(CLAMP(int(GLOBAL_GET("rendering/global_illumination/ayionphos_gi/quality")), 0, RSE::ENV_AYIONPHOS_GI_QUALITY_MAX - 1));
 	debug_mode = RSE::EnvironmentAyionphosGIDebugMode(CLAMP(int(GLOBAL_GET("rendering/global_illumination/ayionphos_gi/debug_mode")), 0, RSE::ENV_AYIONPHOS_GI_DEBUG_MAX - 1));
 }
@@ -399,6 +405,7 @@ void AyionphosGI::free() {
 	_free_rid(linear_mipmap_sampler);
 
 	world_live.free();
+	radiance_cache.free();
 
 	shaders.hiz.version_free(shaders.hiz_version);
 	shaders.srao.version_free(shaders.srao_version);
@@ -494,13 +501,25 @@ void AyionphosGI::process(
 		}
 	}
 
-	// Tier 1 Real-Time World Scene Direct Lighting (Real CSM Shadows + Positional Lights + Multi-Bounce)
+	// Tier 1 Real-Time World Scene + World Radiance Cache preparation
 	bool has_live_world = p_live_world.is_valid() && !p_live_world->cascades.is_empty() && (p_mode == RSE::ENV_AYIONPHOS_GI_MODE_LIVE || p_mode == RSE::ENV_AYIONPHOS_GI_MODE_HYBRID);
+	bool use_radiance_cache = has_live_world && p_use_radiance_cache;
+	float prev_exp_ratio = (rbay->prev_exposure_normalization > 1e-6f && !reset_history) ? CLAMP(p_exposure_normalization / rbay->prev_exposure_normalization, 0.1f, 10.0f) : 1.0f;
+
+	uint32_t rc_budget = (reset_history || rbay->rc_state.rc_frame_index < 4u) ? AyionphosGIRadianceCache::MAX_UPDATES_PER_FRAME : cfg.rc_max_updates;
+	radiance_cache.prepare_frame(rbay->rc_state, p_cam_transform.origin, use_radiance_cache, reset_history, prev_exp_ratio, rc_budget);
+
 	if (has_live_world) {
 		world_live.update_direct_light(
 				p_live_world,
 				p_render_data,
+				rbay->rc_state.ubo,
+				rbay->rc_state.indirection_buf,
+				rbay->rc_state.radiance_atlas,
+				sky_tex,
+				has_sky_radiance,
 				linear_sampler,
+				linear_mipmap_sampler,
 				point_sampler,
 				p_fallback_sky_color,
 				p_sky_energy,
@@ -567,8 +586,7 @@ void AyionphosGI::process(
 		ubo.prev_camera_position[0] = rbay->prev_cam_transform.origin.x;
 		ubo.prev_camera_position[1] = rbay->prev_cam_transform.origin.y;
 		ubo.prev_camera_position[2] = rbay->prev_cam_transform.origin.z;
-		float prev_exp_ratio = (rbay->prev_exposure_normalization > 1e-6f && !reset_history) ? (p_exposure_normalization / rbay->prev_exposure_normalization) : 1.0f;
-		ubo.prev_camera_position[3] = CLAMP(prev_exp_ratio, 0.1f, 10.0f);
+		ubo.prev_camera_position[3] = prev_exp_ratio;
 
 		ubo.sky_color_energy[0] = p_fallback_sky_color.r;
 		ubo.sky_color_energy[1] = p_fallback_sky_color.g;
@@ -615,7 +633,7 @@ void AyionphosGI::process(
 		ubo.debug_mode = uint32_t(debug_mode);
 
 		uint32_t flags = 0;
-		if (p_use_radiance_cache) {
+		if (use_radiance_cache) {
 			flags |= (1u << 0u);
 		}
 		if (p_projections[v].is_orthogonal()) {
@@ -713,7 +731,7 @@ void AyionphosGI::process(
 			RD::get_singleton()->compute_list_dispatch_threads(cl, rbay->srao_size.x, rbay->srao_size.y, 1);
 		}
 
-		// --- Pass 2A: Uniform Screen Probe Placement ---
+		// --- Pass 2A: Uniform Screen Probe Placement (also marks visible World Radiance Cache cells) ---
 		{
 			RID shader = shaders.placement.version_get_shader(shaders.placement_version, PLACEMENT_MODE_UNIFORM);
 			LocalVector<RD::Uniform> uniforms;
@@ -725,6 +743,8 @@ void AyionphosGI::process(
 			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 5, rbay->probe_normal_tex);
 			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 6, rbay->probe_world_pos_tex[curr]);
 			_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, rbay->adaptive_probe_buf);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 8, rbay->rc_state.ubo);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 9, rbay->rc_state.cell_mark_buf);
 
 			RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.placement_pipelines[PLACEMENT_MODE_UNIFORM]);
 			RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
@@ -763,6 +783,11 @@ void AyionphosGI::process(
 			RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
 			RD::get_singleton()->compute_list_dispatch(cl, 1, 1, 1);
 			RD::get_singleton()->compute_list_add_barrier(cl);
+		}
+
+		// --- Pass 2D: World Radiance Cache Pool Management, Allocation, Trace & Border Commit ---
+		if (use_radiance_cache && v == 0) {
+			radiance_cache.update_cache(cl, rbay->rc_state, p_live_world, rbay->world_trace_ubo, linear_sampler, point_sampler);
 		}
 
 		// --- Pass 3: Hi-Z Screen Space Ray Tracing (DispatchIndirect) ---
@@ -839,7 +864,7 @@ void AyionphosGI::process(
 				RD::get_singleton()->compute_list_add_barrier(cl);
 			}
 
-			// Pass 3C: World Scene SDF Sphere Trace + 6-Direction Anisotropic Radiance + Sky Fallback
+			// Pass 3C: World Scene Near-Field SDF Trace + World Radiance Cache Trilinear Parallax + Sky Fallback
 			{
 				RID shader = shaders.world_trace.version_get_shader(shaders.world_trace_version, 0);
 				LocalVector<RD::Uniform> uniforms0;
@@ -850,6 +875,11 @@ void AyionphosGI::process(
 				_add_uniform(uniforms0, RD::UNIFORM_TYPE_SAMPLER, 4, linear_sampler);
 				_add_uniform(uniforms0, RD::UNIFORM_TYPE_IMAGE, 5, rbay->trace_radiance_tex);
 				_add_uniform(uniforms0, RD::UNIFORM_TYPE_IMAGE, 6, rbay->trace_hit_tex);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 7, rbay->rc_state.ubo);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, rbay->rc_state.indirection_buf);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 9, rbay->rc_state.radiance_atlas);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 10, rbay->rc_state.depth_atlas);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_SAMPLER, 11, point_sampler);
 
 				uint32_t cascade_count = MIN(uint32_t(p_live_world->cascades.size()), AyionphosGIWorldLive::MAX_CASCADES);
 				LocalVector<RD::Uniform> uniforms1;

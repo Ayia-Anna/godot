@@ -23,6 +23,7 @@
 #define AY_DEBUG_SCREEN_PROBES 4u
 #define AY_DEBUG_TRACE_SOURCES 5u
 
+#ifndef AY_NO_FRAME_UBO
 layout(set = 0, binding = 0, std140) uniform AyionphosFrameData {
 	mat4 view_to_world;
 	mat4 world_to_view;
@@ -71,6 +72,7 @@ layout(set = 0, binding = 0, std140) uniform AyionphosFrameData {
 	vec4 taa_jitter_curr_prev; // xy = curr_taa_jitter (NDC), zw = prev_taa_jitter (NDC)
 }
 ay_frame;
+#endif
 
 // --- Noise & Low-Discrepancy Sequences ---
 
@@ -110,6 +112,7 @@ ivec2 ay_screen_tile_jitter(uint p_frame_index, uint p_downsample) {
 	return clamp(ivec2(floor(h * float(p_downsample))), ivec2(0), ivec2(int(p_downsample) - 1));
 }
 
+#ifndef AY_NO_FRAME_UBO
 // --- Coordinate Reconstruction (Godot Reverse-Z: near = 1.0, far/sky = 0.0) ---
 
 vec3 ay_reconstruct_view_pos(vec2 p_uv, float p_device_z) {
@@ -148,6 +151,7 @@ void ay_decode_normal_roughness(vec4 p_nr, out vec3 o_world_normal, out float o_
 	}
 	o_roughness = clamp(r / (127.0 / 255.0), 0.0, 1.0);
 }
+#endif
 
 // --- Octahedral Mapping (Unit Sphere <-> [0, 1]^2) ---
 
@@ -277,6 +281,7 @@ float ay_compute_screen_vignette(vec2 p_uv) {
 	return smoothstep(0.0, 0.06, edge);
 }
 
+#ifndef AY_NO_FRAME_UBO
 // --- Adaptive Probe Buffer Layout ---
 // data[0] = adaptive_probe_count
 // data[1..max_adaptive_probes] = packed screen coords (x | (y << 16))
@@ -298,3 +303,4 @@ ivec2 ay_uniform_probe_screen_pos(ivec2 p_tile_coord, uint p_frame_index) {
 	ivec2 pos = p_tile_coord * int(ay_frame.probe_downsample_factor) + jitter;
 	return clamp(pos, ivec2(0), ay_frame.screen_size - ivec2(1));
 }
+#endif

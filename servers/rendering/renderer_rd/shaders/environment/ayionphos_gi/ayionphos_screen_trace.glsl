@@ -372,7 +372,7 @@ void main() {
 		}
 	}
 
-	// When World Scene is active (Phase 2+), hand off unhit rays to World Trace via compacted queue.
+	// When World Scene is active, hand off unhit rays to World Trace via compacted queue.
 	// Store last_visible_dist so World Trace can start right where screen-tracing confirmed empty space.
 	if (!b_hit) {
 		if ((ay_frame.flags & AY_FLAG_HAS_WORLD_SCENE) != 0u) {

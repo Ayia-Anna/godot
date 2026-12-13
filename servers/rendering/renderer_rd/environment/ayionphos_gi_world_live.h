@@ -38,8 +38,8 @@ class RenderDataRD;
 namespace RendererRD {
 
 // Tier 1 Real-Time Zero-Bake World Scene Backend (3-cascade Live Clipmap SDF + 6-dir anisotropic voxels).
-// Uses Godot's real CSM Directional Shadow Map (eliminating dark voxel corners) plus Omni/Spot lights
-// and coarse-to-fine multi-bounce injection inside the world voxel field.
+// Uses Godot's real CSM Directional Shadow Map (eliminating dark voxel corners), Omni/Spot lights,
+// and O(1) World Radiance Cache injection for infinite multi-bounce GI across all cascades.
 class AyionphosGIWorldLive {
 public:
 	static constexpr uint32_t MAX_CASCADES = 3;
@@ -74,12 +74,12 @@ public:
 		float grid_size;
 		float y_mult;
 		float bounce_feedback;
-		float has_bounce_source;
+		float pad0;
 
 		uint32_t process_offset;
 		uint32_t process_increment;
 		uint32_t frame_index;
-		uint32_t bounce_cascade_idx;
+		uint32_t has_sky_radiance;
 
 		DirectionalLightGPU dir_lights[MAX_DIR_LIGHTS];
 	};
@@ -87,6 +87,7 @@ public:
 private:
 	bool initialized = false;
 	bool native_light_storage = false;
+	bool use_octmap_array = false;
 
 	AyionphosWorldDirectLightShaderRD direct_light_shader;
 	RID direct_light_version;
@@ -98,14 +99,20 @@ private:
 	void _ensure_initialized();
 
 public:
-	void init();
+	void init(bool p_use_octmap_array);
 	void free();
 
-	// Updates direct lighting (real CSM shadows + Omni/Spot) and multi-bounce radiance across all live cascades.
+	// Updates direct lighting (real CSM shadows + Omni/Spot) and Radiance Cache infinite multi-bounce across all live cascades.
 	void update_direct_light(
 			Ref<GI::SDFGI> p_sdfgi,
 			const RenderDataRD *p_render_data,
+			RID p_rc_ubo,
+			RID p_rc_indirection_buf,
+			RID p_rc_radiance_atlas,
+			RID p_sky_tex,
+			bool p_has_sky_radiance,
 			RID p_linear_sampler,
+			RID p_linear_mipmap_sampler,
 			RID p_point_sampler,
 			const Color &p_fallback_sky_color,
 			float p_sky_energy,

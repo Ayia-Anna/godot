@@ -1,0 +1,502 @@
+#[compute]
+
+#version 450
+
+#VERSION_DEFINES
+
+#define AY_NO_FRAME_UBO
+#include "ayionphos_common_inc.glsl"
+#include "ayionphos_rc_inc.glsl"
+
+// ============================================================================
+// Mode 0: MODE_MANAGE_POOL — Evict scrolled-out or stale (>24 frames) probes
+// ============================================================================
+#ifdef MODE_MANAGE_POOL
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std140) uniform RadianceCacheUBO {
+	AyRCUniformData rc;
+};
+
+layout(set = 0, binding = 1, std430) restrict buffer RCIndirectionBuf {
+	uint pool_idx[];
+}
+rc_indirection;
+
+layout(set = 0, binding = 2, std430) restrict readonly buffer RCCellMarkBuf {
+	uint last_used[];
+}
+rc_cell_mark;
+
+layout(set = 0, binding = 3, std430) restrict buffer RCProbeMetaBuf {
+	AyRCProbeMeta meta[];
+}
+rc_meta;
+
+layout(set = 0, binding = 4, std430) restrict writeonly buffer RCUpdateQueueBuf {
+	uint data[];
+}
+rc_queue;
+
+void main() {
+	uint pool_idx = gl_GlobalInvocationID.x;
+	if (pool_idx == 0u) {
+		// Reset update_count for MODE_ALLOCATE_AND_SCHEDULE (preserve alloc_cursor in data[1])
+		rc_queue.data[0] = 0u;
+	}
+	if (pool_idx >= AY_RC_POOL_SIZE) {
+		return;
+	}
+
+	int clip = rc_meta.meta[pool_idx].clipmap;
+	if (clip < 0) {
+		return;
+	}
+
+	uint c = uint(clip);
+	ivec3 world_cell = ivec3(rc_meta.meta[pool_idx].cell_x, rc_meta.meta[pool_idx].cell_y, rc_meta.meta[pool_idx].cell_z);
+	bool in_bounds = (c < AY_RC_CLIPMAPS) && ay_rc_world_cell_in_clipmap(rc, c, world_cell);
+	uint cell_idx = ay_rc_toroidal_cell_index(c, world_cell);
+	uint cell_last_used = rc_cell_mark.last_used[cell_idx];
+	uint age = (rc.frame_index >= cell_last_used) ? (rc.frame_index - cell_last_used) : 0u;
+
+	if (!in_bounds || age > 24u) {
+		if (c < AY_RC_CLIPMAPS) {
+			atomicCompSwap(rc_indirection.pool_idx[cell_idx], pool_idx, AY_RC_INVALID_PROBE);
+			atomicCompSwap(rc_indirection.pool_idx[cell_idx], pool_idx | AY_RC_PENDING_BIT, AY_RC_INVALID_PROBE);
+		}
+		rc_meta.meta[pool_idx].cell_x = 0;
+		rc_meta.meta[pool_idx].cell_y = 0;
+		rc_meta.meta[pool_idx].cell_z = 0;
+		rc_meta.meta[pool_idx].clipmap = -1;
+		rc_meta.meta[pool_idx].state = uvec4(0u);
+	}
+}
+#endif
+
+// ============================================================================
+// Mode 1: MODE_ALLOCATE_AND_SCHEDULE — Lock-free probe allocation & update queue
+// ============================================================================
+#ifdef MODE_ALLOCATE_AND_SCHEDULE
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std140) uniform RadianceCacheUBO {
+	AyRCUniformData rc;
+};
+
+layout(set = 0, binding = 1, std430) restrict buffer RCIndirectionBuf {
+	uint pool_idx[];
+}
+rc_indirection;
+
+layout(set = 0, binding = 2, std430) restrict readonly buffer RCCellMarkBuf {
+	uint last_used[];
+}
+rc_cell_mark;
+
+layout(set = 0, binding = 3, std430) restrict buffer RCProbeMetaBuf {
+	AyRCProbeMeta meta[];
+}
+rc_meta;
+
+layout(set = 0, binding = 4, std430) restrict buffer RCUpdateQueueBuf {
+	uint data[];
+}
+rc_queue;
+
+void main() {
+	uint linear_cell = gl_GlobalInvocationID.x;
+	if (linear_cell >= AY_RC_TOTAL_CELLS) {
+		return;
+	}
+
+	uint c = linear_cell / AY_RC_CELLS_PER_CLIPMAP;
+	uint rem = linear_cell - c * AY_RC_CELLS_PER_CLIPMAP;
+	ivec3 local_cell = ivec3(int(rem & 15u), int((rem >> 4u) & 15u), int(rem >> 8u));
+	ivec3 world_cell = rc.clipmap_origin_cell[c].xyz + local_cell;
+	uint cell_idx = ay_rc_toroidal_cell_index(c, world_cell);
+
+	uint marked_frame = rc_cell_mark.last_used[cell_idx];
+	if (marked_frame == 0u || (rc.frame_index > marked_frame && (rc.frame_index - marked_frame) > 4u)) {
+		return;
+	}
+
+	uint raw_pidx = rc_indirection.pool_idx[cell_idx];
+	uint pidx = AY_RC_INVALID_PROBE;
+	bool newly_allocated = false;
+
+	if (raw_pidx == AY_RC_INVALID_PROBE) {
+		// Lock-free probe slot claim via atomicCompSwap on scalar clipmap (-1 -> clipmap)
+		uint start_slot = atomicAdd(rc_queue.data[1], 1u) & (AY_RC_POOL_SIZE - 1u);
+		for (uint attempt = 0u; attempt < 16u; attempt++) {
+			uint cand = (start_slot + attempt * 17u) & (AY_RC_POOL_SIZE - 1u);
+			int prev_clip = atomicCompSwap(rc_meta.meta[cand].clipmap, -1, int(c));
+			if (prev_clip == -1) {
+				rc_meta.meta[cand].cell_x = world_cell.x;
+				rc_meta.meta[cand].cell_y = world_cell.y;
+				rc_meta.meta[cand].cell_z = world_cell.z;
+				rc_meta.meta[cand].state = uvec4(rc.frame_index, 0u, 0u, 0u);
+				// Mark pending until first trace + border commit completes so readers never sample untraced black texels
+				rc_indirection.pool_idx[cell_idx] = cand | AY_RC_PENDING_BIT;
+				pidx = cand;
+				newly_allocated = true;
+				break;
+			}
+		}
+	} else {
+		pidx = raw_pidx & 0x7FFFFFFFu;
+	}
+
+	if (pidx == AY_RC_INVALID_PROBE) {
+		return;
+	}
+
+	uint trace_count = rc_meta.meta[pidx].state.z;
+	// Priority: newly allocated / untraced probes always trace immediately; steady probes refresh round-robin every 8 frames
+	bool is_priority = newly_allocated || (trace_count < 2u);
+	bool is_steady = (((pidx + rc.frame_index) & 7u) == 0u);
+	if (is_priority || (is_steady && rc_queue.data[0] < ((rc.max_updates * 3u) >> 2u))) {
+		uint slot = atomicAdd(rc_queue.data[0], 1u);
+		if (slot < rc.max_updates) {
+			rc_queue.data[4u + slot] = pidx;
+		}
+	}
+}
+#endif
+
+// ============================================================================
+// Mode 2: MODE_SETUP_INDIRECT — Fill DispatchIndirect args for trace & commit
+// ============================================================================
+#ifdef MODE_SETUP_INDIRECT
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std140) uniform RadianceCacheUBO {
+	AyRCUniformData rc;
+};
+
+layout(set = 0, binding = 1, std430) restrict readonly buffer RCUpdateQueueBuf {
+	uint data[];
+}
+rc_queue;
+
+layout(set = 0, binding = 2, std430) restrict writeonly buffer RCIndirectBuf {
+	uint args[];
+}
+rc_indirect;
+
+void main() {
+	uint count = min(rc_queue.data[0], rc.max_updates);
+	rc_indirect.args[0] = count;
+	rc_indirect.args[1] = 1u;
+	rc_indirect.args[2] = 1u;
+	rc_indirect.args[3] = count;
+}
+#endif
+
+// ============================================================================
+// Mode 3: MODE_TRACE_AND_FILTER — Trace 8x8 rays per scheduled world probe
+// Writes to scratch_radiance (no read/write hazard with rc_radiance_atlas!)
+// ============================================================================
+#ifdef MODE_TRACE_AND_FILTER
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std140) uniform RadianceCacheUBO {
+	AyRCUniformData rc;
+};
+
+layout(set = 0, binding = 1, std140) uniform WorldTraceInfoUBO {
+	vec4 cascade_offset_tocell[4];
+	uint cascade_count;
+	float grid_size;
+	float y_mult;
+	float max_steps;
+}
+world_info;
+
+layout(set = 0, binding = 2, std430) restrict buffer RCProbeMetaBuf {
+	AyRCProbeMeta meta[];
+}
+rc_meta;
+
+layout(set = 0, binding = 3, std430) restrict readonly buffer RCUpdateQueueBuf {
+	uint data[];
+}
+rc_queue;
+
+layout(set = 0, binding = 4) uniform texture2D rc_radiance_atlas_prev;
+layout(set = 0, binding = 5) uniform sampler linear_sampler;
+layout(rgba16f, set = 0, binding = 6) uniform restrict writeonly image2D dst_scratch_radiance;
+layout(r32f, set = 0, binding = 7) uniform restrict writeonly image2D dst_depth_atlas;
+layout(set = 0, binding = 8, std430) restrict buffer RCIndirectionBuf {
+	uint pool_idx[];
+}
+rc_indirection;
+
+// Set 1: 3 Live Clipmap Cascades (12 sampled textures -> total 13 <= 16 WebGPU Core minimum)
+layout(set = 1, binding = 0) uniform texture3D sdf_cascade_0;
+layout(set = 1, binding = 1) uniform texture3D sdf_cascade_1;
+layout(set = 1, binding = 2) uniform texture3D sdf_cascade_2;
+
+layout(set = 1, binding = 3) uniform texture3D light_cascade_0;
+layout(set = 1, binding = 4) uniform texture3D light_cascade_1;
+layout(set = 1, binding = 5) uniform texture3D light_cascade_2;
+
+layout(set = 1, binding = 6) uniform texture3D aniso0_cascade_0;
+layout(set = 1, binding = 7) uniform texture3D aniso0_cascade_1;
+layout(set = 1, binding = 8) uniform texture3D aniso0_cascade_2;
+
+layout(set = 1, binding = 9) uniform texture3D aniso1_cascade_0;
+layout(set = 1, binding = 10) uniform texture3D aniso1_cascade_1;
+layout(set = 1, binding = 11) uniform texture3D aniso1_cascade_2;
+
+float sample_sdf(uint p_c, vec3 p_uvw) {
+	if (p_c == 0u) {
+		return textureLod(sampler3D(sdf_cascade_0, linear_sampler), p_uvw, 0.0).r;
+	} else if (p_c == 1u) {
+		return textureLod(sampler3D(sdf_cascade_1, linear_sampler), p_uvw, 0.0).r;
+	}
+	return textureLod(sampler3D(sdf_cascade_2, linear_sampler), p_uvw, 0.0).r;
+}
+
+vec3 sample_aniso_radiance(uint p_c, vec3 p_uvw, vec3 p_ray_dir) {
+	const float eps = 1.0 / 128.0;
+	vec3 grad = vec3(
+			sample_sdf(p_c, p_uvw + vec3(eps, 0.0, 0.0)) - sample_sdf(p_c, p_uvw - vec3(eps, 0.0, 0.0)),
+			sample_sdf(p_c, p_uvw + vec3(0.0, eps, 0.0)) - sample_sdf(p_c, p_uvw - vec3(0.0, eps, 0.0)),
+			sample_sdf(p_c, p_uvw + vec3(0.0, 0.0, eps)) - sample_sdf(p_c, p_uvw - vec3(0.0, 0.0, eps)));
+	float glen = length(grad);
+	vec3 hit_normal = (glen > 1e-4) ? (grad / glen) : (-p_ray_dir);
+	vec3 eval_n = normalize(mix(hit_normal, -p_ray_dir, 0.55));
+
+	vec3 hit_light;
+	vec4 aniso0;
+	vec2 aniso1;
+	if (p_c == 0u) {
+		hit_light = textureLod(sampler3D(light_cascade_0, linear_sampler), p_uvw, 0.0).rgb;
+		aniso0 = textureLod(sampler3D(aniso0_cascade_0, linear_sampler), p_uvw, 0.0);
+		aniso1 = textureLod(sampler3D(aniso1_cascade_0, linear_sampler), p_uvw, 0.0).rg;
+	} else if (p_c == 1u) {
+		hit_light = textureLod(sampler3D(light_cascade_1, linear_sampler), p_uvw, 0.0).rgb;
+		aniso0 = textureLod(sampler3D(aniso0_cascade_1, linear_sampler), p_uvw, 0.0);
+		aniso1 = textureLod(sampler3D(aniso1_cascade_1, linear_sampler), p_uvw, 0.0).rg;
+	} else {
+		hit_light = textureLod(sampler3D(light_cascade_2, linear_sampler), p_uvw, 0.0).rgb;
+		aniso0 = textureLod(sampler3D(aniso0_cascade_2, linear_sampler), p_uvw, 0.0);
+		aniso1 = textureLod(sampler3D(aniso1_cascade_2, linear_sampler), p_uvw, 0.0).rg;
+	}
+
+	vec3 pos_w = max(eval_n, vec3(0.0));
+	vec3 neg_w = max(-eval_n, vec3(0.0));
+	return hit_light * (dot(pos_w, aniso0.rgb) + dot(neg_w, vec3(aniso0.a, aniso1.rg)));
+}
+
+// Push probes that land inside solid geometry outward along the SDF gradient so they don't go pitch black.
+vec3 push_probe_out_of_wall(vec3 p_world_pos, float p_max_push) {
+	float inv_grid = 1.0 / world_info.grid_size;
+	vec3 p_scaled = vec3(p_world_pos.x, p_world_pos.y * world_info.y_mult, p_world_pos.z);
+
+	for (uint c = 0u; c < world_info.cascade_count; c++) {
+		vec3 offset = world_info.cascade_offset_tocell[c].xyz;
+		float to_cell = world_info.cascade_offset_tocell[c].w;
+		vec3 pos = (p_scaled - offset) * to_cell;
+		if (all(greaterThanEqual(pos, vec3(2.0))) && all(lessThan(pos, vec3(world_info.grid_size - 2.0)))) {
+			vec3 uvw = pos * inv_grid;
+			float d = sample_sdf(c, uvw) * 255.0 - 1.0;
+			if (d < 0.6) {
+				const float eps = 1.5 / 128.0;
+				vec3 grad = vec3(
+						sample_sdf(c, uvw + vec3(eps, 0.0, 0.0)) - sample_sdf(c, uvw - vec3(eps, 0.0, 0.0)),
+						sample_sdf(c, uvw + vec3(0.0, eps, 0.0)) - sample_sdf(c, uvw - vec3(0.0, eps, 0.0)),
+						sample_sdf(c, uvw + vec3(0.0, 0.0, eps)) - sample_sdf(c, uvw - vec3(0.0, 0.0, eps)));
+				float glen = length(grad);
+				if (glen > 1e-4) {
+					float push = min((0.75 - d) / to_cell, p_max_push);
+					return p_world_pos + (grad / glen) * max(push, 0.0);
+				}
+			}
+			break;
+		}
+	}
+	return p_world_pos;
+}
+
+void main() {
+	uint queue_idx = gl_WorkGroupID.x;
+	uint update_count = min(rc_queue.data[0], rc.max_updates);
+	if (queue_idx >= update_count) {
+		return;
+	}
+
+	ivec2 tid = ivec2(gl_LocalInvocationID.xy);
+	uint pool_idx = rc_queue.data[4u + queue_idx];
+	int clip = rc_meta.meta[pool_idx].clipmap;
+	if (clip < 0) {
+		return;
+	}
+
+	uint clipmap = uint(clip);
+	ivec3 world_cell = ivec3(rc_meta.meta[pool_idx].cell_x, rc_meta.meta[pool_idx].cell_y, rc_meta.meta[pool_idx].cell_z);
+	float spacing = rc.clipmap_spacing[clipmap].x;
+	uint trace_count = rc_meta.meta[pool_idx].state.z;
+
+	vec3 probe_world_pos = ay_rc_cell_world_pos(rc, clipmap, world_cell);
+	probe_world_pos = push_probe_out_of_wall(probe_world_pos, spacing * 0.45);
+
+	// Deterministic texel centers (matches UE 5.9 LumenRadianceCache.usf JITTER_TRACE_DIRECTION=0).
+	// Temporal direction jitter on amortized world probes creates low-frequency breathing across window/wall edges.
+	vec2 oct_uv = (vec2(tid) + 0.5) / float(AY_RC_PROBE_RES);
+	vec3 ray_dir = ay_oct_to_unit_vec(oct_uv);
+
+	float inv_grid = 1.0 / world_info.grid_size;
+	float cell0 = 1.0 / max(world_info.cascade_offset_tocell[0].w, 1e-4);
+	float start_t = cell0 * 0.65;
+	vec3 start_world = probe_world_pos + ray_dir * start_t;
+
+	vec3 ray_pos = vec3(start_world.x, start_world.y * world_info.y_mult, start_world.z);
+	vec3 ray_dir_scaled = normalize(vec3(ray_dir.x, ray_dir.y * world_info.y_mult, ray_dir.z));
+	vec3 inv_dir = vec3(
+			abs(ray_dir_scaled.x) > 1e-6 ? 1.0 / ray_dir_scaled.x : 1e6,
+			abs(ray_dir_scaled.y) > 1e-6 ? 1.0 / ray_dir_scaled.y : 1e6,
+			abs(ray_dir_scaled.z) > 1e-6 ? 1.0 / ray_dir_scaled.z : 1e6);
+
+	float max_remain = 64.0;
+	float traveled = start_t;
+	bool b_hit = false;
+	uint hit_cascade = 0u;
+	vec3 hit_uvw = vec3(0.0);
+	uint last_cascade = 0u;
+	vec3 last_uvw = vec3(0.5);
+	float last_dist = 10.0;
+	int total_steps = 0;
+	int max_steps = int(world_info.max_steps);
+
+	for (uint c = 0u; c < world_info.cascade_count && !b_hit && max_remain > 0.05 && total_steps < max_steps; c++) {
+		vec3 offset = world_info.cascade_offset_tocell[c].xyz;
+		float to_cell = world_info.cascade_offset_tocell[c].w;
+		vec3 pos = (ray_pos - offset) * to_cell;
+
+		if (any(lessThan(pos, vec3(0.5))) || any(greaterThanEqual(pos, vec3(world_info.grid_size - 0.5)))) {
+			continue;
+		}
+
+		vec3 t0 = -pos * inv_dir;
+		vec3 t1 = (vec3(world_info.grid_size) - pos) * inv_dir;
+		vec3 tmax = max(t0, t1);
+		float max_advance = min(max_remain * to_cell, min(tmax.x, min(tmax.y, tmax.z)));
+
+		float advance = 0.0;
+		while (advance < max_advance && total_steps < max_steps) {
+			vec3 cur = pos + ray_dir_scaled * advance;
+			vec3 uvw = cur * inv_grid;
+			float dist = sample_sdf(c, uvw) * 255.0 - 1.0;
+			total_steps++;
+			last_cascade = c;
+			last_uvw = uvw;
+			last_dist = dist;
+
+			float cur_traveled = traveled + advance / to_cell;
+			if (dist < 0.22 && cur_traveled >= cell0 * 0.75) {
+				b_hit = true;
+				hit_cascade = c;
+				hit_uvw = uvw;
+				traveled = cur_traveled;
+				break;
+			}
+			float min_step = (cur_traveled < 2.0) ? 0.22 : 0.45;
+			advance += max(dist * 0.90, min_step);
+		}
+
+		if (!b_hit) {
+			float step_world = max_advance / to_cell;
+			pos += ray_dir_scaled * max_advance;
+			ray_pos = pos / to_cell + offset;
+			traveled += step_world;
+			max_remain -= step_world;
+		}
+	}
+
+	// Never falsely classify a grazing step-limit timeout inside an enclosed room as outdoor sky!
+	if (!b_hit && total_steps >= max_steps && last_dist < 1.5) {
+		b_hit = true;
+		hit_cascade = last_cascade;
+		hit_uvw = last_uvw;
+	}
+
+	// Store hit radiance in rgb and independent SkyVisibility (0 = hit, 1 = sky) in alpha!
+	vec3 new_rad = b_hit ? ay_clamp_firefly(sample_aniso_radiance(hit_cascade, hit_uvw, ray_dir), 24.0) : vec3(0.0);
+	float new_sky_vis = b_hit ? 0.0 : 1.0;
+	float hit_dist = b_hit ? clamp(traveled, spacing * 0.25, 64.0) : 64.0;
+
+	vec4 out_val = vec4(new_rad, new_sky_vis);
+	if (trace_count > 0u) {
+		ivec2 probe_xy = ay_rc_pool_to_atlas_xy(pool_idx);
+		vec2 prev_uv = (vec2(probe_xy * int(AY_RC_BORDER_RES) + ivec2(1) + tid) + 0.5) * (1.0 / float(AY_RC_ATLAS_GRID * AY_RC_BORDER_RES));
+		vec4 prev_val = textureLod(sampler2D(rc_radiance_atlas_prev, linear_sampler), prev_uv, 0.0);
+		prev_val.rgb *= rc.prev_exposure_to_current;
+		float alpha = (trace_count < 4u) ? (1.0 / float(trace_count + 1u)) : 0.20;
+		out_val = mix(prev_val, out_val, alpha);
+	}
+
+	// Write blended 8x8 interior to scratch texture (64x8 probe slots -> 512x64)
+	ivec2 scratch_probe = ivec2(int(queue_idx & 63u), int(queue_idx >> 6u));
+	imageStore(dst_scratch_radiance, scratch_probe * int(AY_RC_PROBE_RES) + tid, out_val);
+
+	// Write parallax hit distance directly into rc_depth_atlas (no read/write hazard here)
+	ivec2 depth_probe = ay_rc_pool_to_atlas_xy(pool_idx);
+	imageStore(dst_depth_atlas, depth_probe * int(AY_RC_PROBE_RES) + tid, vec4(hit_dist, 0.0, 0.0, 0.0));
+
+	if (tid.x == 0 && tid.y == 0) {
+		rc_meta.meta[pool_idx].state.y = rc.frame_index;
+		rc_meta.meta[pool_idx].state.z = min(trace_count + 1u, 1024u);
+		rc_meta.meta[pool_idx].state.w = 1u;
+		uint cell_idx = ay_rc_toroidal_cell_index(clipmap, world_cell);
+		atomicCompSwap(rc_indirection.pool_idx[cell_idx], pool_idx | AY_RC_PENDING_BIT, pool_idx);
+	}
+}
+#endif
+
+// ============================================================================
+// Mode 4: MODE_COMMIT_BORDER — Copy 8x8 scratch -> 10x10 wrapped border atlas
+// ============================================================================
+#ifdef MODE_COMMIT_BORDER
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std140) uniform RadianceCacheUBO {
+	AyRCUniformData rc;
+};
+
+layout(set = 0, binding = 1, std430) restrict readonly buffer RCUpdateQueueBuf {
+	uint data[];
+}
+rc_queue;
+
+layout(set = 0, binding = 2) uniform texture2D src_scratch_radiance;
+layout(set = 0, binding = 3) uniform sampler point_sampler;
+layout(rgba16f, set = 0, binding = 4) uniform restrict writeonly image2D dst_radiance_atlas;
+
+shared vec4 shared_octa[8][8];
+
+void main() {
+	uint queue_idx = gl_WorkGroupID.x;
+	uint update_count = min(rc_queue.data[0], rc.max_updates);
+	if (queue_idx >= update_count) {
+		return;
+	}
+
+	ivec2 tid = ivec2(gl_LocalInvocationID.xy);
+	uint lid = uint(tid.y * 8 + tid.x);
+	uint pool_idx = rc_queue.data[4u + queue_idx];
+
+	ivec2 scratch_probe = ivec2(int(queue_idx & 63u), int(queue_idx >> 6u));
+	shared_octa[tid.y][tid.x] = texelFetch(sampler2D(src_scratch_radiance, point_sampler), scratch_probe * int(AY_RC_PROBE_RES) + tid, 0);
+	barrier();
+
+	ivec2 dst_base = ay_rc_pool_to_atlas_xy(pool_idx) * int(AY_RC_BORDER_RES);
+	uint total_texels = AY_RC_BORDER_RES * AY_RC_BORDER_RES; // 100 texels, 64 threads do 2 iterations
+	for (uint idx = lid; idx < total_texels; idx += 64u) {
+		ivec2 bc = ivec2(int(idx % AY_RC_BORDER_RES), int(idx / AY_RC_BORDER_RES));
+		ivec2 wrapped = ay_oct_wrap_border(bc, int(AY_RC_PROBE_RES));
+		imageStore(dst_radiance_atlas, dst_base + bc, shared_octa[wrapped.y][wrapped.x]);
+	}
+}
+#endif

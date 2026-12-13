@@ -1,0 +1,312 @@
+/**************************************************************************/
+/*  ayionphos_gi_radiance_cache.cpp                                       */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+#include "ayionphos_gi_radiance_cache.h"
+
+#include "servers/rendering/renderer_rd/environment/ayionphos_gi_world_live.h"
+#include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+
+using namespace RendererRD;
+
+static _FORCE_INLINE_ void _rc_free_rid(RID &r_rid) {
+	if (r_rid.is_valid()) {
+		RD::get_singleton()->free_rid(r_rid);
+		r_rid = RID();
+	}
+}
+
+static _FORCE_INLINE_ void _rc_add_uniform(LocalVector<RD::Uniform> &r_uniforms, RD::UniformType p_type, uint32_t p_binding, RID p_id) {
+	RD::Uniform u;
+	u.uniform_type = p_type;
+	u.binding = p_binding;
+	u.append_id(p_id);
+	r_uniforms.push_back(u);
+}
+
+static _FORCE_INLINE_ RID _rc_create_tex_2d(RD::DataFormat p_format, uint32_t p_width, uint32_t p_height) {
+	RD::TextureFormat tf;
+	tf.format = p_format;
+	tf.width = p_width;
+	tf.height = p_height;
+	tf.mipmaps = 1;
+	tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
+	return RD::get_singleton()->texture_create(tf, RD::TextureView());
+}
+
+void AyionphosGIRadianceCache::State::free_data() {
+	_rc_free_rid(ubo);
+	_rc_free_rid(indirection_buf);
+	_rc_free_rid(cell_mark_buf);
+	_rc_free_rid(probe_meta_buf);
+	_rc_free_rid(update_queue_buf);
+	_rc_free_rid(indirect_buf);
+	_rc_free_rid(radiance_atlas);
+	_rc_free_rid(depth_atlas);
+	_rc_free_rid(trace_scratch_tex);
+	rc_frame_index = 0;
+	initialized = false;
+}
+
+void AyionphosGIRadianceCache::init() {
+}
+
+void AyionphosGIRadianceCache::_ensure_initialized() {
+	if (initialized) {
+		return;
+	}
+	initialized = true;
+
+	Vector<String> modes;
+	modes.push_back("\n#define MODE_MANAGE_POOL\n");
+	modes.push_back("\n#define MODE_ALLOCATE_AND_SCHEDULE\n");
+	modes.push_back("\n#define MODE_SETUP_INDIRECT\n");
+	modes.push_back("\n#define MODE_TRACE_AND_FILTER\n");
+	modes.push_back("\n#define MODE_COMMIT_BORDER\n");
+	shader.initialize(modes);
+	shader_version = shader.version_create();
+	for (int i = 0; i < MODE_MAX; i++) {
+		pipelines[i] = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, i));
+	}
+}
+
+void AyionphosGIRadianceCache::free() {
+	if (!initialized) {
+		return;
+	}
+	initialized = false;
+	shader.version_free(shader_version);
+}
+
+void AyionphosGIRadianceCache::_clear_state_buffers(State &r_state) {
+	LocalVector<uint32_t> inv_indirection;
+	inv_indirection.resize(TOTAL_CELLS);
+	for (uint32_t i = 0; i < TOTAL_CELLS; i++) {
+		inv_indirection[i] = 0xFFFFFFFFu;
+	}
+	RD::get_singleton()->buffer_update(r_state.indirection_buf, 0, TOTAL_CELLS * sizeof(uint32_t), inv_indirection.ptr());
+
+	LocalVector<uint32_t> zeros;
+	zeros.resize(TOTAL_CELLS);
+	memset(zeros.ptr(), 0, TOTAL_CELLS * sizeof(uint32_t));
+	RD::get_singleton()->buffer_update(r_state.cell_mark_buf, 0, TOTAL_CELLS * sizeof(uint32_t), zeros.ptr());
+
+	LocalVector<ProbeMetaGPU> init_meta;
+	init_meta.resize(POOL_SIZE);
+	for (uint32_t i = 0; i < POOL_SIZE; i++) {
+		init_meta[i].world_cell_clip[0] = 0;
+		init_meta[i].world_cell_clip[1] = 0;
+		init_meta[i].world_cell_clip[2] = 0;
+		init_meta[i].world_cell_clip[3] = -1;
+		init_meta[i].state[0] = 0;
+		init_meta[i].state[1] = 0;
+		init_meta[i].state[2] = 0;
+		init_meta[i].state[3] = 0;
+	}
+	RD::get_singleton()->buffer_update(r_state.probe_meta_buf, 0, POOL_SIZE * sizeof(ProbeMetaGPU), init_meta.ptr());
+
+	uint32_t queue_hdr[4] = { 0u, 0u, 0u, 0u };
+	RD::get_singleton()->buffer_update(r_state.update_queue_buf, 0, sizeof(queue_hdr), queue_hdr);
+
+	r_state.rc_frame_index = 0;
+}
+
+void AyionphosGIRadianceCache::ensure_state(State &r_state) {
+	if (r_state.initialized) {
+		return;
+	}
+
+	r_state.ubo = RD::get_singleton()->uniform_buffer_create(sizeof(RadianceCacheUBO));
+	r_state.indirection_buf = RD::get_singleton()->storage_buffer_create(TOTAL_CELLS * sizeof(uint32_t));
+	r_state.cell_mark_buf = RD::get_singleton()->storage_buffer_create(TOTAL_CELLS * sizeof(uint32_t));
+	r_state.probe_meta_buf = RD::get_singleton()->storage_buffer_create(POOL_SIZE * sizeof(ProbeMetaGPU));
+	r_state.update_queue_buf = RD::get_singleton()->storage_buffer_create((4u + MAX_UPDATES_PER_FRAME) * sizeof(uint32_t));
+	r_state.indirect_buf = RD::get_singleton()->storage_buffer_create(4u * sizeof(uint32_t), Vector<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+
+	r_state.radiance_atlas = _rc_create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, ATLAS_GRID * BORDER_RES, ATLAS_GRID * BORDER_RES);
+	r_state.depth_atlas = _rc_create_tex_2d(RD::DATA_FORMAT_R32_SFLOAT, ATLAS_GRID * PROBE_RES, ATLAS_GRID * PROBE_RES);
+	r_state.trace_scratch_tex = _rc_create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, 64u * PROBE_RES, (MAX_UPDATES_PER_FRAME / 64u) * PROBE_RES);
+
+	_clear_state_buffers(r_state);
+	r_state.initialized = true;
+}
+
+void AyionphosGIRadianceCache::prepare_frame(
+		State &r_state,
+		const Vector3 &p_cam_pos,
+		bool p_enabled,
+		bool p_reset,
+		float p_prev_exposure_ratio,
+		uint32_t p_max_updates) {
+	ensure_state(r_state);
+
+	if (p_reset) {
+		_clear_state_buffers(r_state);
+	}
+
+	if (p_enabled) {
+		r_state.rc_frame_index++;
+	}
+
+	// 3 toroidal clipmaps: 1.0m / 2.0m / 4.0m cell spacing (covering 16m / 32m / 64m cubes around camera)
+	static const float spacings[CLIPMAPS] = { 1.0f, 2.0f, 4.0f };
+	static const float min_trace_dists[CLIPMAPS] = { 3.0f, 6.0f, 12.0f };
+
+	RadianceCacheUBO ubo = {};
+	for (uint32_t c = 0; c < CLIPMAPS; c++) {
+		float sp = spacings[c];
+		float inv_sp = 1.0f / sp;
+		int32_t ox = int32_t(Math::floor(p_cam_pos.x * inv_sp)) - int32_t(GRID_DIM / 2);
+		int32_t oy = int32_t(Math::floor(p_cam_pos.y * inv_sp)) - int32_t(GRID_DIM / 2);
+		int32_t oz = int32_t(Math::floor(p_cam_pos.z * inv_sp)) - int32_t(GRID_DIM / 2);
+		ubo.clipmap_origin_cell[c][0] = ox;
+		ubo.clipmap_origin_cell[c][1] = oy;
+		ubo.clipmap_origin_cell[c][2] = oz;
+		ubo.clipmap_origin_cell[c][3] = 0;
+
+		ubo.clipmap_spacing[c][0] = sp;
+		ubo.clipmap_spacing[c][1] = inv_sp;
+		ubo.clipmap_spacing[c][2] = min_trace_dists[c];
+		ubo.clipmap_spacing[c][3] = 0.0f;
+	}
+	ubo.frame_index = r_state.rc_frame_index;
+	ubo.enabled = p_enabled ? 1u : 0u;
+	ubo.max_updates = CLAMP(p_max_updates, 64u, MAX_UPDATES_PER_FRAME);
+	ubo.prev_exposure_to_current = CLAMP(p_prev_exposure_ratio, 0.1f, 10.0f);
+
+	RD::get_singleton()->buffer_update(r_state.ubo, 0, sizeof(RadianceCacheUBO), &ubo);
+}
+
+void AyionphosGIRadianceCache::update_cache(
+		RD::ComputeListID p_cl,
+		State &r_state,
+		Ref<GI::SDFGI> p_live_world,
+		RID p_world_trace_ubo,
+		RID p_linear_sampler,
+		RID p_point_sampler) {
+	if (!r_state.initialized || p_live_world.is_null() || p_live_world->cascades.is_empty()) {
+		return;
+	}
+	_ensure_initialized();
+
+	UniformSetCacheRD *usc = UniformSetCacheRD::get_singleton();
+
+	// Stage 1: Manage Pool (evict scrolled-out or stale probes, reset update_count)
+	{
+		RID s = shader.version_get_shader(shader_version, MODE_MANAGE_POOL);
+		LocalVector<RD::Uniform> u;
+		_rc_add_uniform(u, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, r_state.ubo);
+		_rc_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, r_state.indirection_buf);
+		_rc_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, r_state.cell_mark_buf);
+		_rc_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, r_state.probe_meta_buf);
+		_rc_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, r_state.update_queue_buf);
+
+		RD::get_singleton()->compute_list_bind_compute_pipeline(p_cl, pipelines[MODE_MANAGE_POOL]);
+		RD::get_singleton()->compute_list_bind_uniform_set(p_cl, usc->get_cache_vec(s, 0, u), 0);
+		RD::get_singleton()->compute_list_dispatch(p_cl, POOL_SIZE / 64u, 1, 1);
+		RD::get_singleton()->compute_list_add_barrier(p_cl);
+	}
+
+	// Stage 2: Allocate Marked Cells & Schedule Update Queue
+	{
+		RID s = shader.version_get_shader(shader_version, MODE_ALLOCATE_AND_SCHEDULE);
+		LocalVector<RD::Uniform> u;
+		_rc_add_uniform(u, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, r_state.ubo);
+		_rc_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, r_state.indirection_buf);
+		_rc_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, r_state.cell_mark_buf);
+		_rc_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, r_state.probe_meta_buf);
+		_rc_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, r_state.update_queue_buf);
+
+		RD::get_singleton()->compute_list_bind_compute_pipeline(p_cl, pipelines[MODE_ALLOCATE_AND_SCHEDULE]);
+		RD::get_singleton()->compute_list_bind_uniform_set(p_cl, usc->get_cache_vec(s, 0, u), 0);
+		RD::get_singleton()->compute_list_dispatch(p_cl, TOTAL_CELLS / 64u, 1, 1);
+		RD::get_singleton()->compute_list_add_barrier(p_cl);
+	}
+
+	// Stage 3: Setup Indirect Dispatch Args
+	{
+		RID s = shader.version_get_shader(shader_version, MODE_SETUP_INDIRECT);
+		LocalVector<RD::Uniform> u;
+		_rc_add_uniform(u, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, r_state.ubo);
+		_rc_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, r_state.update_queue_buf);
+		_rc_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, r_state.indirect_buf);
+
+		RD::get_singleton()->compute_list_bind_compute_pipeline(p_cl, pipelines[MODE_SETUP_INDIRECT]);
+		RD::get_singleton()->compute_list_bind_uniform_set(p_cl, usc->get_cache_vec(s, 0, u), 0);
+		RD::get_singleton()->compute_list_dispatch(p_cl, 1, 1, 1);
+		RD::get_singleton()->compute_list_add_barrier(p_cl);
+	}
+
+	// Stage 4: Trace 8x8 Rays per Scheduled Probe into Scratch Atlas & Depth Atlas (DispatchIndirect)
+	{
+		RID s = shader.version_get_shader(shader_version, MODE_TRACE_AND_FILTER);
+		LocalVector<RD::Uniform> u0;
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, r_state.ubo);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 1, p_world_trace_ubo);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, r_state.probe_meta_buf);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, r_state.update_queue_buf);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_TEXTURE, 4, r_state.radiance_atlas);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_SAMPLER, 5, p_linear_sampler);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_IMAGE, 6, r_state.trace_scratch_tex);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_IMAGE, 7, r_state.depth_atlas);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, r_state.indirection_buf);
+
+		uint32_t cascade_count = MIN(uint32_t(p_live_world->cascades.size()), AyionphosGIWorldLive::MAX_CASCADES);
+		LocalVector<RD::Uniform> u1;
+		for (uint32_t c = 0; c < AyionphosGIWorldLive::MAX_CASCADES; c++) {
+			uint32_t src = MIN(c, cascade_count - 1);
+			_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, c, p_live_world->cascades[src].sdf_tex);
+			_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 3u + c, p_live_world->cascades[src].light_tex);
+			_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 6u + c, p_live_world->cascades[src].light_aniso_0_tex);
+			_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 9u + c, p_live_world->cascades[src].light_aniso_1_tex);
+		}
+
+		RD::get_singleton()->compute_list_bind_compute_pipeline(p_cl, pipelines[MODE_TRACE_AND_FILTER]);
+		RD::get_singleton()->compute_list_bind_uniform_set(p_cl, usc->get_cache_vec(s, 0, u0), 0);
+		RD::get_singleton()->compute_list_bind_uniform_set(p_cl, usc->get_cache_vec(s, 1, u1), 1);
+		RD::get_singleton()->compute_list_dispatch_indirect(p_cl, r_state.indirect_buf, 0);
+		RD::get_singleton()->compute_list_add_barrier(p_cl);
+	}
+
+	// Stage 5: Commit 8x8 Scratch -> 10x10 Wrapped Octahedral Border in Radiance Atlas (DispatchIndirect)
+	{
+		RID s = shader.version_get_shader(shader_version, MODE_COMMIT_BORDER);
+		LocalVector<RD::Uniform> u;
+		_rc_add_uniform(u, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, r_state.ubo);
+		_rc_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, r_state.update_queue_buf);
+		_rc_add_uniform(u, RD::UNIFORM_TYPE_TEXTURE, 2, r_state.trace_scratch_tex);
+		_rc_add_uniform(u, RD::UNIFORM_TYPE_SAMPLER, 3, p_point_sampler);
+		_rc_add_uniform(u, RD::UNIFORM_TYPE_IMAGE, 4, r_state.radiance_atlas);
+
+		RD::get_singleton()->compute_list_bind_compute_pipeline(p_cl, pipelines[MODE_COMMIT_BORDER]);
+		RD::get_singleton()->compute_list_bind_uniform_set(p_cl, usc->get_cache_vec(s, 0, u), 0);
+		RD::get_singleton()->compute_list_dispatch_indirect(p_cl, r_state.indirect_buf, 0);
+		RD::get_singleton()->compute_list_add_barrier(p_cl);
+	}
+}

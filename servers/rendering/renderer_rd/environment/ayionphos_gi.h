@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "servers/rendering/renderer_rd/environment/ayionphos_gi_radiance_cache.h"
 #include "servers/rendering/renderer_rd/environment/ayionphos_gi_world_live.h"
 #include "servers/rendering/renderer_rd/environment/gi.h"
 #include "servers/rendering/renderer_rd/environment/sky.h"
@@ -185,6 +186,7 @@ public:
 		uint32_t srao_steps = 5;
 		uint32_t hiz_iterations = 20;
 		uint32_t filter_passes = 1;
+		uint32_t rc_max_updates = 256;
 		bool half_res_integrate = false;
 	};
 
@@ -252,6 +254,9 @@ public:
 		RID frame_ubo;
 		RID world_trace_ubo;
 
+		// World Radiance Cache state (persistent across resizes unless freed)
+		AyionphosGIRadianceCache::State rc_state;
+
 		void ensure_buffers(const Size2i &p_internal_size, RSE::EnvironmentAyionphosGIQuality p_quality, const QualityConfig &p_cfg);
 		void reset_history() { history_valid = false; }
 
@@ -313,6 +318,7 @@ private:
 	} shaders;
 
 	AyionphosGIWorldLive world_live;
+	AyionphosGIRadianceCache radiance_cache;
 
 	static QualityConfig _get_quality_config(RSE::EnvironmentAyionphosGIQuality p_quality);
 	void _ensure_initialized();

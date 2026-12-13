@@ -4,6 +4,10 @@
 
 #VERSION_DEFINES
 
+#define AY_NO_FRAME_UBO
+#include "ayionphos_common_inc.glsl"
+#include "ayionphos_rc_inc.glsl"
+
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 #define AY_MAX_DIR_LIGHTS 2
@@ -38,12 +42,12 @@ layout(set = 0, binding = 0, std140) uniform AyionphosWorldLightData {
 	float grid_size;
 	float y_mult;
 	float bounce_feedback;
-	float has_bounce_source;
+	float pad0;
 
 	uint process_offset;
 	uint process_increment;
 	uint frame_index;
-	uint bounce_cascade_idx;
+	uint has_sky_radiance;
 
 	AyDirectionalLight dir_lights[AY_MAX_DIR_LIGHTS];
 }
@@ -78,9 +82,14 @@ layout(set = 0, binding = 4) uniform texture3D sdf_cascade_0;
 layout(set = 0, binding = 5) uniform texture3D sdf_cascade_1;
 layout(set = 0, binding = 6) uniform texture3D sdf_cascade_2;
 layout(set = 0, binding = 7) uniform texture2D directional_shadow_atlas;
-layout(set = 0, binding = 8) uniform texture3D bounce_light_tex;
-layout(set = 0, binding = 9) uniform texture3D bounce_aniso0_tex;
-layout(set = 0, binding = 10) uniform texture3D bounce_aniso1_tex;
+layout(set = 0, binding = 8) uniform texture2D rc_radiance_atlas;
+layout(set = 0, binding = 9, std140) uniform RadianceCacheUBO {
+	AyRCUniformData rc;
+};
+layout(set = 0, binding = 10, std430) restrict readonly buffer RCIndirectionBuf {
+	uint pool_idx[];
+}
+rc_indirection;
 layout(set = 0, binding = 11) uniform sampler linear_sampler;
 layout(set = 0, binding = 12) uniform sampler point_sampler;
 
@@ -91,6 +100,25 @@ layout(r32ui, set = 0, binding = 13) uniform restrict writeonly uimage3D dst_lig
 #endif
 layout(rgba8, set = 0, binding = 14) uniform restrict writeonly image3D dst_aniso0;
 layout(rg8, set = 0, binding = 15) uniform restrict writeonly image3D dst_aniso1;
+#ifdef USE_RADIANCE_OCTMAP_ARRAY
+layout(set = 0, binding = 16) uniform texture2DArray sky_irradiance;
+#else
+layout(set = 0, binding = 16) uniform texture2D sky_irradiance;
+#endif
+layout(set = 0, binding = 17) uniform sampler linear_mipmap_sampler;
+
+vec3 sample_world_sky(vec3 p_dir) {
+	if (wdata.has_sky_radiance != 0u) {
+		vec2 oct_uv = ay_unit_vec_to_oct(normalize(p_dir));
+#ifdef USE_RADIANCE_OCTMAP_ARRAY
+		vec3 sky = textureLod(sampler2DArray(sky_irradiance, linear_mipmap_sampler), vec3(oct_uv, 0.0), 2.5).rgb;
+#else
+		vec3 sky = textureLod(sampler2D(sky_irradiance, linear_mipmap_sampler), oct_uv, 2.5).rgb;
+#endif
+		return sky * wdata.sky_color_energy.a;
+	}
+	return wdata.sky_color_energy.rgb * wdata.sky_color_energy.a;
+}
 
 float sample_sdf_cascade(uint p_c, vec3 p_uvw) {
 	if (p_c == 0u) {
@@ -203,42 +231,65 @@ bool sample_csm_shadow(uint p_light_idx, vec3 p_world_pos, out float o_visibilit
 	return false;
 }
 
-// Fast 1-ray bounce lookup against the coarser cascade's light texture (zero same-texture hazard!)
-vec3 sample_coarser_bounce_ray(vec3 p_origin_scaled, vec3 p_dir, float p_cell_size) {
-	uint bc = wdata.bounce_cascade_idx;
-	vec3 offset = wdata.cascade_offset_tocell[bc].xyz;
-	float to_cell = wdata.cascade_offset_tocell[bc].w;
-	float inv_grid = 1.0 / wdata.grid_size;
-
-	vec3 dir_scaled = normalize(vec3(p_dir.x, p_dir.y * wdata.y_mult, p_dir.z));
-	vec3 start_scaled = p_origin_scaled + dir_scaled * (p_cell_size * 1.75);
-	vec3 pos = (start_scaled - offset) * to_cell;
-
-	if (any(lessThan(pos, vec3(0.5))) || any(greaterThanEqual(pos, vec3(wdata.grid_size - 0.5)))) {
-		return wdata.sky_color_energy.rgb * wdata.sky_color_energy.a;
-	}
-
-	float advance = 0.0;
-	for (int s = 0; s < 16; s++) {
-		vec3 cur = pos + dir_scaled * advance;
-		if (any(lessThan(cur, vec3(0.0))) || any(greaterThanEqual(cur, vec3(wdata.grid_size)))) {
-			return wdata.sky_color_energy.rgb * wdata.sky_color_energy.a;
+// O(1) World Radiance Cache lookup for true infinite multi-bounce GI across ALL 3 cascades!
+// Strongly prefers probes on the front side of p_face_normal so interior walls never sample exterior probes.
+uint find_nearest_rc_probe(vec3 p_world_pos, vec3 p_face_normal) {
+	for (uint c = 0u; c < AY_RC_CLIPMAPS; c++) {
+		vec3 fcell = p_world_pos * rc.clipmap_spacing[c].y - vec3(rc.clipmap_origin_cell[c].xyz);
+		if (any(lessThan(fcell, vec3(0.5))) || any(greaterThanEqual(fcell, vec3(float(AY_RC_GRID_DIM) - 0.5)))) {
+			continue;
 		}
-		vec3 uvw = cur * inv_grid;
-		float d = sample_sdf_cascade(bc, uvw) * 255.0 - 1.0;
-		if (d < 0.25) {
-			vec3 hit_light = textureLod(sampler3D(bounce_light_tex, linear_sampler), uvw, 0.0).rgb;
-			vec4 aniso0 = textureLod(sampler3D(bounce_aniso0_tex, linear_sampler), uvw, 0.0);
-			vec2 aniso1 = textureLod(sampler3D(bounce_aniso1_tex, linear_sampler), uvw, 0.0).rg;
-			vec3 eval_n = -p_dir;
-			vec3 pos_w = max(eval_n, vec3(0.0));
-			vec3 neg_w = max(-eval_n, vec3(0.0));
-			float aniso_factor = dot(pos_w, aniso0.rgb) + dot(neg_w, vec3(aniso0.a, aniso1.rg));
-			return hit_light * aniso_factor;
+		ivec3 base_cell = ivec3(floor(fcell - vec3(0.5))) + rc.clipmap_origin_cell[c].xyz;
+		uint best_pidx = AY_RC_INVALID_PROBE;
+		float best_score = 1e20;
+		for (int dz = 0; dz < 2; dz++) {
+			for (int dy = 0; dy < 2; dy++) {
+				for (int dx = 0; dx < 2; dx++) {
+					ivec3 wc = base_cell + ivec3(dx, dy, dz);
+					if (!ay_rc_world_cell_in_clipmap(rc, c, wc)) {
+						continue;
+					}
+					uint raw = rc_indirection.pool_idx[ay_rc_toroidal_cell_index(c, wc)];
+					if (ay_rc_is_probe_ready(raw)) {
+						vec3 d = ay_rc_cell_world_pos(rc, c, wc) - p_world_pos;
+						float side = dot(d, p_face_normal);
+						float score = dot(d, d) + ((side < -0.05) ? 64.0 : 0.0);
+						if (score < best_score) {
+							best_score = score;
+							best_pidx = raw;
+						}
+					}
+				}
+			}
 		}
-		advance += max(d, 0.65);
+		if (best_pidx != AY_RC_INVALID_PROBE) {
+			return best_pidx;
+		}
 	}
-	return vec3(0.0);
+	return AY_RC_INVALID_PROBE;
+}
+
+vec3 sample_rc_hemisphere_bounce(uint p_pool_idx, vec3 p_normal) {
+	vec3 t1 = (abs(p_normal.y) < 0.9) ? normalize(cross(p_normal, vec3(0.0, 1.0, 0.0))) : vec3(1.0, 0.0, 0.0);
+	vec3 t2 = cross(p_normal, t1);
+
+	vec3 dirs[5] = vec3[](
+			p_normal,
+			normalize(p_normal + t1 * 0.75),
+			normalize(p_normal - t1 * 0.75),
+			normalize(p_normal + t2 * 0.75),
+			normalize(p_normal - t2 * 0.75));
+	const float weights[5] = float[](0.28, 0.18, 0.18, 0.18, 0.18);
+
+	vec3 irr = vec3(0.0);
+	for (int s = 0; s < 5; s++) {
+		vec2 uv = ay_rc_probe_oct_border_uv(p_pool_idx, dirs[s]);
+		vec4 rc_val = textureLod(sampler2D(rc_radiance_atlas, linear_sampler), uv, 0.0);
+		float sky_vis = clamp(rc_val.a, 0.0, 1.0);
+		vec3 sky_contrib = (sky_vis > 0.001) ? (sample_world_sky(dirs[s]) * sky_vis) : vec3(0.0);
+		irr += (rc_val.rgb + sky_contrib) * weights[s];
+	}
+	return ay_clamp_firefly(irr, 16.0);
 }
 
 uint encode_rgbe9995(vec3 p_rgb) {
@@ -401,22 +452,18 @@ void main() {
 		}
 	}
 
-	// 4. Multi-Bounce Injection from coarser cascade (real 2nd/3rd bounce inside the world voxel field!)
-	if (wdata.has_bounce_source > 0.5 && wdata.bounce_feedback > 0.001) {
-		vec3 fb = albedo * min(wdata.bounce_feedback, 0.92);
+	// 4. Infinite Multi-Bounce Injection via O(1) World Radiance Cache (all 3 cascades!)
+	if (rc.enabled != 0u && wdata.bounce_feedback > 0.001) {
+		vec3 fb = albedo * min(wdata.bounce_feedback, 0.88);
 		for (uint k = 0u; k < 6u; k++) {
 			if ((valid_aniso & (1u << k)) == 0u) {
 				continue;
 			}
-			// Sample hemisphere center + 2 tilted directions around face normal
-			vec3 n = aniso_dir[k];
-			vec3 t1 = (abs(n.y) < 0.9) ? normalize(cross(n, vec3(0.0, 1.0, 0.0))) : vec3(1.0, 0.0, 0.0);
-			vec3 t2 = cross(n, t1);
-			vec3 b_rad = vec3(0.0);
-			b_rad += sample_coarser_bounce_ray(pos_scaled, n, cell_size) * 0.5;
-			b_rad += sample_coarser_bounce_ray(pos_scaled, normalize(n + t1 * 0.65), cell_size) * 0.25;
-			b_rad += sample_coarser_bounce_ray(pos_scaled, normalize(n - t1 * 0.65 + t2 * 0.45), cell_size) * 0.25;
-			light_accum[k] += b_rad * fb;
+			vec3 face_query_pos = world_pos + aniso_dir[k] * (cell_size * 0.65);
+			uint pidx = find_nearest_rc_probe(face_query_pos, aniso_dir[k]);
+			if (pidx != AY_RC_INVALID_PROBE) {
+				light_accum[k] += sample_rc_hemisphere_bounce(pidx, aniso_dir[k]) * fb;
+			}
 		}
 	}
 
