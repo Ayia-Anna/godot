@@ -30,7 +30,10 @@
 
 #pragma once
 
+#include "servers/rendering/renderer_rd/environment/ayionphos_gi_world_live.h"
+#include "servers/rendering/renderer_rd/environment/gi.h"
 #include "servers/rendering/renderer_rd/environment/sky.h"
+#include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_compact_traces.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_hiz_downsample.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_integrate.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_probe_filter.glsl.gen.h"
@@ -39,6 +42,7 @@
 #include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_screen_trace.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_short_range_ao.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_temporal_denoise.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_world_trace.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_buffer_custom_data_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 #include "servers/rendering/rendering_server_enums.h"
@@ -71,6 +75,20 @@ public:
 		PLACEMENT_MODE_ADAPTIVE,
 		PLACEMENT_MODE_SETUP_INDIRECT,
 		PLACEMENT_MODE_MAX,
+	};
+
+	enum CompactMode {
+		COMPACT_MODE_RAYS,
+		COMPACT_MODE_SETUP_INDIRECT,
+		COMPACT_MODE_MAX,
+	};
+
+	struct WorldTraceUBO {
+		float cascade_offset_tocell[4][4];
+		uint32_t cascade_count;
+		float grid_size;
+		float y_mult;
+		float max_steps;
 	};
 
 	struct FrameUBO {
@@ -227,8 +245,12 @@ public:
 
 		// GPU-driven buffers
 		RID adaptive_probe_buf;
+		RID compacted_count_buf;
+		RID compacted_rays_buf;
+		uint32_t max_compacted_rays = 0;
 		RID indirect_args_buf;
 		RID frame_ubo;
+		RID world_trace_ubo;
 
 		void ensure_buffers(const Size2i &p_internal_size, RSE::EnvironmentAyionphosGIQuality p_quality, const QualityConfig &p_cfg);
 		void reset_history() { history_valid = false; }
@@ -265,6 +287,14 @@ private:
 		RID screen_trace_version;
 		RID screen_trace_pipeline;
 
+		AyionphosCompactTracesShaderRD compact;
+		RID compact_version;
+		RID compact_pipelines[COMPACT_MODE_MAX];
+
+		AyionphosWorldTraceShaderRD world_trace;
+		RID world_trace_version;
+		RID world_trace_pipeline;
+
 		AyionphosProbeFilterShaderRD probe_filter;
 		RID probe_filter_version;
 		RID probe_filter_pipeline;
@@ -282,6 +312,8 @@ private:
 		RID temporal_pipeline;
 	} shaders;
 
+	AyionphosGIWorldLive world_live;
+
 	static QualityConfig _get_quality_config(RSE::EnvironmentAyionphosGIQuality p_quality);
 	void _ensure_initialized();
 
@@ -297,6 +329,8 @@ public:
 
 	void process(
 			Ref<RenderSceneBuffersRD> p_render_buffers,
+			const RenderDataRD *p_render_data,
+			Ref<GI::SDFGI> p_live_world,
 			const RID *p_normal_roughness_slices,
 			RID p_environment,
 			uint32_t p_view_count,

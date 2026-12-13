@@ -139,8 +139,12 @@ void AyionphosGI::RenderBuffersAyionphosGI::free_data() {
 	_free_rid(raw_specular_tex);
 
 	_free_rid(adaptive_probe_buf);
+	_free_rid(compacted_count_buf);
+	_free_rid(compacted_rays_buf);
 	_free_rid(indirect_args_buf);
 	_free_rid(frame_ubo);
+	_free_rid(world_trace_ubo);
+	max_compacted_rays = 0;
 
 	internal_size = Size2i();
 	configured_quality = RSE::ENV_AYIONPHOS_GI_QUALITY_MAX;
@@ -221,8 +225,13 @@ void AyionphosGI::RenderBuffersAyionphosGI::ensure_buffers(const Size2i &p_inter
 
 	uint32_t adaptive_uints = 1u + max_adaptive_probes + num_uniform * (1u + MAX_ADAPTIVE_PER_TILE);
 	adaptive_probe_buf = RD::get_singleton()->storage_buffer_create(adaptive_uints * sizeof(uint32_t));
+	max_compacted_rays = (num_uniform + max_adaptive_probes) * probe_trace_res * probe_trace_res;
+	compacted_count_buf = RD::get_singleton()->storage_buffer_create(4u * sizeof(uint32_t));
+	// Each AyCompactedRay is 3 x vec4 = 48 bytes
+	compacted_rays_buf = RD::get_singleton()->storage_buffer_create(max_compacted_rays * 48u);
 	indirect_args_buf = RD::get_singleton()->storage_buffer_create(16u * sizeof(uint32_t), Vector<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
 	frame_ubo = RD::get_singleton()->uniform_buffer_create(sizeof(FrameUBO));
+	world_trace_ubo = RD::get_singleton()->uniform_buffer_create(sizeof(WorldTraceUBO));
 
 	history_valid = false;
 	frame_index = 0;
@@ -231,6 +240,7 @@ void AyionphosGI::RenderBuffersAyionphosGI::ensure_buffers(const Size2i &p_inter
 
 void AyionphosGI::init(SkyRD *p_sky) {
 	sky = p_sky;
+	world_live.init();
 	quality = RSE::EnvironmentAyionphosGIQuality(CLAMP(int(GLOBAL_GET("rendering/global_illumination/ayionphos_gi/quality")), 0, RSE::ENV_AYIONPHOS_GI_QUALITY_MAX - 1));
 	debug_mode = RSE::EnvironmentAyionphosGIDebugMode(CLAMP(int(GLOBAL_GET("rendering/global_illumination/ayionphos_gi/debug_mode")), 0, RSE::ENV_AYIONPHOS_GI_DEBUG_MAX - 1));
 }
@@ -316,6 +326,31 @@ void AyionphosGI::_ensure_initialized() {
 		shaders.screen_trace_pipeline = RD::get_singleton()->compute_pipeline_create(shaders.screen_trace.version_get_shader(shaders.screen_trace_version, 0));
 	}
 
+	// 4B. Unhit Ray Compaction (Pure Shared Memory)
+	{
+		Vector<String> modes;
+		modes.push_back("");
+		modes.push_back("\n#define MODE_SETUP_WORLD_INDIRECT\n");
+		shaders.compact.initialize(modes);
+		shaders.compact_version = shaders.compact.version_create();
+		for (int i = 0; i < COMPACT_MODE_MAX; i++) {
+			shaders.compact_pipelines[i] = RD::get_singleton()->compute_pipeline_create(shaders.compact.version_get_shader(shaders.compact_version, i));
+		}
+	}
+
+	// 4C. World Scene Trace (Tier 1 Live Clipmap SDF + 6-dir Aniso + Sky Fallback)
+	{
+		String defines;
+		if (sky && sky->sky_use_octmap_array) {
+			defines += "\n#define USE_RADIANCE_OCTMAP_ARRAY\n";
+		}
+		Vector<String> modes;
+		modes.push_back("");
+		shaders.world_trace.initialize(modes, defines);
+		shaders.world_trace_version = shaders.world_trace.version_create();
+		shaders.world_trace_pipeline = RD::get_singleton()->compute_pipeline_create(shaders.world_trace.version_get_shader(shaders.world_trace_version, 0));
+	}
+
 	// 5. Probe Spatial & Temporal Filter
 	{
 		Vector<String> modes;
@@ -363,10 +398,14 @@ void AyionphosGI::free() {
 	_free_rid(linear_sampler);
 	_free_rid(linear_mipmap_sampler);
 
+	world_live.free();
+
 	shaders.hiz.version_free(shaders.hiz_version);
 	shaders.srao.version_free(shaders.srao_version);
 	shaders.placement.version_free(shaders.placement_version);
 	shaders.screen_trace.version_free(shaders.screen_trace_version);
+	shaders.compact.version_free(shaders.compact_version);
+	shaders.world_trace.version_free(shaders.world_trace_version);
 	shaders.probe_filter.version_free(shaders.probe_filter_version);
 	shaders.probe_to_sh.version_free(shaders.probe_to_sh_version);
 	shaders.integrate.version_free(shaders.integrate_version);
@@ -383,6 +422,8 @@ void AyionphosGI::set_debug_mode(RSE::EnvironmentAyionphosGIDebugMode p_mode) {
 
 void AyionphosGI::process(
 		Ref<RenderSceneBuffersRD> p_render_buffers,
+		const RenderDataRD *p_render_data,
+		Ref<GI::SDFGI> p_live_world,
 		const RID *p_normal_roughness_slices,
 		RID p_environment,
 		uint32_t p_view_count,
@@ -451,6 +492,38 @@ void AyionphosGI::process(
 		if (cam_move > 5.0f || curr_fwd.dot(prev_fwd) < 0.25f) {
 			reset_history = true;
 		}
+	}
+
+	// Tier 1 Real-Time World Scene Direct Lighting (Real CSM Shadows + Positional Lights + Multi-Bounce)
+	bool has_live_world = p_live_world.is_valid() && !p_live_world->cascades.is_empty() && (p_mode == RSE::ENV_AYIONPHOS_GI_MODE_LIVE || p_mode == RSE::ENV_AYIONPHOS_GI_MODE_HYBRID);
+	if (has_live_world) {
+		world_live.update_direct_light(
+				p_live_world,
+				p_render_data,
+				linear_sampler,
+				point_sampler,
+				p_fallback_sky_color,
+				p_sky_energy,
+				p_exposure_normalization,
+				p_bounce_feedback,
+				rbay->frame_index);
+
+		WorldTraceUBO wt_ubo = {};
+		uint32_t cascade_count = MIN(uint32_t(p_live_world->cascades.size()), AyionphosGIWorldLive::MAX_CASCADES);
+		for (uint32_t c = 0; c < AyionphosGIWorldLive::MAX_CASCADES; c++) {
+			uint32_t src = MIN(c, cascade_count - 1);
+			const GI::SDFGI::Cascade &cas = p_live_world->cascades[src];
+			Vector3 pos = Vector3((Vector3i(1, 1, 1) * -int32_t(p_live_world->cascade_size >> 1) + cas.position)) * cas.cell_size;
+			wt_ubo.cascade_offset_tocell[c][0] = pos.x;
+			wt_ubo.cascade_offset_tocell[c][1] = pos.y;
+			wt_ubo.cascade_offset_tocell[c][2] = pos.z;
+			wt_ubo.cascade_offset_tocell[c][3] = 1.0f / cas.cell_size;
+		}
+		wt_ubo.cascade_count = cascade_count;
+		wt_ubo.grid_size = float(p_live_world->cascade_size);
+		wt_ubo.y_mult = p_live_world->y_mult;
+		wt_ubo.max_steps = (quality == RSE::ENV_AYIONPHOS_GI_QUALITY_WEB_LOW) ? 36.0f : 56.0f;
+		RD::get_singleton()->buffer_update(rbay->world_trace_ubo, 0, sizeof(WorldTraceUBO), &wt_ubo);
 	}
 
 	// Process each view (mono = 1, stereo = 2)
@@ -532,7 +605,7 @@ void AyionphosGI::process(
 		ubo.short_range_ao_strength = p_short_range_ao_strength;
 		ubo.short_range_gi_strength = p_short_range_gi_strength;
 
-		ubo.max_screen_trace_dist = MIN(p_max_trace_distance, 24.0f);
+		ubo.max_screen_trace_dist = MIN(p_max_trace_distance, has_live_world ? 12.0f : 24.0f);
 		ubo.max_world_trace_dist = p_max_trace_distance;
 		ubo.relative_depth_thickness = 0.055f;
 		ubo.sky_leaking = p_sky_leaking;
@@ -557,6 +630,9 @@ void AyionphosGI::process(
 		if (has_sky_radiance) {
 			flags |= (1u << 4u);
 		}
+		if (has_live_world) {
+			flags |= (1u << 6u);
+		}
 		ubo.flags = flags;
 
 		Vector2 prev_jitter = reset_history ? p_taa_jitter : rbay->prev_taa_jitter;
@@ -566,6 +642,11 @@ void AyionphosGI::process(
 		ubo.taa_jitter_curr_prev[3] = prev_jitter.y;
 
 		RD::get_singleton()->buffer_update(rbay->frame_ubo, 0, sizeof(FrameUBO), &ubo);
+
+		if (has_live_world) {
+			uint32_t compact_init[4] = { 0u, rbay->max_compacted_rays, 0u, 0u };
+			RD::get_singleton()->buffer_update(rbay->compacted_count_buf, 0, sizeof(compact_init), compact_init);
+		}
 
 		RD::ComputeListID cl = RD::get_singleton()->compute_list_begin();
 
@@ -719,6 +800,75 @@ void AyionphosGI::process(
 			RD::get_singleton()->compute_list_set_push_constant(cl, &pc, sizeof(pc));
 			RD::get_singleton()->compute_list_dispatch_indirect(cl, rbay->indirect_args_buf, 0);
 			RD::get_singleton()->compute_list_add_barrier(cl);
+		}
+
+		// --- Pass 3B & 3C: Compact Unhit Rays + Tier 1 Live World Scene Trace (DispatchIndirect) ---
+		if (has_live_world) {
+			// Pass 3B-1: Pure Shared-Memory Compaction of Unhit Rays
+			{
+				RID shader = shaders.compact.version_get_shader(shaders.compact_version, COMPACT_MODE_RAYS);
+				LocalVector<RD::Uniform> uniforms;
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 1, rbay->trace_radiance_tex);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 2, rbay->trace_hit_tex);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 3, rbay->probe_depth_tex[curr]);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 4, rbay->probe_normal_tex);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 5, rbay->probe_world_pos_tex[curr]);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 6, point_sampler);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, rbay->adaptive_probe_buf);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, rbay->compacted_count_buf);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 9, rbay->compacted_rays_buf);
+
+				RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.compact_pipelines[COMPACT_MODE_RAYS]);
+				RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
+				RD::get_singleton()->compute_list_dispatch_indirect(cl, rbay->indirect_args_buf, 0);
+				RD::get_singleton()->compute_list_add_barrier(cl);
+			}
+
+			// Pass 3B-2: Setup World Trace Indirect Dispatch Args (Slot 2 @ offset 32 bytes)
+			{
+				RID shader = shaders.compact.version_get_shader(shaders.compact_version, COMPACT_MODE_SETUP_INDIRECT);
+				LocalVector<RD::Uniform> uniforms;
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, rbay->compacted_count_buf);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, rbay->indirect_args_buf);
+
+				RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.compact_pipelines[COMPACT_MODE_SETUP_INDIRECT]);
+				RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
+				RD::get_singleton()->compute_list_dispatch(cl, 1, 1, 1);
+				RD::get_singleton()->compute_list_add_barrier(cl);
+			}
+
+			// Pass 3C: World Scene SDF Sphere Trace + 6-Direction Anisotropic Radiance + Sky Fallback
+			{
+				RID shader = shaders.world_trace.version_get_shader(shaders.world_trace_version, 0);
+				LocalVector<RD::Uniform> uniforms0;
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 1, rbay->world_trace_ubo);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, rbay->compacted_count_buf);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, rbay->compacted_rays_buf);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_SAMPLER, 4, linear_sampler);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_IMAGE, 5, rbay->trace_radiance_tex);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_IMAGE, 6, rbay->trace_hit_tex);
+
+				uint32_t cascade_count = MIN(uint32_t(p_live_world->cascades.size()), AyionphosGIWorldLive::MAX_CASCADES);
+				LocalVector<RD::Uniform> uniforms1;
+				for (uint32_t c = 0; c < AyionphosGIWorldLive::MAX_CASCADES; c++) {
+					uint32_t src = MIN(c, cascade_count - 1);
+					_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, c, p_live_world->cascades[src].sdf_tex);
+					_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 3u + c, p_live_world->cascades[src].light_tex);
+					_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 6u + c, p_live_world->cascades[src].light_aniso_0_tex);
+					_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 9u + c, p_live_world->cascades[src].light_aniso_1_tex);
+				}
+				_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 12, sky_tex);
+				_add_uniform(uniforms1, RD::UNIFORM_TYPE_SAMPLER, 13, linear_mipmap_sampler);
+
+				RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.world_trace_pipeline);
+				RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms0), 0);
+				RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 1, uniforms1), 1);
+				RD::get_singleton()->compute_list_dispatch_indirect(cl, rbay->indirect_args_buf, 8u * sizeof(uint32_t));
+				RD::get_singleton()->compute_list_add_barrier(cl);
+			}
 		}
 
 		// --- Pass 4A: Screen Probe Spatial + Temporal Filter (1 or 2 passes Ping-Pong) ---

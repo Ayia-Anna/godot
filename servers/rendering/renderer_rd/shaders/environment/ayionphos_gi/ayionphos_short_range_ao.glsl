@@ -47,7 +47,7 @@ uint compute_sector_bitmask(float p_min_angle, float p_max_angle) {
 	return mask << start_bit;
 }
 
-vec3 sample_prev_color_validated(vec3 p_hit_world_pos, float p_noise) {
+vec3 sample_prev_color_validated(vec3 p_hit_world_pos) {
 	vec4 prev_clip = ay_frame.prev_world_to_clip * vec4(p_hit_world_pos, 1.0);
 	if (prev_clip.w <= 1e-5) {
 		return vec3(0.0);
@@ -109,7 +109,6 @@ void main() {
 
 	// Cranley-Patterson 8-frame cyclic Hammersley stratification (zero low-frequency temporal boiling)
 	vec2 noise = fract(ay_hash22(uvec2(out_pos), 0u) + ay_hammersley8(ay_frame.frame_index));
-	float ign = ay_ign(vec2(out_pos), ay_frame.frame_index & 7u);
 
 	vec3 bent_normal_view = vec3(0.0);
 	float visibility_sum = 0.0;
@@ -210,7 +209,7 @@ void main() {
 						float sector_weight = float(bitCount(unoccluded_new)) / float(BITMASK_SECTORS);
 						float dist_fade = 1.0 - smoothstep(0.55, 1.0, rad / max(params.max_screen_radius, 1e-4));
 						vec3 sample_world_pos = (ay_frame.view_to_world * vec4(sample_view_pos, 1.0)).xyz;
-						vec3 hit_col = sample_prev_color_validated(sample_world_pos, ign);
+						vec3 hit_col = sample_prev_color_validated(sample_world_pos);
 						gi_accum += hit_col * (ndotl * sector_weight * dist_fade);
 					}
 				}

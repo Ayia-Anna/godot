@@ -1720,6 +1720,14 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 		ss_effects->allocate_last_frame_buffer(rb, p_use_ssil || p_use_ayionphos_gi, p_use_ssr);
 	}
 
+	// AyionphosGI Tier 1 samples the directional CSM shadow atlas directly in world_direct_light,
+	// so finish shadow passes before running AyionphosGI.
+	bool shadows_ended = false;
+	if (render_shadows && p_use_ayionphos_gi) {
+		_render_shadow_end();
+		shadows_ended = true;
+	}
+
 	if (render_gi) {
 		if (p_use_ayionphos_gi && p_render_data->environment.is_valid()) {
 			RID env = p_render_data->environment;
@@ -1741,8 +1749,15 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 				exposure_norm = RSG::camera_attributes->camera_attributes_get_exposure_normalization_factor(p_render_data->camera_attributes);
 			}
 
+			Ref<RendererRD::GI::SDFGI> live_world;
+			if (rb->has_custom_data(RB_SCOPE_SDFGI)) {
+				live_world = rb->get_custom_data(RB_SCOPE_SDFGI);
+			}
+
 			ayionphos_gi.process(
 					rb,
+					p_render_data,
+					live_world,
 					p_normal_roughness_slices,
 					env,
 					p_render_data->scene_data->view_count,
@@ -1767,7 +1782,7 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 		}
 	}
 
-	if (render_shadows) {
+	if (render_shadows && !shadows_ended) {
 		_render_shadow_end();
 	}
 
@@ -1929,8 +1944,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			Ref<RendererRD::GI::SDFGI> sdfgi = rb->get_custom_data(RB_SCOPE_SDFGI);
 			if (sdfgi.is_valid()) {
 				sdfgi->update_cascades();
-				sdfgi->pre_process_gi(p_render_data->scene_data->cam_transform, p_render_data);
-				sdfgi->update_light();
+				if (!sdfgi->ayionphos_mode) {
+					sdfgi->pre_process_gi(p_render_data->scene_data->cam_transform, p_render_data);
+					sdfgi->update_light();
+				}
 			}
 		}
 
@@ -4352,11 +4369,16 @@ void RenderForwardClustered::sdfgi_update(const Ref<RenderSceneBuffers> &p_rende
 		sdfgi = rb->get_custom_data(RB_SCOPE_SDFGI);
 	}
 
-	bool needs_sdfgi = !compact_layout && p_environment.is_valid() && environment_get_sdfgi_enabled(p_environment);
-	if (compact_layout && p_environment.is_valid() && environment_get_sdfgi_enabled(p_environment)) {
+	bool needs_ayionphos_live = false;
+	if (p_environment.is_valid() && environment_get_ayionphos_gi_enabled(p_environment)) {
+		RSE::EnvironmentAyionphosGIMode mode = environment_get_ayionphos_gi_mode(p_environment);
+		needs_ayionphos_live = (mode == RSE::ENV_AYIONPHOS_GI_MODE_LIVE || mode == RSE::ENV_AYIONPHOS_GI_MODE_HYBRID);
+	}
+	bool needs_sdfgi = needs_ayionphos_live || (!compact_layout && p_environment.is_valid() && environment_get_sdfgi_enabled(p_environment));
+	if (!needs_ayionphos_live && compact_layout && p_environment.is_valid() && environment_get_sdfgi_enabled(p_environment)) {
 		WARN_PRINT_ONCE("Forward+ Compact WebGPU profile does not support SDFGI; skipping SDFGI update.");
 	}
-	bool needs_reset = sdfgi.is_valid() ? sdfgi->version != gi.sdfgi_current_version : false;
+	bool needs_reset = sdfgi.is_valid() ? (sdfgi->version != gi.sdfgi_current_version || sdfgi->ayionphos_mode != needs_ayionphos_live) : false;
 
 	if (!needs_sdfgi || needs_reset) {
 		if (sdfgi.is_valid()) {
@@ -4370,14 +4392,13 @@ void RenderForwardClustered::sdfgi_update(const Ref<RenderSceneBuffers> &p_rende
 		}
 	}
 
-	// Ensure advanced shaders are available if SDFGI is used.
-	// Call here as this is the first entry point for SDFGI.
+	// Ensure advanced shaders are available if SDFGI or AyionphosGI Live Clipmap voxelization is used.
 	scene_shader.enable_advanced_shader_group();
 
 	static const uint32_t history_frames_to_converge[RSE::ENV_SDFGI_CONVERGE_MAX] = { 5, 10, 15, 20, 25, 30 };
 	uint32_t requested_history_size = history_frames_to_converge[gi.sdfgi_frames_to_converge];
 
-	if (sdfgi.is_valid() && (sdfgi->num_cascades != environment_get_sdfgi_cascades(p_environment) || sdfgi->min_cell_size != environment_get_sdfgi_min_cell_size(p_environment) || requested_history_size != sdfgi->history_size || sdfgi->uses_occlusion != environment_get_sdfgi_use_occlusion(p_environment) || sdfgi->y_scale_mode != environment_get_sdfgi_y_scale(p_environment))) {
+	if (sdfgi.is_valid() && !needs_ayionphos_live && (sdfgi->num_cascades != environment_get_sdfgi_cascades(p_environment) || sdfgi->min_cell_size != environment_get_sdfgi_min_cell_size(p_environment) || requested_history_size != sdfgi->history_size || sdfgi->uses_occlusion != environment_get_sdfgi_use_occlusion(p_environment) || sdfgi->y_scale_mode != environment_get_sdfgi_y_scale(p_environment))) {
 		//configuration changed, erase
 		sdfgi.unref();
 		rb->set_custom_data(RB_SCOPE_SDFGI, sdfgi);
@@ -4385,7 +4406,7 @@ void RenderForwardClustered::sdfgi_update(const Ref<RenderSceneBuffers> &p_rende
 
 	if (sdfgi.is_null()) {
 		// re-create
-		sdfgi = gi.create_sdfgi(p_environment, p_world_position, requested_history_size);
+		sdfgi = gi.create_sdfgi(p_environment, p_world_position, requested_history_size, needs_ayionphos_live);
 		rb->set_custom_data(RB_SCOPE_SDFGI, sdfgi);
 	} else {
 		//check for updates

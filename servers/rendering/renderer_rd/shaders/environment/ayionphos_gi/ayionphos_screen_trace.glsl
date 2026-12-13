@@ -304,7 +304,7 @@ void main() {
 	float hit_dist = clamp(length(hit_world_pos - probe_world_pos), 0.0, ay_frame.max_world_trace_dist);
 	vec3 radiance = vec3(0.0);
 	bool b_moving = probe_is_dynamic;
-	float ign = ay_ign(vec2(trace_buf_coord), ay_frame.frame_index);
+	float ign = ay_ign(vec2(trace_buf_coord), ay_frame.frame_index & 7u);
 
 	// Reject self-intersections: require minimum screen travel, minimum world travel, and opposing hit normal
 	if (b_hit) {
@@ -326,6 +326,7 @@ void main() {
 		}
 	}
 
+	bool rejected_at_edge = false;
 	if (b_hit) {
 		// Reproject hit point into previous frame color buffer
 		vec4 prev_clip = ay_frame.prev_world_to_clip * vec4(hit_world_pos, 1.0);
@@ -335,8 +336,12 @@ void main() {
 			vec3 prev_ndc = prev_clip.xyz / prev_clip.w;
 			vec2 prev_uv = prev_ndc.xy * 0.5 + 0.5;
 			float vignette = min(ay_compute_screen_vignette(hit_uvz.xy), ay_compute_screen_vignette(prev_uv));
-			if (vignette <= 1e-4 || any(lessThan(prev_uv, vec2(0.0))) || any(greaterThan(prev_uv, vec2(1.0)))) {
+			bool has_world = (ay_frame.flags & AY_FLAG_HAS_WORLD_SCENE) != 0u;
+			// Match UE 5.9 LumenScreenProbeTracing.usf: stochastically hand off screen-border hits to World Trace
+			// using 8-frame cyclic IGN so camera movement has no hard Screen->World border seam.
+			if (any(lessThan(prev_uv, vec2(0.002))) || any(greaterThan(prev_uv, vec2(0.998))) || (has_world ? (vignette < ign) : (vignette <= 1e-4))) {
 				b_hit = false;
+				rejected_at_edge = true;
 			}
 
 			if (b_hit) {
@@ -357,24 +362,39 @@ void main() {
 				vec3 col = textureLod(sampler2D(prev_scene_color, linear_sampler_mipmaps), prev_uv, color_mip).rgb;
 				col *= ay_frame.prev_camera_position.w;
 				col = ay_clamp_firefly(col, ay_frame.max_ray_intensity);
-				vec3 sky_fb = sample_sky_fallback(ray_dir);
 				if (ay_frame.sky_leaking > 0.001) {
-					col += sky_fb * ay_frame.sky_leaking;
+					col += sample_sky_fallback(ray_dir) * ay_frame.sky_leaking;
 				}
-				// Smooth vignette blend instead of stochastic binary flip eliminates edge-hit boiling
-				radiance = mix(sky_fb, col, vignette);
+				// When World Scene is active, NEVER mix outdoor sky into a valid indoor screen hit near screen borders!
+				// Border rejections are handed off to World Trace instead.
+				radiance = has_world ? col : mix(sample_sky_fallback(ray_dir), col, vignette);
 			}
 		}
 	}
 
-	// Phase 1 fallback: unhit rays sample sky/ambient environment (Phase 2 inserts World Scene Trace here via trace_hit).
+	// When World Scene is active (Phase 2+), hand off unhit rays to World Trace via compacted queue.
+	// Store last_visible_dist so World Trace can start right where screen-tracing confirmed empty space.
 	if (!b_hit) {
-		radiance = sample_sky_fallback(ray_dir);
-		hit_dist = ay_frame.max_world_trace_dist;
+		if ((ay_frame.flags & AY_FLAG_HAS_WORLD_SCENE) != 0u) {
+			float last_vis_dist = 0.0;
+			if (!rejected_at_edge && last_vis_uvz.z > 0.0) {
+				vec3 last_vis_world = ay_reconstruct_world_pos(last_vis_uvz.xy, last_vis_uvz.z);
+				last_vis_dist = clamp(length(last_vis_world - probe_world_pos), 0.0, ay_frame.max_screen_trace_dist);
+			}
+			hit_dist = last_vis_dist;
+			radiance = vec3(0.0);
+		} else {
+			radiance = sample_sky_fallback(ray_dir);
+			hit_dist = ay_frame.max_world_trace_dist;
+		}
 	}
 
 	if (ay_frame.debug_mode == AY_DEBUG_TRACE_SOURCES) {
-		radiance = b_hit ? vec3(1.0, 0.15, 0.1) : vec3(0.1, 0.75, 1.0);
+		if (b_hit) {
+			radiance = vec3(1.0, 0.15, 0.1);
+		} else if ((ay_frame.flags & AY_FLAG_HAS_WORLD_SCENE) == 0u) {
+			radiance = vec3(0.1, 0.75, 1.0);
+		}
 	}
 
 	// Alpha = 1.0 marks a valid hemisphere ray for filtering & SH projection.

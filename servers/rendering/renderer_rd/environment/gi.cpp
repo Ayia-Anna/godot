@@ -443,15 +443,25 @@ static RID create_clear_texture(const RD::TextureFormat &p_format, const String 
 	return texture;
 }
 
-void GI::SDFGI::create(RID p_env, const Vector3 &p_world_position, uint32_t p_requested_history_size, GI *p_gi) {
+void GI::SDFGI::create(RID p_env, const Vector3 &p_world_position, uint32_t p_requested_history_size, GI *p_gi, bool p_for_ayionphos) {
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 
 	gi = p_gi;
-	num_cascades = RendererSceneRenderRD::get_singleton()->environment_get_sdfgi_cascades(p_env);
-	min_cell_size = RendererSceneRenderRD::get_singleton()->environment_get_sdfgi_min_cell_size(p_env);
-	uses_occlusion = RendererSceneRenderRD::get_singleton()->environment_get_sdfgi_use_occlusion(p_env);
-	y_scale_mode = RendererSceneRenderRD::get_singleton()->environment_get_sdfgi_y_scale(p_env);
+	ayionphos_mode = p_for_ayionphos;
+	if (ayionphos_mode) {
+		// Tier 1 Live Clipmap for AyionphosGI: 3 crisp isotropic cascades (15cm / 30cm / 60cm, 19m / 38m / 77m),
+		// strictly <= 13 sampled textures in world_trace for WebGPU Core spec compliance.
+		num_cascades = 3;
+		min_cell_size = 0.15f;
+		uses_occlusion = false;
+		y_scale_mode = RSE::ENV_SDFGI_Y_SCALE_100_PERCENT;
+	} else {
+		num_cascades = RendererSceneRenderRD::get_singleton()->environment_get_sdfgi_cascades(p_env);
+		min_cell_size = RendererSceneRenderRD::get_singleton()->environment_get_sdfgi_min_cell_size(p_env);
+		uses_occlusion = RendererSceneRenderRD::get_singleton()->environment_get_sdfgi_use_occlusion(p_env);
+		y_scale_mode = RendererSceneRenderRD::get_singleton()->environment_get_sdfgi_y_scale(p_env);
+	}
 	static const float y_scale[3] = { 2.0, 1.5, 1.0 };
 	y_mult = y_scale[y_scale_mode];
 	version = gi->sdfgi_current_version;
@@ -3924,11 +3934,11 @@ void GI::free() {
 	}
 }
 
-Ref<GI::SDFGI> GI::create_sdfgi(RID p_env, const Vector3 &p_world_position, uint32_t p_requested_history_size) {
+Ref<GI::SDFGI> GI::create_sdfgi(RID p_env, const Vector3 &p_world_position, uint32_t p_requested_history_size, bool p_for_ayionphos) {
 	Ref<SDFGI> sdfgi;
 	sdfgi.instantiate();
 
-	sdfgi->create(p_env, p_world_position, p_requested_history_size, this);
+	sdfgi->create(p_env, p_world_position, p_requested_history_size, this, p_for_ayionphos);
 
 	return sdfgi;
 }

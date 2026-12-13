@@ -11,8 +11,10 @@
 #define AY_FLAG_HALF_RES_INTEGRATE (1u << 3u)
 #define AY_FLAG_HAS_SKY_RADIANCE (1u << 4u)
 #define AY_FLAG_SKY_MODE_COLOR (1u << 5u)
+#define AY_FLAG_HAS_WORLD_SCENE (1u << 6u)
 
 #define AY_MAX_ADAPTIVE_PER_TILE 4u
+#define AY_WORLD_CASCADES 3u
 
 #define AY_DEBUG_NONE 0u
 #define AY_DEBUG_DIFFUSE_INDIRECT 1u
