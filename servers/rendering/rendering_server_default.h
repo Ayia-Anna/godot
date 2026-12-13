@@ -898,6 +898,10 @@ public:
 	FUNC1(environment_set_sdfgi_frames_to_converge, RSE::EnvironmentSDFGIFramesToConverge)
 	FUNC1(environment_set_sdfgi_frames_to_update_light, RSE::EnvironmentSDFGIFramesToUpdateLight)
 
+	FUNC11(environment_set_ayionphos_gi, RID, bool, RSE::EnvironmentAyionphosGIMode, float, float, float, float, float, float, float, bool)
+	FUNC1(environment_set_ayionphos_gi_quality, RSE::EnvironmentAyionphosGIQuality)
+	FUNC1(environment_set_ayionphos_gi_debug_mode, RSE::EnvironmentAyionphosGIDebugMode)
+
 	FUNC3R(Ref<Image>, environment_bake_panorama, RID, bool, const Size2i &)
 
 	FUNC3(screen_space_roughness_limiter_set_active, bool, float, float)

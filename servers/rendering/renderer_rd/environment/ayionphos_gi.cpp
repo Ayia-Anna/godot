@@ -1,0 +1,859 @@
+/**************************************************************************/
+/*  ayionphos_gi.cpp                                                      */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+#include "ayionphos_gi.h"
+
+#include "core/config/project_settings.h"
+#include "servers/rendering/renderer_rd/effects/ss_effects.h"
+#include "servers/rendering/renderer_rd/environment/gi.h"
+#include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
+#include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
+#include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+
+using namespace RendererRD;
+
+static _FORCE_INLINE_ RID _create_tex_2d(RD::DataFormat p_format, uint32_t p_width, uint32_t p_height, uint32_t p_mipmaps = 1) {
+	RD::TextureFormat tf;
+	tf.format = p_format;
+	tf.width = MAX(p_width, 1u);
+	tf.height = MAX(p_height, 1u);
+	tf.mipmaps = MAX(p_mipmaps, 1u);
+	tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
+	return RD::get_singleton()->texture_create(tf, RD::TextureView());
+}
+
+static _FORCE_INLINE_ void _free_rid(RID &r_rid) {
+	if (r_rid.is_valid()) {
+		RD::get_singleton()->free_rid(r_rid);
+		r_rid = RID();
+	}
+}
+
+static _FORCE_INLINE_ void _add_uniform(LocalVector<RD::Uniform> &r_uniforms, RD::UniformType p_type, uint32_t p_binding, RID p_id) {
+	RD::Uniform u;
+	u.uniform_type = p_type;
+	u.binding = p_binding;
+	u.append_id(p_id);
+	r_uniforms.push_back(u);
+}
+
+AyionphosGI::QualityConfig AyionphosGI::_get_quality_config(RSE::EnvironmentAyionphosGIQuality p_quality) {
+	QualityConfig cfg;
+	switch (p_quality) {
+		case RSE::ENV_AYIONPHOS_GI_QUALITY_WEB_LOW: {
+			cfg.probe_downsample_factor = 16;
+			cfg.probe_trace_res = 6;
+			cfg.srao_slices = 2;
+			cfg.srao_steps = 4;
+			cfg.hiz_iterations = 24;
+			cfg.filter_passes = 1;
+			cfg.half_res_integrate = true;
+		} break;
+		case RSE::ENV_AYIONPHOS_GI_QUALITY_WEB_MEDIUM: {
+			cfg.probe_downsample_factor = 16;
+			cfg.probe_trace_res = 8;
+			cfg.srao_slices = 2;
+			cfg.srao_steps = 5;
+			cfg.hiz_iterations = 32;
+			cfg.filter_passes = 2;
+			cfg.half_res_integrate = false;
+		} break;
+		case RSE::ENV_AYIONPHOS_GI_QUALITY_HIGH: {
+			cfg.probe_downsample_factor = 12;
+			cfg.probe_trace_res = 8;
+			cfg.srao_slices = 3;
+			cfg.srao_steps = 5;
+			cfg.hiz_iterations = 36;
+			cfg.filter_passes = 2;
+			cfg.half_res_integrate = false;
+		} break;
+		case RSE::ENV_AYIONPHOS_GI_QUALITY_EPIC:
+		default: {
+			cfg.probe_downsample_factor = 8;
+			cfg.probe_trace_res = 8;
+			cfg.srao_slices = 3;
+			cfg.srao_steps = 6;
+			cfg.hiz_iterations = 44;
+			cfg.filter_passes = 2;
+			cfg.half_res_integrate = false;
+		} break;
+	}
+	return cfg;
+}
+
+void AyionphosGI::RenderBuffersAyionphosGI::free_data() {
+	for (uint32_t i = 0; i < MAX_HIZ_MIPS; i++) {
+		_free_rid(hiz_mip_views[i]);
+	}
+	_free_rid(hiz_texture);
+	_free_rid(short_range_ao_tex);
+	_free_rid(short_range_gi_tex);
+
+	for (uint32_t i = 0; i < 2; i++) {
+		_free_rid(probe_depth_tex[i]);
+		_free_rid(probe_world_pos_tex[i]);
+		_free_rid(probe_radiance_tex[i]);
+		_free_rid(diffuse_history_tex[i]);
+		_free_rid(specular_history_tex[i]);
+		_free_rid(prev_depth_tex[i]);
+	}
+
+	_free_rid(probe_normal_tex);
+	_free_rid(probe_filter_temp_tex);
+	_free_rid(probe_sh_r_tex);
+	_free_rid(probe_sh_g_tex);
+	_free_rid(probe_sh_b_tex);
+	_free_rid(probe_octa_border_tex);
+
+	_free_rid(trace_radiance_tex);
+	_free_rid(trace_hit_tex);
+
+	_free_rid(raw_diffuse_tex);
+	_free_rid(raw_specular_tex);
+
+	_free_rid(adaptive_probe_buf);
+	_free_rid(indirect_args_buf);
+	_free_rid(frame_ubo);
+
+	internal_size = Size2i();
+	configured_quality = RSE::ENV_AYIONPHOS_GI_QUALITY_MAX;
+	history_valid = false;
+}
+
+void AyionphosGI::RenderBuffersAyionphosGI::ensure_buffers(const Size2i &p_internal_size, RSE::EnvironmentAyionphosGIQuality p_quality, const QualityConfig &p_cfg) {
+	if (internal_size == p_internal_size && configured_quality == p_quality && frame_ubo.is_valid()) {
+		return;
+	}
+
+	free_data();
+
+	internal_size = p_internal_size;
+	configured_quality = p_quality;
+	probe_downsample_factor = p_cfg.probe_downsample_factor;
+	probe_trace_res = p_cfg.probe_trace_res;
+
+	hiz_size = Size2i(MAX(internal_size.x / 2, 1), MAX(internal_size.y / 2, 1));
+	srao_size = hiz_size;
+	integrate_size = p_cfg.half_res_integrate ? hiz_size : internal_size;
+
+	// Compute Hi-Z mip count (capped at MAX_HIZ_MIPS)
+	uint32_t mips = 1;
+	uint32_t mw = hiz_size.x;
+	uint32_t mh = hiz_size.y;
+	while ((mw > 1 || mh > 1) && mips < MAX_HIZ_MIPS) {
+		mw = MAX(mw >> 1, 1u);
+		mh = MAX(mh >> 1, 1u);
+		mips++;
+	}
+	hiz_mip_count = mips;
+
+	hiz_texture = _create_tex_2d(RD::DATA_FORMAT_R32G32_SFLOAT, hiz_size.x, hiz_size.y, hiz_mip_count);
+	for (uint32_t m = 0; m < hiz_mip_count; m++) {
+		hiz_mip_views[m] = RD::get_singleton()->texture_create_shared_from_slice(RD::TextureView(), hiz_texture, 0, m, 1, RD::TEXTURE_SLICE_2D);
+	}
+
+	short_range_ao_tex = _create_tex_2d(RD::DATA_FORMAT_R32_UINT, srao_size.x, srao_size.y);
+	short_range_gi_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, srao_size.x, srao_size.y);
+
+	probe_grid_size = Size2i(
+			(internal_size.x + int(probe_downsample_factor) - 1) / int(probe_downsample_factor),
+			(internal_size.y + int(probe_downsample_factor) - 1) / int(probe_downsample_factor));
+	uint32_t num_uniform = uint32_t(probe_grid_size.x * probe_grid_size.y);
+	uint32_t adaptive_rows = MAX(uint32_t((probe_grid_size.y + 3) / 4), 4u);
+	probe_atlas_size = Size2i(probe_grid_size.x, probe_grid_size.y + int(adaptive_rows));
+	max_adaptive_probes = uint32_t(probe_atlas_size.x) * adaptive_rows;
+
+	uint32_t trace_w = uint32_t(probe_atlas_size.x) * probe_trace_res;
+	uint32_t trace_h = uint32_t(probe_atlas_size.y) * probe_trace_res;
+	uint32_t border_res = probe_trace_res + 2;
+	uint32_t border_w = uint32_t(probe_atlas_size.x) * border_res;
+	uint32_t border_h = uint32_t(probe_atlas_size.y) * border_res;
+
+	for (uint32_t i = 0; i < 2; i++) {
+		probe_depth_tex[i] = _create_tex_2d(RD::DATA_FORMAT_R32_SFLOAT, probe_atlas_size.x, probe_atlas_size.y);
+		probe_world_pos_tex[i] = _create_tex_2d(RD::DATA_FORMAT_R32G32B32A32_SFLOAT, probe_atlas_size.x, probe_atlas_size.y);
+		probe_radiance_tex[i] = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, trace_w, trace_h);
+
+		diffuse_history_tex[i] = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, internal_size.x, internal_size.y);
+		specular_history_tex[i] = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, internal_size.x, internal_size.y);
+		prev_depth_tex[i] = _create_tex_2d(RD::DATA_FORMAT_R32_SFLOAT, internal_size.x, internal_size.y);
+	}
+
+	probe_normal_tex = _create_tex_2d(RD::DATA_FORMAT_R8G8_UNORM, probe_atlas_size.x, probe_atlas_size.y);
+	probe_filter_temp_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, trace_w, trace_h);
+	probe_sh_r_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, probe_atlas_size.x, probe_atlas_size.y);
+	probe_sh_g_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, probe_atlas_size.x, probe_atlas_size.y);
+	probe_sh_b_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, probe_atlas_size.x, probe_atlas_size.y);
+	probe_octa_border_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, border_w, border_h);
+
+	trace_radiance_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, trace_w, trace_h);
+	trace_hit_tex = _create_tex_2d(RD::DATA_FORMAT_R32_UINT, trace_w, trace_h);
+
+	raw_diffuse_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, integrate_size.x, integrate_size.y);
+	raw_specular_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, integrate_size.x, integrate_size.y);
+
+	uint32_t adaptive_uints = 1u + max_adaptive_probes + num_uniform * (1u + MAX_ADAPTIVE_PER_TILE);
+	adaptive_probe_buf = RD::get_singleton()->storage_buffer_create(adaptive_uints * sizeof(uint32_t));
+	indirect_args_buf = RD::get_singleton()->storage_buffer_create(16u * sizeof(uint32_t), Vector<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+	frame_ubo = RD::get_singleton()->uniform_buffer_create(sizeof(FrameUBO));
+
+	history_valid = false;
+	frame_index = 0;
+	ping_pong = 0;
+}
+
+void AyionphosGI::init(SkyRD *p_sky) {
+	sky = p_sky;
+	quality = RSE::EnvironmentAyionphosGIQuality(CLAMP(int(GLOBAL_GET("rendering/global_illumination/ayionphos_gi/quality")), 0, RSE::ENV_AYIONPHOS_GI_QUALITY_MAX - 1));
+	debug_mode = RSE::EnvironmentAyionphosGIDebugMode(CLAMP(int(GLOBAL_GET("rendering/global_illumination/ayionphos_gi/debug_mode")), 0, RSE::ENV_AYIONPHOS_GI_DEBUG_MAX - 1));
+}
+
+void AyionphosGI::_ensure_initialized() {
+	if (initialized) {
+		return;
+	}
+	initialized = true;
+
+	RD::SamplerState sp;
+	sp.mag_filter = RD::SAMPLER_FILTER_NEAREST;
+	sp.min_filter = RD::SAMPLER_FILTER_NEAREST;
+	sp.mip_filter = RD::SAMPLER_FILTER_NEAREST;
+	sp.repeat_u = RD::SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE;
+	sp.repeat_v = RD::SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE;
+	sp.repeat_w = RD::SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE;
+	point_sampler = RD::get_singleton()->sampler_create(sp);
+
+	RD::SamplerState sl;
+	sl.mag_filter = RD::SAMPLER_FILTER_LINEAR;
+	sl.min_filter = RD::SAMPLER_FILTER_LINEAR;
+	sl.mip_filter = RD::SAMPLER_FILTER_NEAREST;
+	sl.repeat_u = RD::SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE;
+	sl.repeat_v = RD::SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE;
+	sl.repeat_w = RD::SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE;
+	linear_sampler = RD::get_singleton()->sampler_create(sl);
+
+	RD::SamplerState slm = sl;
+	slm.mip_filter = RD::SAMPLER_FILTER_LINEAR;
+	linear_mipmap_sampler = RD::get_singleton()->sampler_create(slm);
+
+	// 1. Hi-Z Downsample
+	{
+		Vector<String> modes;
+		modes.push_back("\n#define MODE_MIP0\n");
+		modes.push_back("\n#define MODE_MIP0\n#define MODE_ODD_WIDTH\n");
+		modes.push_back("\n#define MODE_MIP0\n#define MODE_ODD_HEIGHT\n");
+		modes.push_back("\n#define MODE_MIP0\n#define MODE_ODD_WIDTH\n#define MODE_ODD_HEIGHT\n");
+		modes.push_back("\n");
+		modes.push_back("\n#define MODE_ODD_WIDTH\n");
+		modes.push_back("\n#define MODE_ODD_HEIGHT\n");
+		modes.push_back("\n#define MODE_ODD_WIDTH\n#define MODE_ODD_HEIGHT\n");
+		shaders.hiz.initialize(modes);
+		shaders.hiz_version = shaders.hiz.version_create();
+		for (int i = 0; i < HIZ_MODE_MAX; i++) {
+			shaders.hiz_pipelines[i] = RD::get_singleton()->compute_pipeline_create(shaders.hiz.version_get_shader(shaders.hiz_version, i));
+		}
+	}
+
+	// 2. Short-Range Bent Normal + AO + GI
+	{
+		Vector<String> modes;
+		modes.push_back("");
+		shaders.srao.initialize(modes);
+		shaders.srao_version = shaders.srao.version_create();
+		shaders.srao_pipeline = RD::get_singleton()->compute_pipeline_create(shaders.srao.version_get_shader(shaders.srao_version, 0));
+	}
+
+	// 3. Probe Placement
+	{
+		Vector<String> modes;
+		modes.push_back("\n#define MODE_UNIFORM\n");
+		modes.push_back("\n#define MODE_ADAPTIVE\n");
+		modes.push_back("\n#define MODE_SETUP_INDIRECT\n");
+		shaders.placement.initialize(modes);
+		shaders.placement_version = shaders.placement.version_create();
+		for (int i = 0; i < PLACEMENT_MODE_MAX; i++) {
+			shaders.placement_pipelines[i] = RD::get_singleton()->compute_pipeline_create(shaders.placement.version_get_shader(shaders.placement_version, i));
+		}
+	}
+
+	// 4. Screen Trace (with Sky Octmap format define matching SkyRD)
+	{
+		String defines;
+		if (sky && sky->sky_use_octmap_array) {
+			defines += "\n#define USE_RADIANCE_OCTMAP_ARRAY\n";
+		}
+		Vector<String> modes;
+		modes.push_back("");
+		shaders.screen_trace.initialize(modes, defines);
+		shaders.screen_trace_version = shaders.screen_trace.version_create();
+		shaders.screen_trace_pipeline = RD::get_singleton()->compute_pipeline_create(shaders.screen_trace.version_get_shader(shaders.screen_trace_version, 0));
+	}
+
+	// 5. Probe Spatial & Temporal Filter
+	{
+		Vector<String> modes;
+		modes.push_back("");
+		shaders.probe_filter.initialize(modes);
+		shaders.probe_filter_version = shaders.probe_filter.version_create();
+		shaders.probe_filter_pipeline = RD::get_singleton()->compute_pipeline_create(shaders.probe_filter.version_get_shader(shaders.probe_filter_version, 0));
+	}
+
+	// 6. Probe Octa -> L1 SH + Border Wrap
+	{
+		Vector<String> modes;
+		modes.push_back("");
+		shaders.probe_to_sh.initialize(modes);
+		shaders.probe_to_sh_version = shaders.probe_to_sh.version_create();
+		shaders.probe_to_sh_pipeline = RD::get_singleton()->compute_pipeline_create(shaders.probe_to_sh.version_get_shader(shaders.probe_to_sh_version, 0));
+	}
+
+	// 7. Integrate
+	{
+		Vector<String> modes;
+		modes.push_back("");
+		shaders.integrate.initialize(modes);
+		shaders.integrate_version = shaders.integrate.version_create();
+		shaders.integrate_pipeline = RD::get_singleton()->compute_pipeline_create(shaders.integrate.version_get_shader(shaders.integrate_version, 0));
+	}
+
+	// 8. Temporal Denoise
+	{
+		Vector<String> modes;
+		modes.push_back("");
+		shaders.temporal.initialize(modes);
+		shaders.temporal_version = shaders.temporal.version_create();
+		shaders.temporal_pipeline = RD::get_singleton()->compute_pipeline_create(shaders.temporal.version_get_shader(shaders.temporal_version, 0));
+	}
+}
+
+void AyionphosGI::free() {
+	if (!initialized) {
+		return;
+	}
+	initialized = false;
+
+	_free_rid(point_sampler);
+	_free_rid(linear_sampler);
+	_free_rid(linear_mipmap_sampler);
+
+	shaders.hiz.version_free(shaders.hiz_version);
+	shaders.srao.version_free(shaders.srao_version);
+	shaders.placement.version_free(shaders.placement_version);
+	shaders.screen_trace.version_free(shaders.screen_trace_version);
+	shaders.probe_filter.version_free(shaders.probe_filter_version);
+	shaders.probe_to_sh.version_free(shaders.probe_to_sh_version);
+	shaders.integrate.version_free(shaders.integrate_version);
+	shaders.temporal.version_free(shaders.temporal_version);
+}
+
+void AyionphosGI::set_quality(RSE::EnvironmentAyionphosGIQuality p_quality) {
+	quality = RSE::EnvironmentAyionphosGIQuality(CLAMP(int(p_quality), 0, RSE::ENV_AYIONPHOS_GI_QUALITY_MAX - 1));
+}
+
+void AyionphosGI::set_debug_mode(RSE::EnvironmentAyionphosGIDebugMode p_mode) {
+	debug_mode = RSE::EnvironmentAyionphosGIDebugMode(CLAMP(int(p_mode), 0, RSE::ENV_AYIONPHOS_GI_DEBUG_MAX - 1));
+}
+
+void AyionphosGI::process(
+		Ref<RenderSceneBuffersRD> p_render_buffers,
+		const RID *p_normal_roughness_slices,
+		RID p_environment,
+		uint32_t p_view_count,
+		const Projection *p_projections,
+		const Vector2 &p_taa_jitter,
+		const Transform3D &p_cam_transform,
+		float p_exposure_normalization,
+		RSE::EnvironmentAyionphosGIMode p_mode,
+		float p_energy,
+		float p_bounce_feedback,
+		float p_short_range_ao_strength,
+		float p_short_range_gi_strength,
+		float p_max_trace_distance,
+		float p_sky_leaking,
+		float p_max_roughness_glossy,
+		bool p_use_radiance_cache,
+		RID p_sky_rid,
+		const Color &p_fallback_sky_color,
+		float p_sky_energy) {
+	ERR_FAIL_COND(p_render_buffers.is_null());
+	_ensure_initialized();
+
+	RD::get_singleton()->draw_command_begin_label("AyionphosGI");
+
+	Size2i internal_size = p_render_buffers->get_internal_size();
+	QualityConfig cfg = _get_quality_config(quality);
+
+	// Ensure RenderBuffersGI ambient/reflection output textures exist at full internal resolution
+	Ref<GI::RenderBuffersGI> rbgi = p_render_buffers->get_custom_data(RB_SCOPE_GI);
+	if (rbgi.is_valid()) {
+		if (rbgi->using_half_size_gi) {
+			p_render_buffers->clear_context(RB_SCOPE_GI);
+		}
+		if (!p_render_buffers->has_texture(RB_SCOPE_GI, RB_TEX_AMBIENT)) {
+			uint32_t usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
+			p_render_buffers->create_texture(RB_SCOPE_GI, RB_TEX_AMBIENT, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, usage_bits, RD::TEXTURE_SAMPLES_1, internal_size);
+			p_render_buffers->create_texture(RB_SCOPE_GI, RB_TEX_REFLECTION, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, usage_bits, RD::TEXTURE_SAMPLES_1, internal_size);
+			rbgi->using_half_size_gi = false;
+		}
+	}
+
+	Ref<RenderBuffersAyionphosGI> rbay;
+	if (!p_render_buffers->has_custom_data(RB_SCOPE_AYIONPHOS_GI)) {
+		rbay.instantiate();
+		p_render_buffers->set_custom_data(RB_SCOPE_AYIONPHOS_GI, rbay);
+	} else {
+		rbay = p_render_buffers->get_custom_data(RB_SCOPE_AYIONPHOS_GI);
+	}
+
+	rbay->ensure_buffers(internal_size, quality, cfg);
+
+	uint32_t curr = rbay->ping_pong;
+	uint32_t prev = 1u - curr;
+
+	// Resolve sky radiance texture if available
+	SkyRD::Sky *sky_ptr = (sky && p_sky_rid.is_valid()) ? sky->sky_owner.get_or_null(p_sky_rid) : nullptr;
+	bool has_sky_radiance = sky_ptr && sky_ptr->radiance.is_valid();
+	RID sky_tex = has_sky_radiance ? sky_ptr->radiance : RendererRD::TextureStorage::get_singleton()->texture_rd_get_default((sky && sky->sky_use_octmap_array) ? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK : RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
+
+	// Detect camera teleport or large angle jump to reset history cleanly
+	bool reset_history = !rbay->history_valid;
+	if (!reset_history) {
+		float cam_move = p_cam_transform.origin.distance_to(rbay->prev_cam_transform.origin);
+		Vector3 curr_fwd = -p_cam_transform.basis.get_column(2).normalized();
+		Vector3 prev_fwd = -rbay->prev_cam_transform.basis.get_column(2).normalized();
+		if (cam_move > 5.0f || curr_fwd.dot(prev_fwd) < 0.25f) {
+			reset_history = true;
+		}
+	}
+
+	// Process each view (mono = 1, stereo = 2)
+	UniformSetCacheRD *usc = UniformSetCacheRD::get_singleton();
+	for (uint32_t v = 0; v < p_view_count; v++) {
+		RID depth_tex = p_render_buffers->get_depth_texture(v);
+		RID normal_roughness_tex = p_normal_roughness_slices[v];
+		RID ambient_out = p_render_buffers->get_texture_slice(RB_SCOPE_GI, RB_TEX_AMBIENT, v, 0);
+		RID reflection_out = p_render_buffers->get_texture_slice(RB_SCOPE_GI, RB_TEX_REFLECTION, v, 0);
+
+		RID prev_color_tex;
+		if (p_render_buffers->has_texture(RB_SCOPE_SSLF, RB_LAST_FRAME)) {
+			prev_color_tex = (p_view_count == 1) ? p_render_buffers->get_texture(RB_SCOPE_SSLF, RB_LAST_FRAME) : p_render_buffers->get_texture_slice(RB_SCOPE_SSLF, RB_LAST_FRAME, v, 0);
+		} else {
+			prev_color_tex = RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
+		}
+
+		// Build Reverse-Z + TAA-jitter-matched projection so reconstructed world_pos & reprojection never wobble under TAA
+		Projection correction;
+		correction.set_depth_correction(true);
+		correction.add_jitter_offset(p_taa_jitter);
+		Projection proj = correction * p_projections[v];
+		Projection inv_proj = proj.inverse();
+		Transform3D world_to_view_xform = p_cam_transform.affine_inverse();
+		Projection world_to_clip = proj * Projection(world_to_view_xform);
+		Projection prev_world_to_clip = reset_history ? world_to_clip : rbay->prev_world_to_clip[v];
+
+		FrameUBO ubo = {};
+		MaterialStorage::store_transform(p_cam_transform, ubo.view_to_world);
+		MaterialStorage::store_transform(world_to_view_xform, ubo.world_to_view);
+		MaterialStorage::store_camera(inv_proj, ubo.inv_projection);
+		MaterialStorage::store_camera(proj, ubo.projection);
+		MaterialStorage::store_camera(world_to_clip, ubo.world_to_clip);
+		MaterialStorage::store_camera(prev_world_to_clip, ubo.prev_world_to_clip);
+
+		ubo.camera_position[0] = p_cam_transform.origin.x;
+		ubo.camera_position[1] = p_cam_transform.origin.y;
+		ubo.camera_position[2] = p_cam_transform.origin.z;
+		ubo.camera_position[3] = p_exposure_normalization;
+
+		ubo.prev_camera_position[0] = rbay->prev_cam_transform.origin.x;
+		ubo.prev_camera_position[1] = rbay->prev_cam_transform.origin.y;
+		ubo.prev_camera_position[2] = rbay->prev_cam_transform.origin.z;
+		float prev_exp_ratio = (rbay->prev_exposure_normalization > 1e-6f && !reset_history) ? (p_exposure_normalization / rbay->prev_exposure_normalization) : 1.0f;
+		ubo.prev_camera_position[3] = CLAMP(prev_exp_ratio, 0.1f, 10.0f);
+
+		ubo.sky_color_energy[0] = p_fallback_sky_color.r;
+		ubo.sky_color_energy[1] = p_fallback_sky_color.g;
+		ubo.sky_color_energy[2] = p_fallback_sky_color.b;
+		ubo.sky_color_energy[3] = p_sky_energy * p_exposure_normalization;
+
+		ubo.screen_size[0] = internal_size.x;
+		ubo.screen_size[1] = internal_size.y;
+		ubo.hiz_size[0] = rbay->hiz_size.x;
+		ubo.hiz_size[1] = rbay->hiz_size.y;
+
+		ubo.inv_screen_size[0] = 1.0f / float(internal_size.x);
+		ubo.inv_screen_size[1] = 1.0f / float(internal_size.y);
+		ubo.inv_hiz_size[0] = 1.0f / float(rbay->hiz_size.x);
+		ubo.inv_hiz_size[1] = 1.0f / float(rbay->hiz_size.y);
+
+		ubo.hiz_uv_scale[0] = float(internal_size.x) / float(rbay->hiz_size.x * 2);
+		ubo.hiz_uv_scale[1] = float(internal_size.y) / float(rbay->hiz_size.y * 2);
+
+		ubo.probe_grid_size[0] = rbay->probe_grid_size.x;
+		ubo.probe_grid_size[1] = rbay->probe_grid_size.y;
+		ubo.probe_atlas_size[0] = rbay->probe_atlas_size.x;
+		ubo.probe_atlas_size[1] = rbay->probe_atlas_size.y;
+
+		ubo.probe_downsample_factor = rbay->probe_downsample_factor;
+		ubo.probe_trace_res = rbay->probe_trace_res;
+		ubo.num_uniform_probes = uint32_t(rbay->probe_grid_size.x * rbay->probe_grid_size.y);
+		ubo.max_adaptive_probes = rbay->max_adaptive_probes;
+		ubo.frame_index = rbay->frame_index;
+		ubo.gi_mode = uint32_t(p_mode);
+
+		ubo.energy = p_energy;
+		ubo.bounce_feedback = p_bounce_feedback;
+		ubo.short_range_ao_strength = p_short_range_ao_strength;
+		ubo.short_range_gi_strength = p_short_range_gi_strength;
+
+		ubo.max_screen_trace_dist = MIN(p_max_trace_distance, 24.0f);
+		ubo.max_world_trace_dist = p_max_trace_distance;
+		ubo.relative_depth_thickness = 0.055f;
+		ubo.sky_leaking = p_sky_leaking;
+
+		ubo.max_roughness_glossy = p_max_roughness_glossy;
+		ubo.max_ray_intensity = 24.0f;
+		ubo.debug_mode = uint32_t(debug_mode);
+
+		uint32_t flags = 0;
+		if (p_use_radiance_cache) {
+			flags |= (1u << 0u);
+		}
+		if (p_projections[v].is_orthogonal()) {
+			flags |= (1u << 1u);
+		}
+		if (reset_history) {
+			flags |= (1u << 2u);
+		}
+		if (cfg.half_res_integrate) {
+			flags |= (1u << 3u);
+		}
+		if (has_sky_radiance) {
+			flags |= (1u << 4u);
+		}
+		ubo.flags = flags;
+
+		Vector2 prev_jitter = reset_history ? p_taa_jitter : rbay->prev_taa_jitter;
+		ubo.taa_jitter_curr_prev[0] = p_taa_jitter.x;
+		ubo.taa_jitter_curr_prev[1] = p_taa_jitter.y;
+		ubo.taa_jitter_curr_prev[2] = prev_jitter.x;
+		ubo.taa_jitter_curr_prev[3] = prev_jitter.y;
+
+		RD::get_singleton()->buffer_update(rbay->frame_ubo, 0, sizeof(FrameUBO), &ubo);
+
+		RD::ComputeListID cl = RD::get_singleton()->compute_list_begin();
+
+		// --- Pass 0: Closest + Furthest Hi-Z Pyramid ---
+		{
+			Size2i src_sz = internal_size;
+			Size2i dst_sz = rbay->hiz_size;
+			for (uint32_t m = 0; m < rbay->hiz_mip_count; m++) {
+				bool odd_w = (src_sz.x & 1) != 0 && src_sz.x > 1;
+				bool odd_h = (src_sz.y & 1) != 0 && src_sz.y > 1;
+				int mode_idx = (m == 0 ? HIZ_MODE_MIP0 : HIZ_MODE_DOWNSAMPLE) + (odd_w ? 1 : 0) + (odd_h ? 2 : 0);
+
+				RID shader = shaders.hiz.version_get_shader(shaders.hiz_version, mode_idx);
+				LocalVector<RD::Uniform> uniforms;
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 0, m == 0 ? depth_tex : rbay->hiz_mip_views[m - 1]);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 1, point_sampler);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 2, rbay->hiz_mip_views[m]);
+
+				HiZPushConstant pc;
+				pc.dst_size[0] = dst_sz.x;
+				pc.dst_size[1] = dst_sz.y;
+				pc.src_size[0] = src_sz.x;
+				pc.src_size[1] = src_sz.y;
+
+				RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.hiz_pipelines[mode_idx]);
+				RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
+				RD::get_singleton()->compute_list_set_push_constant(cl, &pc, sizeof(pc));
+				RD::get_singleton()->compute_list_dispatch_threads(cl, dst_sz.x, dst_sz.y, 1);
+				RD::get_singleton()->compute_list_add_barrier(cl);
+
+				src_sz = dst_sz;
+				dst_sz = Size2i(MAX(dst_sz.x >> 1, 1), MAX(dst_sz.y >> 1, 1));
+			}
+		}
+
+		// --- Pass 1: Short-Range Bent Normal + Horizon AO/GI ---
+		{
+			RID shader = shaders.srao.version_get_shader(shaders.srao_version, 0);
+			LocalVector<RD::Uniform> uniforms;
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 1, depth_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 2, normal_roughness_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 3, rbay->hiz_texture);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 4, prev_color_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 5, rbay->prev_depth_tex[prev]);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 6, point_sampler);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 7, linear_sampler);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 8, rbay->short_range_ao_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 9, rbay->short_range_gi_tex);
+
+			ShortRangeAOPushConstant pc;
+			pc.output_size[0] = rbay->srao_size.x;
+			pc.output_size[1] = rbay->srao_size.y;
+			pc.slice_count = cfg.srao_slices;
+			pc.steps_per_slice = cfg.srao_steps;
+			pc.max_screen_radius = 0.085f;
+			pc.world_thickness = 0.35f;
+			pc.pad0 = 0.0f;
+			pc.pad1 = 0.0f;
+
+			RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.srao_pipeline);
+			RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
+			RD::get_singleton()->compute_list_set_push_constant(cl, &pc, sizeof(pc));
+			RD::get_singleton()->compute_list_dispatch_threads(cl, rbay->srao_size.x, rbay->srao_size.y, 1);
+		}
+
+		// --- Pass 2A: Uniform Screen Probe Placement ---
+		{
+			RID shader = shaders.placement.version_get_shader(shaders.placement_version, PLACEMENT_MODE_UNIFORM);
+			LocalVector<RD::Uniform> uniforms;
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 1, depth_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 2, normal_roughness_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 3, point_sampler);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 4, rbay->probe_depth_tex[curr]);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 5, rbay->probe_normal_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 6, rbay->probe_world_pos_tex[curr]);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, rbay->adaptive_probe_buf);
+
+			RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.placement_pipelines[PLACEMENT_MODE_UNIFORM]);
+			RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
+			RD::get_singleton()->compute_list_dispatch_threads(cl, rbay->probe_grid_size.x, rbay->probe_grid_size.y, 1);
+			RD::get_singleton()->compute_list_add_barrier(cl);
+		}
+
+		// --- Pass 2B: Adaptive Screen Probe Placement (reads depth_buffer directly; zero same-texture hazard in WebGPU) ---
+		{
+			RID shader = shaders.placement.version_get_shader(shaders.placement_version, PLACEMENT_MODE_ADAPTIVE);
+			LocalVector<RD::Uniform> uniforms;
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 1, depth_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 2, normal_roughness_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 3, point_sampler);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 4, rbay->probe_depth_tex[curr]);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 5, rbay->probe_normal_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 6, rbay->probe_world_pos_tex[curr]);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, rbay->adaptive_probe_buf);
+
+			RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.placement_pipelines[PLACEMENT_MODE_ADAPTIVE]);
+			RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
+			RD::get_singleton()->compute_list_dispatch_threads(cl, rbay->probe_grid_size.x * 2, rbay->probe_grid_size.y * 2, 1);
+			RD::get_singleton()->compute_list_add_barrier(cl);
+		}
+
+		// --- Pass 2C: Setup Indirect Dispatch Args ---
+		{
+			RID shader = shaders.placement.version_get_shader(shaders.placement_version, PLACEMENT_MODE_SETUP_INDIRECT);
+			LocalVector<RD::Uniform> uniforms;
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, rbay->adaptive_probe_buf);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 5, rbay->indirect_args_buf);
+
+			RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.placement_pipelines[PLACEMENT_MODE_SETUP_INDIRECT]);
+			RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
+			RD::get_singleton()->compute_list_dispatch(cl, 1, 1, 1);
+			RD::get_singleton()->compute_list_add_barrier(cl);
+		}
+
+		// --- Pass 3: Hi-Z Screen Space Ray Tracing (DispatchIndirect) ---
+		{
+			RID shader = shaders.screen_trace.version_get_shader(shaders.screen_trace_version, 0);
+			LocalVector<RD::Uniform> uniforms0;
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 1, depth_tex);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 2, rbay->hiz_texture);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 3, prev_color_tex);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 4, rbay->prev_depth_tex[prev]);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 5, rbay->probe_depth_tex[curr]);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 6, rbay->probe_normal_tex);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 7, rbay->probe_world_pos_tex[curr]);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_SAMPLER, 8, point_sampler);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_SAMPLER, 9, linear_sampler);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 10, rbay->adaptive_probe_buf);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_IMAGE, 11, rbay->trace_radiance_tex);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_IMAGE, 12, rbay->trace_hit_tex);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 13, normal_roughness_tex);
+
+			LocalVector<RD::Uniform> uniforms1;
+			_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 0, sky_tex);
+			_add_uniform(uniforms1, RD::UNIFORM_TYPE_SAMPLER, 1, linear_mipmap_sampler);
+
+			ScreenTracePushConstant pc;
+			pc.max_hiz_iterations = cfg.hiz_iterations;
+			pc.max_hiz_mip = rbay->hiz_mip_count - 1;
+			pc.hiz_thickness_steps = 2.0f;
+			pc.pad0 = 0.0f;
+
+			RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.screen_trace_pipeline);
+			RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms0), 0);
+			RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 1, uniforms1), 1);
+			RD::get_singleton()->compute_list_set_push_constant(cl, &pc, sizeof(pc));
+			RD::get_singleton()->compute_list_dispatch_indirect(cl, rbay->indirect_args_buf, 0);
+			RD::get_singleton()->compute_list_add_barrier(cl);
+		}
+
+		// --- Pass 4A: Screen Probe Spatial + Temporal Filter (1 or 2 passes Ping-Pong) ---
+		{
+			RID shader = shaders.probe_filter.version_get_shader(shaders.probe_filter_version, 0);
+			for (uint32_t p = 0; p < cfg.filter_passes; p++) {
+				RID src_rad = (p == 0) ? rbay->trace_radiance_tex : rbay->probe_filter_temp_tex;
+				RID dst_rad = (p == cfg.filter_passes - 1) ? rbay->probe_radiance_tex[curr] : rbay->probe_filter_temp_tex;
+
+				LocalVector<RD::Uniform> uniforms;
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 1, src_rad);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 2, rbay->trace_hit_tex);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 3, rbay->probe_depth_tex[curr]);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 4, rbay->probe_world_pos_tex[curr]);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 5, rbay->probe_depth_tex[prev]);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 6, rbay->probe_world_pos_tex[prev]);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 7, rbay->probe_radiance_tex[prev]);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 8, point_sampler);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 9, rbay->adaptive_probe_buf);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 10, dst_rad);
+
+				ProbeFilterPushConstant pc;
+				pc.max_radiance_hit_angle = 0.25f;
+				pc.position_weight_scale = 250.0f;
+				pc.temporal_weight = 0.65f;
+				pc.pass_index = p;
+
+				RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.probe_filter_pipeline);
+				RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
+				RD::get_singleton()->compute_list_set_push_constant(cl, &pc, sizeof(pc));
+				RD::get_singleton()->compute_list_dispatch_indirect(cl, rbay->indirect_args_buf, 4u * sizeof(uint32_t));
+				RD::get_singleton()->compute_list_add_barrier(cl);
+			}
+		}
+
+		// --- Pass 4B: Probe Octa -> L1 SH & 1px Octahedral Border Wrap ---
+		{
+			RID shader = shaders.probe_to_sh.version_get_shader(shaders.probe_to_sh_version, 0);
+			LocalVector<RD::Uniform> uniforms;
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 1, rbay->probe_radiance_tex[curr]);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 2, rbay->probe_depth_tex[curr]);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 3, rbay->probe_normal_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 4, point_sampler);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 5, rbay->adaptive_probe_buf);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 6, rbay->probe_sh_r_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 7, rbay->probe_sh_g_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 8, rbay->probe_sh_b_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 9, rbay->probe_octa_border_tex);
+
+			RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.probe_to_sh_pipeline);
+			RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
+			RD::get_singleton()->compute_list_dispatch_indirect(cl, rbay->indirect_args_buf, 0);
+			RD::get_singleton()->compute_list_add_barrier(cl);
+		}
+
+		// --- Pass 4C: Screen Probe Integrate (Plane-Weighting + Bent Normal + Rough Specular) ---
+		{
+			RID shader = shaders.integrate.version_get_shader(shaders.integrate_version, 0);
+			LocalVector<RD::Uniform> uniforms;
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 1, depth_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 2, normal_roughness_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 3, rbay->short_range_ao_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 4, rbay->short_range_gi_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 5, rbay->probe_depth_tex[curr]);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 6, rbay->probe_normal_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 7, rbay->probe_world_pos_tex[curr]);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 8, rbay->probe_sh_r_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 9, rbay->probe_sh_g_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 10, rbay->probe_sh_b_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 11, rbay->probe_octa_border_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 12, point_sampler);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 13, linear_sampler);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 14, rbay->adaptive_probe_buf);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 15, rbay->raw_diffuse_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 16, rbay->raw_specular_tex);
+
+			IntegratePushConstant pc;
+			pc.output_size[0] = rbay->integrate_size.x;
+			pc.output_size[1] = rbay->integrate_size.y;
+			pc.srao_size[0] = rbay->srao_size.x;
+			pc.srao_size[1] = rbay->srao_size.y;
+
+			RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.integrate_pipeline);
+			RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
+			RD::get_singleton()->compute_list_set_push_constant(cl, &pc, sizeof(pc));
+			RD::get_singleton()->compute_list_dispatch_threads(cl, rbay->integrate_size.x, rbay->integrate_size.y, 1);
+			RD::get_singleton()->compute_list_add_barrier(cl);
+		}
+
+		// --- Pass 4D: Temporal Reprojection Denoise & Output to ambient/reflection buffers ---
+		{
+			RID shader = shaders.temporal.version_get_shader(shaders.temporal_version, 0);
+			LocalVector<RD::Uniform> uniforms;
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 1, depth_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 2, normal_roughness_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 3, rbay->prev_depth_tex[prev]);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 4, rbay->raw_diffuse_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 5, rbay->raw_specular_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 6, rbay->diffuse_history_tex[prev]);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 7, rbay->specular_history_tex[prev]);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 8, point_sampler);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 9, linear_sampler);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 10, rbay->diffuse_history_tex[curr]);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 11, rbay->specular_history_tex[curr]);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 12, ambient_out);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 13, reflection_out);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 14, rbay->prev_depth_tex[curr]);
+
+			TemporalPushConstant pc;
+			pc.output_size[0] = internal_size.x;
+			pc.output_size[1] = internal_size.y;
+			pc.raw_size[0] = rbay->integrate_size.x;
+			pc.raw_size[1] = rbay->integrate_size.y;
+
+			RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.temporal_pipeline);
+			RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
+			RD::get_singleton()->compute_list_set_push_constant(cl, &pc, sizeof(pc));
+			RD::get_singleton()->compute_list_dispatch_threads(cl, internal_size.x, internal_size.y, 1);
+		}
+
+		RD::get_singleton()->compute_list_end();
+
+		rbay->prev_world_to_clip[v] = world_to_clip;
+	}
+
+	rbay->prev_cam_transform = p_cam_transform;
+	rbay->prev_taa_jitter = p_taa_jitter;
+	rbay->prev_exposure_normalization = p_exposure_normalization;
+	rbay->history_valid = true;
+	rbay->frame_index++;
+	rbay->ping_pong = 1u - rbay->ping_pong;
+
+	RD::get_singleton()->draw_command_end_label();
+}

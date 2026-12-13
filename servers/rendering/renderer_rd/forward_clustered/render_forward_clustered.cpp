@@ -1617,7 +1617,7 @@ void RenderForwardClustered::_copy_framebuffer_to_ss_effects(Ref<RenderSceneBuff
 	ss_effects->copy_internal_texture_to_last_frame(p_render_buffers, *copy_effects);
 }
 
-void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, bool p_use_ssao, bool p_use_ssil, bool p_use_ssr, bool p_use_sscs, bool p_use_gi, const RID *p_normal_roughness_slices, const RID *p_voxel_gi_buffer_slices) {
+void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, bool p_use_ssao, bool p_use_ssil, bool p_use_ssr, bool p_use_sscs, bool p_use_gi, bool p_use_ayionphos_gi, const RID *p_normal_roughness_slices, const RID *p_voxel_gi_buffer_slices) {
 	// Render shadows while GI is rendering, due to how barriers are handled, this should happen at the same time
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
@@ -1690,7 +1690,7 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 	// Render GI
 
 	bool render_shadows = p_render_data->directional_shadows.size() || p_render_data->shadows.size();
-	bool render_gi = rb.is_valid() && p_use_gi;
+	bool render_gi = rb.is_valid() && (p_use_gi || p_use_ayionphos_gi);
 
 	if (render_shadows && render_gi) {
 		RENDER_TIMESTAMP("Render GI + Render Directional/SpotLight Shadows (Parallel)");
@@ -1716,8 +1716,55 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 		_render_shadow_process();
 	}
 
+	if (rb_data.is_valid() && ss_effects && (p_use_ssil || p_use_ssr || p_use_ayionphos_gi)) {
+		ss_effects->allocate_last_frame_buffer(rb, p_use_ssil || p_use_ayionphos_gi, p_use_ssr);
+	}
+
 	if (render_gi) {
-		gi.process_gi(rb, p_normal_roughness_slices, p_voxel_gi_buffer_slices, p_render_data->environment, p_render_data->scene_data->view_count, p_render_data->scene_data->view_projection, p_render_data->scene_data->view_eye_offset, p_render_data->scene_data->cam_transform, *p_render_data->voxel_gi_instances);
+		if (p_use_ayionphos_gi && p_render_data->environment.is_valid()) {
+			RID env = p_render_data->environment;
+			RID sky_rid;
+			Color fallback_sky_color(0.0, 0.0, 0.0);
+			float sky_energy = environment_get_bg_energy_multiplier(env) * environment_get_bg_intensity(env);
+			RSE::EnvironmentBG bg = environment_get_background(env);
+			if (bg == RSE::ENV_BG_SKY) {
+				sky_rid = environment_get_sky(env);
+			} else if (bg == RSE::ENV_BG_COLOR) {
+				fallback_sky_color = environment_get_bg_color(env).srgb_to_linear();
+			} else {
+				fallback_sky_color = environment_get_ambient_light(env).srgb_to_linear();
+				sky_energy = environment_get_ambient_light_energy(env);
+			}
+
+			float exposure_norm = 1.0f;
+			if (p_render_data->camera_attributes.is_valid()) {
+				exposure_norm = RSG::camera_attributes->camera_attributes_get_exposure_normalization_factor(p_render_data->camera_attributes);
+			}
+
+			ayionphos_gi.process(
+					rb,
+					p_normal_roughness_slices,
+					env,
+					p_render_data->scene_data->view_count,
+					p_render_data->scene_data->view_projection,
+					p_render_data->scene_data->taa_jitter,
+					p_render_data->scene_data->cam_transform,
+					exposure_norm,
+					environment_get_ayionphos_gi_mode(env),
+					environment_get_ayionphos_gi_energy(env),
+					environment_get_ayionphos_gi_bounce_feedback(env),
+					environment_get_ayionphos_gi_short_range_ao_strength(env),
+					environment_get_ayionphos_gi_short_range_gi_strength(env),
+					environment_get_ayionphos_gi_max_trace_distance(env),
+					environment_get_ayionphos_gi_sky_leaking(env),
+					environment_get_ayionphos_gi_max_roughness_glossy(env),
+					environment_get_ayionphos_gi_use_radiance_cache(env),
+					sky_rid,
+					fallback_sky_color,
+					sky_energy);
+		} else {
+			gi.process_gi(rb, p_normal_roughness_slices, p_voxel_gi_buffer_slices, p_render_data->environment, p_render_data->scene_data->view_count, p_render_data->scene_data->view_projection, p_render_data->scene_data->view_eye_offset, p_render_data->scene_data->cam_transform, *p_render_data->voxel_gi_instances);
+		}
 	}
 
 	if (render_shadows) {
@@ -1728,10 +1775,6 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 		// Note, in multiview we're allocating buffers for each eye/view we're rendering.
 		// This should allow most of the processing to happen in parallel even if we're doing
 		// drawcalls per eye/view. It will all sync up at the barrier.
-
-		if (p_use_ssil || p_use_ssr) {
-			ss_effects->allocate_last_frame_buffer(rb, p_use_ssil, p_use_ssr);
-		}
 
 		if (p_use_ssao || p_use_ssil) {
 			RENDER_TIMESTAMP("Prepare Depth for SSAO/SSIL");
@@ -1990,6 +2033,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool using_sscs = false;
 	bool using_sdfgi = false;
 	bool using_voxelgi = false;
+	bool using_ayionphos_gi = false;
 	bool reverse_cull = p_render_data->scene_data->cam_transform.basis.determinant() < 0;
 	bool using_ssil = !compact_layout && !is_reflection_probe && p_render_data->environment.is_valid() && environment_get_ssil_enabled(p_render_data->environment);
 	bool using_motion_pass = rb_data.is_valid() && using_upscaling;
@@ -2028,7 +2072,12 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		}
 
 		if (p_render_data->environment.is_valid()) {
-			if (environment_get_sdfgi_enabled(p_render_data->environment) && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_UNSHADED) {
+			if (environment_get_ayionphos_gi_enabled(p_render_data->environment) && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_UNSHADED) {
+				using_ayionphos_gi = true;
+				using_sdfgi = false;
+				using_voxelgi = false;
+			}
+			if (!using_ayionphos_gi && environment_get_sdfgi_enabled(p_render_data->environment) && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_UNSHADED) {
 				if (compact_layout) {
 					WARN_PRINT_ONCE("Forward+ Compact WebGPU profile does not support SDFGI (requires >= 48 sampled textures and >= 8 storage textures per stage); use VoxelGI or LightmapGI instead.");
 				} else {
@@ -2073,7 +2122,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	// May have changed due to the above (light buffer enlarged, as an example).
 	_update_render_base_uniform_set();
 
-	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, using_sdfgi, using_sdfgi || using_voxelgi, using_motion_pass);
+	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, using_sdfgi, using_sdfgi || using_voxelgi || using_ayionphos_gi, using_motion_pass);
 	if (geometry_first_sort) {
 		render_list[RENDER_LIST_OPAQUE].sort_by_key_geometry_first();
 		render_list[RENDER_LIST_MOTION].sort_by_key_geometry_first();
@@ -2096,6 +2145,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		} else if (p_render_data->environment.is_valid()) {
 			if (using_ssr ||
 					using_sdfgi ||
+					using_ayionphos_gi ||
 					environment_get_ssao_enabled(p_render_data->environment) ||
 					using_ssil ||
 					using_sscs ||
@@ -2312,7 +2362,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, nullptr, is_multiview, RID(), samplers, depth_prepass_uniform_buffer_index);
 
-		bool finish_depth = using_ssao || using_ssil || using_sdfgi || using_voxelgi || using_dof || ce_pre_opaque_resolved_depth || ce_post_opaque_resolved_depth;
+		bool finish_depth = using_ssao || using_ssil || using_sdfgi || using_voxelgi || using_ayionphos_gi || using_dof || ce_pre_opaque_resolved_depth || ce_post_opaque_resolved_depth;
 		RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, depth_pass_mode, 0, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
 		_render_list_with_draw_list(&render_list_params, depth_framebuffer, RD::DrawFlags(needs_pre_resolve ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_ALL), depth_pass_clear, 0.0f, 0u, p_render_data->render_region);
 
@@ -2364,7 +2414,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			}
 		}
 	}
-	_pre_opaque_render(p_render_data, using_ssao, using_ssil, using_ssr, using_sscs, using_sdfgi || using_voxelgi, normal_roughness_views, voxel_gi_views);
+	_pre_opaque_render(p_render_data, using_ssao, using_ssil, using_ssr, using_sscs, using_sdfgi || using_voxelgi, using_ayionphos_gi, normal_roughness_views, voxel_gi_views);
 
 	if (current_cluster_builder) {
 		base_specialization.cluster_has_area_light = current_cluster_builder->get_cluster_count_by_type(ClusterBuilderRD::ELEMENT_TYPE_AREA_LIGHT) != 0;
@@ -2643,9 +2693,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	}
 
 	RD::get_singleton()->draw_command_begin_label("Copy Framebuffer for SSIL/SSR");
-	if (using_ssil || using_ssr) {
-		RENDER_TIMESTAMP("Copy Final Framebuffer (SSIL/SSR)");
-		_copy_framebuffer_to_ss_effects(rb, using_ssil, using_ssr);
+	if (using_ssil || using_ssr || using_ayionphos_gi) {
+		RENDER_TIMESTAMP("Copy Final Framebuffer (SSIL/SSR/AyionphosGI)");
+		_copy_framebuffer_to_ss_effects(rb, using_ssil || using_ayionphos_gi, using_ssr);
 	}
 	RD::get_singleton()->draw_command_end_label();
 

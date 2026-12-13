@@ -697,6 +697,12 @@ public:
 
 	virtual void environment_set_sdfgi_frames_to_update_light(RSE::EnvironmentSDFGIFramesToUpdateLight p_update) = 0;
 
+	virtual void environment_set_ayionphos_gi(RID p_env, bool p_enable, RSE::EnvironmentAyionphosGIMode p_mode, float p_energy, float p_bounce_feedback, float p_short_range_ao_strength, float p_short_range_gi_strength, float p_max_trace_distance, float p_sky_leaking, float p_max_roughness_glossy, bool p_use_radiance_cache) = 0;
+
+	virtual void environment_set_ayionphos_gi_quality(RSE::EnvironmentAyionphosGIQuality p_quality) = 0;
+
+	virtual void environment_set_ayionphos_gi_debug_mode(RSE::EnvironmentAyionphosGIDebugMode p_debug_mode) = 0;
+
 	virtual void environment_set_fog(RID p_env, bool p_enable, const Color &p_light_color, float p_light_energy, float p_sun_scatter, float p_density, float p_height, float p_height_density, float p_aerial_perspective, float p_sky_affect, RSE::EnvironmentFogMode p_mode = RSE::EnvironmentFogMode::ENV_FOG_MODE_EXPONENTIAL) = 0;
 	virtual void environment_set_fog_depth(RID p_env, float p_curve, float p_begin, float p_end) = 0;
 
@@ -1160,6 +1166,9 @@ VARIANT_ENUM_CAST_EXT(RSE::EnvironmentSDFGIFramesToConverge, RenderingServer::En
 VARIANT_ENUM_CAST_EXT(RSE::EnvironmentSDFGIRayCount, RenderingServer::EnvironmentSDFGIRayCount);
 VARIANT_ENUM_CAST_EXT(RSE::EnvironmentSDFGIFramesToUpdateLight, RenderingServer::EnvironmentSDFGIFramesToUpdateLight);
 VARIANT_ENUM_CAST_EXT(RSE::EnvironmentSDFGIYScale, RenderingServer::EnvironmentSDFGIYScale);
+VARIANT_ENUM_CAST_EXT(RSE::EnvironmentAyionphosGIMode, RenderingServer::EnvironmentAyionphosGIMode);
+VARIANT_ENUM_CAST_EXT(RSE::EnvironmentAyionphosGIQuality, RenderingServer::EnvironmentAyionphosGIQuality);
+VARIANT_ENUM_CAST_EXT(RSE::EnvironmentAyionphosGIDebugMode, RenderingServer::EnvironmentAyionphosGIDebugMode);
 VARIANT_ENUM_CAST_EXT(RSE::SubSurfaceScatteringQuality, RenderingServer::SubSurfaceScatteringQuality);
 VARIANT_ENUM_CAST_EXT(RSE::DOFBlurQuality, RenderingServer::DOFBlurQuality);
 VARIANT_ENUM_CAST_EXT(RSE::DOFBokehShape, RenderingServer::DOFBokehShape);

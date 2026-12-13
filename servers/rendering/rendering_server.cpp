@@ -3092,6 +3092,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("environment_set_fog", "env", "enable", "light_color", "light_energy", "sun_scatter", "density", "height", "height_density", "aerial_perspective", "sky_affect", "fog_mode"), &RenderingServer::environment_set_fog, DEFVAL(RSE::ENV_FOG_MODE_EXPONENTIAL));
 	ClassDB::bind_method(D_METHOD("environment_set_fog_depth", "env", "curve", "begin", "end"), &RenderingServer::environment_set_fog_depth);
 	ClassDB::bind_method(D_METHOD("environment_set_sdfgi", "env", "enable", "cascades", "min_cell_size", "y_scale", "use_occlusion", "bounce_feedback", "read_sky", "energy", "normal_bias", "probe_bias"), &RenderingServer::environment_set_sdfgi);
+	ClassDB::bind_method(D_METHOD("environment_set_ayionphos_gi", "env", "enable", "mode", "energy", "bounce_feedback", "short_range_ao_strength", "short_range_gi_strength", "max_trace_distance", "sky_leaking", "max_roughness_glossy", "use_radiance_cache"), &RenderingServer::environment_set_ayionphos_gi);
 	ClassDB::bind_method(D_METHOD("environment_set_volumetric_fog", "env", "enable", "density", "albedo", "emission", "emission_energy", "anisotropy", "length", "detail_spread", "gi_inject", "temporal_reprojection", "temporal_reprojection_amount", "ambient_inject", "sky_affect"), &RenderingServer::environment_set_volumetric_fog);
 
 	ClassDB::bind_method(D_METHOD("environment_glow_set_use_bicubic_upscale", "enable"), &RenderingServer::environment_glow_set_use_bicubic_upscale);
@@ -3102,6 +3103,8 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("environment_set_sdfgi_ray_count", "ray_count"), &RenderingServer::environment_set_sdfgi_ray_count);
 	ClassDB::bind_method(D_METHOD("environment_set_sdfgi_frames_to_converge", "frames"), &RenderingServer::environment_set_sdfgi_frames_to_converge);
 	ClassDB::bind_method(D_METHOD("environment_set_sdfgi_frames_to_update_light", "frames"), &RenderingServer::environment_set_sdfgi_frames_to_update_light);
+	ClassDB::bind_method(D_METHOD("environment_set_ayionphos_gi_quality", "quality"), &RenderingServer::environment_set_ayionphos_gi_quality);
+	ClassDB::bind_method(D_METHOD("environment_set_ayionphos_gi_debug_mode", "debug_mode"), &RenderingServer::environment_set_ayionphos_gi_debug_mode);
 	ClassDB::bind_method(D_METHOD("environment_set_volumetric_fog_volume_size", "size", "depth"), &RenderingServer::environment_set_volumetric_fog_volume_size);
 	ClassDB::bind_method(D_METHOD("environment_set_volumetric_fog_filter_active", "active"), &RenderingServer::environment_set_volumetric_fog_filter_active);
 
@@ -3187,6 +3190,25 @@ void RenderingServer::_bind_methods() {
 	BIND_ENUM_CONSTANT(RSE::ENV_SDFGI_UPDATE_LIGHT_IN_8_FRAMES);
 	BIND_ENUM_CONSTANT(RSE::ENV_SDFGI_UPDATE_LIGHT_IN_16_FRAMES);
 	BIND_ENUM_CONSTANT(RSE::ENV_SDFGI_UPDATE_LIGHT_MAX);
+
+	BIND_ENUM_CONSTANT(RSE::ENV_AYIONPHOS_GI_MODE_LIVE);
+	BIND_ENUM_CONSTANT(RSE::ENV_AYIONPHOS_GI_MODE_SEMI_BAKED);
+	BIND_ENUM_CONSTANT(RSE::ENV_AYIONPHOS_GI_MODE_HYBRID);
+	BIND_ENUM_CONSTANT(RSE::ENV_AYIONPHOS_GI_MODE_MAX);
+
+	BIND_ENUM_CONSTANT(RSE::ENV_AYIONPHOS_GI_QUALITY_WEB_LOW);
+	BIND_ENUM_CONSTANT(RSE::ENV_AYIONPHOS_GI_QUALITY_WEB_MEDIUM);
+	BIND_ENUM_CONSTANT(RSE::ENV_AYIONPHOS_GI_QUALITY_HIGH);
+	BIND_ENUM_CONSTANT(RSE::ENV_AYIONPHOS_GI_QUALITY_EPIC);
+	BIND_ENUM_CONSTANT(RSE::ENV_AYIONPHOS_GI_QUALITY_MAX);
+
+	BIND_ENUM_CONSTANT(RSE::ENV_AYIONPHOS_GI_DEBUG_NONE);
+	BIND_ENUM_CONSTANT(RSE::ENV_AYIONPHOS_GI_DEBUG_DIFFUSE_INDIRECT);
+	BIND_ENUM_CONSTANT(RSE::ENV_AYIONPHOS_GI_DEBUG_SPECULAR_INDIRECT);
+	BIND_ENUM_CONSTANT(RSE::ENV_AYIONPHOS_GI_DEBUG_SHORT_RANGE_BENT_NORMAL);
+	BIND_ENUM_CONSTANT(RSE::ENV_AYIONPHOS_GI_DEBUG_SCREEN_PROBES);
+	BIND_ENUM_CONSTANT(RSE::ENV_AYIONPHOS_GI_DEBUG_TRACE_SOURCES);
+	BIND_ENUM_CONSTANT(RSE::ENV_AYIONPHOS_GI_DEBUG_MAX);
 
 	BIND_ENUM_CONSTANT(RSE::SUB_SURFACE_SCATTERING_QUALITY_DISABLED);
 	BIND_ENUM_CONSTANT(RSE::SUB_SURFACE_SCATTERING_QUALITY_LOW);
@@ -3729,6 +3751,9 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/global_illumination/gi/use_half_resolution", false);
 
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/global_illumination/voxel_gi/quality", PROPERTY_HINT_ENUM, "Low (4 Cones - Fast),High (6 Cones - Slow)"), 0);
+
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/global_illumination/ayionphos_gi/quality", PROPERTY_HINT_ENUM, "Web Low (Fastest),Web Medium (Balanced),High (Desktop),Epic (Ultra)"), 1);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/global_illumination/ayionphos_gi/debug_mode", PROPERTY_HINT_ENUM, "None,Diffuse Indirect,Specular Indirect,Short-Range Bent Normal,Screen Probes,Trace Sources"), 0);
 
 	GLOBAL_DEF_RST("rendering/shading/overrides/force_vertex_shading", false);
 	GLOBAL_DEF("rendering/shading/overrides/force_lambert_over_burley", false);

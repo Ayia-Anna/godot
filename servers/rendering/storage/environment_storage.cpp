@@ -894,6 +894,88 @@ RSE::EnvironmentSDFGIYScale RendererEnvironmentStorage::environment_get_sdfgi_y_
 	return env->sdfgi_y_scale;
 }
 
+// AyionphosGI
+
+void RendererEnvironmentStorage::environment_set_ayionphos_gi(RID p_env, bool p_enable, RSE::EnvironmentAyionphosGIMode p_mode, float p_energy, float p_bounce_feedback, float p_short_range_ao_strength, float p_short_range_gi_strength, float p_max_trace_distance, float p_sky_leaking, float p_max_roughness_glossy, bool p_use_radiance_cache) {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL(env);
+#ifdef DEBUG_ENABLED
+	if (OS::get_singleton()->get_current_rendering_method() != "forward_plus" && p_enable) {
+		WARN_PRINT_ONCE_ED("AyionphosGI is only available when using the Forward+ renderer.");
+	}
+#endif
+	env->ayionphos_gi_enabled = p_enable;
+	env->ayionphos_gi_mode = p_mode;
+	env->ayionphos_gi_energy = p_energy;
+	env->ayionphos_gi_bounce_feedback = p_bounce_feedback;
+	env->ayionphos_gi_short_range_ao_strength = p_short_range_ao_strength;
+	env->ayionphos_gi_short_range_gi_strength = p_short_range_gi_strength;
+	env->ayionphos_gi_max_trace_distance = p_max_trace_distance;
+	env->ayionphos_gi_sky_leaking = p_sky_leaking;
+	env->ayionphos_gi_max_roughness_glossy = p_max_roughness_glossy;
+	env->ayionphos_gi_use_radiance_cache = p_use_radiance_cache;
+}
+
+bool RendererEnvironmentStorage::environment_get_ayionphos_gi_enabled(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, false);
+	return env->ayionphos_gi_enabled;
+}
+
+RSE::EnvironmentAyionphosGIMode RendererEnvironmentStorage::environment_get_ayionphos_gi_mode(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, RSE::ENV_AYIONPHOS_GI_MODE_HYBRID);
+	return env->ayionphos_gi_mode;
+}
+
+float RendererEnvironmentStorage::environment_get_ayionphos_gi_energy(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, 1.0f);
+	return env->ayionphos_gi_energy;
+}
+
+float RendererEnvironmentStorage::environment_get_ayionphos_gi_bounce_feedback(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, 0.85f);
+	return env->ayionphos_gi_bounce_feedback;
+}
+
+float RendererEnvironmentStorage::environment_get_ayionphos_gi_short_range_ao_strength(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, 1.0f);
+	return env->ayionphos_gi_short_range_ao_strength;
+}
+
+float RendererEnvironmentStorage::environment_get_ayionphos_gi_short_range_gi_strength(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, 1.0f);
+	return env->ayionphos_gi_short_range_gi_strength;
+}
+
+float RendererEnvironmentStorage::environment_get_ayionphos_gi_max_trace_distance(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, 64.0f);
+	return env->ayionphos_gi_max_trace_distance;
+}
+
+float RendererEnvironmentStorage::environment_get_ayionphos_gi_sky_leaking(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, 0.0f);
+	return env->ayionphos_gi_sky_leaking;
+}
+
+float RendererEnvironmentStorage::environment_get_ayionphos_gi_max_roughness_glossy(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, 0.4f);
+	return env->ayionphos_gi_max_roughness_glossy;
+}
+
+bool RendererEnvironmentStorage::environment_get_ayionphos_gi_use_radiance_cache(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, true);
+	return env->ayionphos_gi_use_radiance_cache;
+}
+
 // Adjustments
 
 void RendererEnvironmentStorage::environment_set_adjustment(RID p_env, bool p_enable, float p_brightness, float p_contrast, float p_saturation, bool p_use_1d_color_correction, RID p_color_correction) {

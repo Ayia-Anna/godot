@@ -318,6 +318,22 @@ public:
 	virtual void environment_set_sdfgi_frames_to_converge(RSE::EnvironmentSDFGIFramesToConverge p_frames) = 0;
 	virtual void environment_set_sdfgi_frames_to_update_light(RSE::EnvironmentSDFGIFramesToUpdateLight p_update) = 0;
 
+	// AyionphosGI
+	virtual void environment_set_ayionphos_gi(RID p_env, bool p_enable, RSE::EnvironmentAyionphosGIMode p_mode, float p_energy, float p_bounce_feedback, float p_short_range_ao_strength, float p_short_range_gi_strength, float p_max_trace_distance, float p_sky_leaking, float p_max_roughness_glossy, bool p_use_radiance_cache) = 0;
+	virtual bool environment_get_ayionphos_gi_enabled(RID p_env) const = 0;
+	virtual RSE::EnvironmentAyionphosGIMode environment_get_ayionphos_gi_mode(RID p_env) const = 0;
+	virtual float environment_get_ayionphos_gi_energy(RID p_env) const = 0;
+	virtual float environment_get_ayionphos_gi_bounce_feedback(RID p_env) const = 0;
+	virtual float environment_get_ayionphos_gi_short_range_ao_strength(RID p_env) const = 0;
+	virtual float environment_get_ayionphos_gi_short_range_gi_strength(RID p_env) const = 0;
+	virtual float environment_get_ayionphos_gi_max_trace_distance(RID p_env) const = 0;
+	virtual float environment_get_ayionphos_gi_sky_leaking(RID p_env) const = 0;
+	virtual float environment_get_ayionphos_gi_max_roughness_glossy(RID p_env) const = 0;
+	virtual bool environment_get_ayionphos_gi_use_radiance_cache(RID p_env) const = 0;
+
+	virtual void environment_set_ayionphos_gi_quality(RSE::EnvironmentAyionphosGIQuality p_quality) = 0;
+	virtual void environment_set_ayionphos_gi_debug_mode(RSE::EnvironmentAyionphosGIDebugMode p_debug_mode) = 0;
+
 	virtual void environment_set_adjustment(RID p_env, bool p_enable, float p_brightness, float p_contrast, float p_saturation, bool p_use_1d_color_correction, RID p_color_correction) = 0;
 
 	virtual bool environment_get_adjustments_enabled(RID p_env) const = 0;

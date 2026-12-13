@@ -941,6 +941,9 @@ public:
 	void environment_set_sdfgi_frames_to_converge(RSE::EnvironmentSDFGIFramesToConverge p_frames) override;
 	void environment_set_sdfgi_frames_to_update_light(RSE::EnvironmentSDFGIFramesToUpdateLight p_update) override;
 
+	void environment_set_ayionphos_gi_quality(RSE::EnvironmentAyionphosGIQuality p_quality) override {}
+	void environment_set_ayionphos_gi_debug_mode(RSE::EnvironmentAyionphosGIDebugMode p_debug_mode) override {}
+
 	void environment_set_volumetric_fog_volume_size(int p_size, int p_depth) override;
 	void environment_set_volumetric_fog_filter_active(bool p_enable) override;
 

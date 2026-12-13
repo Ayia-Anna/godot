@@ -1368,6 +1368,20 @@ public:
 	PASS1(environment_set_sdfgi_frames_to_converge, RSE::EnvironmentSDFGIFramesToConverge)
 	PASS1(environment_set_sdfgi_frames_to_update_light, RSE::EnvironmentSDFGIFramesToUpdateLight)
 
+	PASS11(environment_set_ayionphos_gi, RID, bool, RSE::EnvironmentAyionphosGIMode, float, float, float, float, float, float, float, bool)
+	PASS1RC(bool, environment_get_ayionphos_gi_enabled, RID)
+	PASS1RC(RSE::EnvironmentAyionphosGIMode, environment_get_ayionphos_gi_mode, RID)
+	PASS1RC(float, environment_get_ayionphos_gi_energy, RID)
+	PASS1RC(float, environment_get_ayionphos_gi_bounce_feedback, RID)
+	PASS1RC(float, environment_get_ayionphos_gi_short_range_ao_strength, RID)
+	PASS1RC(float, environment_get_ayionphos_gi_short_range_gi_strength, RID)
+	PASS1RC(float, environment_get_ayionphos_gi_max_trace_distance, RID)
+	PASS1RC(float, environment_get_ayionphos_gi_sky_leaking, RID)
+	PASS1RC(float, environment_get_ayionphos_gi_max_roughness_glossy, RID)
+	PASS1RC(bool, environment_get_ayionphos_gi_use_radiance_cache, RID)
+	PASS1(environment_set_ayionphos_gi_quality, RSE::EnvironmentAyionphosGIQuality)
+	PASS1(environment_set_ayionphos_gi_debug_mode, RSE::EnvironmentAyionphosGIDebugMode)
+
 	// Adjustment
 	PASS7(environment_set_adjustment, RID, bool, float, float, float, bool, RID)
 

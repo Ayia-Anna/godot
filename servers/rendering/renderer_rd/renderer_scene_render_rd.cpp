@@ -103,6 +103,14 @@ void RendererSceneRenderRD::environment_set_sdfgi_frames_to_update_light(RSE::En
 	gi.sdfgi_frames_to_update_light = p_update;
 }
 
+void RendererSceneRenderRD::environment_set_ayionphos_gi_quality(RSE::EnvironmentAyionphosGIQuality p_quality) {
+	ayionphos_gi.set_quality(p_quality);
+}
+
+void RendererSceneRenderRD::environment_set_ayionphos_gi_debug_mode(RSE::EnvironmentAyionphosGIDebugMode p_debug_mode) {
+	ayionphos_gi.set_debug_mode(p_debug_mode);
+}
+
 Ref<Image> RendererSceneRenderRD::environment_bake_panorama(RID p_env, bool p_bake_irradiance, const Size2i &p_size) {
 	ERR_FAIL_COND_V(p_env.is_null(), Ref<Image>());
 
@@ -1846,6 +1854,7 @@ void RendererSceneRenderRD::init() {
 
 	if (is_dynamic_gi_supported()) {
 		gi.init(&sky);
+		ayionphos_gi.init(&sky);
 	}
 
 	{ //decals
@@ -1960,6 +1969,7 @@ RendererSceneRenderRD::~RendererSceneRenderRD() {
 
 	if (is_dynamic_gi_supported()) {
 		gi.free();
+		ayionphos_gi.free();
 	}
 
 	if (is_volumetric_supported()) {

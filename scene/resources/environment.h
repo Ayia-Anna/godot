@@ -76,6 +76,12 @@ public:
 		SDFGI_Y_SCALE_100_PERCENT,
 	};
 
+	enum AyionphosGIMode {
+		AYIONPHOS_GI_MODE_LIVE,
+		AYIONPHOS_GI_MODE_SEMI_BAKED,
+		AYIONPHOS_GI_MODE_HYBRID,
+	};
+
 	enum FogMode {
 		FOG_MODE_EXPONENTIAL,
 		FOG_MODE_DEPTH,
@@ -161,6 +167,19 @@ private:
 	float sdfgi_normal_bias = 1.1;
 	float sdfgi_probe_bias = 1.1;
 	void _update_sdfgi();
+
+	// AyionphosGI
+	bool ayionphos_gi_enabled = false;
+	AyionphosGIMode ayionphos_gi_mode = AYIONPHOS_GI_MODE_HYBRID;
+	float ayionphos_gi_energy = 1.0f;
+	float ayionphos_gi_bounce_feedback = 0.85f;
+	float ayionphos_gi_short_range_ao_strength = 1.0f;
+	float ayionphos_gi_short_range_gi_strength = 1.0f;
+	float ayionphos_gi_max_trace_distance = 64.0f;
+	float ayionphos_gi_sky_leaking = 0.0f;
+	float ayionphos_gi_max_roughness_glossy = 0.4f;
+	bool ayionphos_gi_use_radiance_cache = true;
+	void _update_ayionphos_gi();
 
 	// Glow
 	bool glow_enabled = false;
@@ -349,6 +368,28 @@ public:
 	void set_sdfgi_probe_bias(float p_bias);
 	float get_sdfgi_probe_bias() const;
 
+	// AyionphosGI
+	void set_ayionphos_gi_enabled(bool p_enabled);
+	bool is_ayionphos_gi_enabled() const;
+	void set_ayionphos_gi_mode(AyionphosGIMode p_mode);
+	AyionphosGIMode get_ayionphos_gi_mode() const;
+	void set_ayionphos_gi_energy(float p_energy);
+	float get_ayionphos_gi_energy() const;
+	void set_ayionphos_gi_bounce_feedback(float p_amount);
+	float get_ayionphos_gi_bounce_feedback() const;
+	void set_ayionphos_gi_short_range_ao_strength(float p_strength);
+	float get_ayionphos_gi_short_range_ao_strength() const;
+	void set_ayionphos_gi_short_range_gi_strength(float p_strength);
+	float get_ayionphos_gi_short_range_gi_strength() const;
+	void set_ayionphos_gi_max_trace_distance(float p_distance);
+	float get_ayionphos_gi_max_trace_distance() const;
+	void set_ayionphos_gi_sky_leaking(float p_leaking);
+	float get_ayionphos_gi_sky_leaking() const;
+	void set_ayionphos_gi_max_roughness_glossy(float p_roughness);
+	float get_ayionphos_gi_max_roughness_glossy() const;
+	void set_ayionphos_gi_use_radiance_cache(bool p_enabled);
+	bool is_ayionphos_gi_using_radiance_cache() const;
+
 	// Glow
 	void set_glow_enabled(bool p_enabled);
 	bool is_glow_enabled() const;
@@ -458,5 +499,6 @@ VARIANT_ENUM_CAST(Environment::AmbientSource)
 VARIANT_ENUM_CAST(Environment::ReflectionSource)
 VARIANT_ENUM_CAST(Environment::ToneMapper)
 VARIANT_ENUM_CAST(Environment::SDFGIYScale)
+VARIANT_ENUM_CAST(Environment::AyionphosGIMode)
 VARIANT_ENUM_CAST(Environment::GlowBlendMode)
 VARIANT_ENUM_CAST(Environment::FogMode)

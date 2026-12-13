@@ -172,6 +172,18 @@ private:
 		float sdfgi_probe_bias = 1.1;
 		RSE::EnvironmentSDFGIYScale sdfgi_y_scale = RSE::ENV_SDFGI_Y_SCALE_75_PERCENT;
 
+		// AyionphosGI
+		bool ayionphos_gi_enabled = false;
+		RSE::EnvironmentAyionphosGIMode ayionphos_gi_mode = RSE::ENV_AYIONPHOS_GI_MODE_HYBRID;
+		float ayionphos_gi_energy = 1.0f;
+		float ayionphos_gi_bounce_feedback = 0.85f;
+		float ayionphos_gi_short_range_ao_strength = 1.0f;
+		float ayionphos_gi_short_range_gi_strength = 1.0f;
+		float ayionphos_gi_max_trace_distance = 64.0f;
+		float ayionphos_gi_sky_leaking = 0.0f;
+		float ayionphos_gi_max_roughness_glossy = 0.4f;
+		bool ayionphos_gi_use_radiance_cache = true;
+
 		// Adjustments
 		bool adjustments_enabled = false;
 		float adjustments_brightness = 1.0f;
@@ -323,6 +335,19 @@ public:
 	float environment_get_sdfgi_normal_bias(RID p_env) const;
 	float environment_get_sdfgi_probe_bias(RID p_env) const;
 	RSE::EnvironmentSDFGIYScale environment_get_sdfgi_y_scale(RID p_env) const;
+
+	// AyionphosGI
+	void environment_set_ayionphos_gi(RID p_env, bool p_enable, RSE::EnvironmentAyionphosGIMode p_mode, float p_energy, float p_bounce_feedback, float p_short_range_ao_strength, float p_short_range_gi_strength, float p_max_trace_distance, float p_sky_leaking, float p_max_roughness_glossy, bool p_use_radiance_cache);
+	bool environment_get_ayionphos_gi_enabled(RID p_env) const;
+	RSE::EnvironmentAyionphosGIMode environment_get_ayionphos_gi_mode(RID p_env) const;
+	float environment_get_ayionphos_gi_energy(RID p_env) const;
+	float environment_get_ayionphos_gi_bounce_feedback(RID p_env) const;
+	float environment_get_ayionphos_gi_short_range_ao_strength(RID p_env) const;
+	float environment_get_ayionphos_gi_short_range_gi_strength(RID p_env) const;
+	float environment_get_ayionphos_gi_max_trace_distance(RID p_env) const;
+	float environment_get_ayionphos_gi_sky_leaking(RID p_env) const;
+	float environment_get_ayionphos_gi_max_roughness_glossy(RID p_env) const;
+	bool environment_get_ayionphos_gi_use_radiance_cache(RID p_env) const;
 
 	// Adjustment
 	void environment_set_adjustment(RID p_env, bool p_enable, float p_brightness, float p_contrast, float p_saturation, bool p_use_1d_color_correction, RID p_color_correction);

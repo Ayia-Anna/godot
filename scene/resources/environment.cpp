@@ -603,6 +603,113 @@ void Environment::_update_sdfgi() {
 			sdfgi_probe_bias);
 }
 
+// AyionphosGI
+
+void Environment::set_ayionphos_gi_enabled(bool p_enabled) {
+	ayionphos_gi_enabled = p_enabled;
+	_update_ayionphos_gi();
+}
+
+bool Environment::is_ayionphos_gi_enabled() const {
+	return ayionphos_gi_enabled;
+}
+
+void Environment::set_ayionphos_gi_mode(AyionphosGIMode p_mode) {
+	ayionphos_gi_mode = p_mode;
+	_update_ayionphos_gi();
+}
+
+Environment::AyionphosGIMode Environment::get_ayionphos_gi_mode() const {
+	return ayionphos_gi_mode;
+}
+
+void Environment::set_ayionphos_gi_energy(float p_energy) {
+	ayionphos_gi_energy = p_energy;
+	_update_ayionphos_gi();
+}
+
+float Environment::get_ayionphos_gi_energy() const {
+	return ayionphos_gi_energy;
+}
+
+void Environment::set_ayionphos_gi_bounce_feedback(float p_amount) {
+	ayionphos_gi_bounce_feedback = CLAMP(p_amount, 0.0f, 0.95f);
+	_update_ayionphos_gi();
+}
+
+float Environment::get_ayionphos_gi_bounce_feedback() const {
+	return ayionphos_gi_bounce_feedback;
+}
+
+void Environment::set_ayionphos_gi_short_range_ao_strength(float p_strength) {
+	ayionphos_gi_short_range_ao_strength = p_strength;
+	_update_ayionphos_gi();
+}
+
+float Environment::get_ayionphos_gi_short_range_ao_strength() const {
+	return ayionphos_gi_short_range_ao_strength;
+}
+
+void Environment::set_ayionphos_gi_short_range_gi_strength(float p_strength) {
+	ayionphos_gi_short_range_gi_strength = p_strength;
+	_update_ayionphos_gi();
+}
+
+float Environment::get_ayionphos_gi_short_range_gi_strength() const {
+	return ayionphos_gi_short_range_gi_strength;
+}
+
+void Environment::set_ayionphos_gi_max_trace_distance(float p_distance) {
+	ayionphos_gi_max_trace_distance = MAX(p_distance, 1.0f);
+	_update_ayionphos_gi();
+}
+
+float Environment::get_ayionphos_gi_max_trace_distance() const {
+	return ayionphos_gi_max_trace_distance;
+}
+
+void Environment::set_ayionphos_gi_sky_leaking(float p_leaking) {
+	ayionphos_gi_sky_leaking = CLAMP(p_leaking, 0.0f, 1.0f);
+	_update_ayionphos_gi();
+}
+
+float Environment::get_ayionphos_gi_sky_leaking() const {
+	return ayionphos_gi_sky_leaking;
+}
+
+void Environment::set_ayionphos_gi_max_roughness_glossy(float p_roughness) {
+	ayionphos_gi_max_roughness_glossy = CLAMP(p_roughness, 0.0f, 1.0f);
+	_update_ayionphos_gi();
+}
+
+float Environment::get_ayionphos_gi_max_roughness_glossy() const {
+	return ayionphos_gi_max_roughness_glossy;
+}
+
+void Environment::set_ayionphos_gi_use_radiance_cache(bool p_enabled) {
+	ayionphos_gi_use_radiance_cache = p_enabled;
+	_update_ayionphos_gi();
+}
+
+bool Environment::is_ayionphos_gi_using_radiance_cache() const {
+	return ayionphos_gi_use_radiance_cache;
+}
+
+void Environment::_update_ayionphos_gi() {
+	RS::get_singleton()->environment_set_ayionphos_gi(
+			environment,
+			ayionphos_gi_enabled,
+			RSE::EnvironmentAyionphosGIMode(ayionphos_gi_mode),
+			ayionphos_gi_energy,
+			ayionphos_gi_bounce_feedback,
+			ayionphos_gi_short_range_ao_strength,
+			ayionphos_gi_short_range_gi_strength,
+			ayionphos_gi_max_trace_distance,
+			ayionphos_gi_sky_leaking,
+			ayionphos_gi_max_roughness_glossy,
+			ayionphos_gi_use_radiance_cache);
+}
+
 // Glow
 
 void Environment::set_glow_enabled(bool p_enabled) {
@@ -1430,6 +1537,41 @@ void Environment::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sdfgi_normal_bias"), "set_sdfgi_normal_bias", "get_sdfgi_normal_bias");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sdfgi_probe_bias"), "set_sdfgi_probe_bias", "get_sdfgi_probe_bias");
 
+	// AyionphosGI
+
+	ClassDB::bind_method(D_METHOD("set_ayionphos_gi_enabled", "enabled"), &Environment::set_ayionphos_gi_enabled);
+	ClassDB::bind_method(D_METHOD("is_ayionphos_gi_enabled"), &Environment::is_ayionphos_gi_enabled);
+	ClassDB::bind_method(D_METHOD("set_ayionphos_gi_mode", "mode"), &Environment::set_ayionphos_gi_mode);
+	ClassDB::bind_method(D_METHOD("get_ayionphos_gi_mode"), &Environment::get_ayionphos_gi_mode);
+	ClassDB::bind_method(D_METHOD("set_ayionphos_gi_energy", "energy"), &Environment::set_ayionphos_gi_energy);
+	ClassDB::bind_method(D_METHOD("get_ayionphos_gi_energy"), &Environment::get_ayionphos_gi_energy);
+	ClassDB::bind_method(D_METHOD("set_ayionphos_gi_bounce_feedback", "amount"), &Environment::set_ayionphos_gi_bounce_feedback);
+	ClassDB::bind_method(D_METHOD("get_ayionphos_gi_bounce_feedback"), &Environment::get_ayionphos_gi_bounce_feedback);
+	ClassDB::bind_method(D_METHOD("set_ayionphos_gi_short_range_ao_strength", "strength"), &Environment::set_ayionphos_gi_short_range_ao_strength);
+	ClassDB::bind_method(D_METHOD("get_ayionphos_gi_short_range_ao_strength"), &Environment::get_ayionphos_gi_short_range_ao_strength);
+	ClassDB::bind_method(D_METHOD("set_ayionphos_gi_short_range_gi_strength", "strength"), &Environment::set_ayionphos_gi_short_range_gi_strength);
+	ClassDB::bind_method(D_METHOD("get_ayionphos_gi_short_range_gi_strength"), &Environment::get_ayionphos_gi_short_range_gi_strength);
+	ClassDB::bind_method(D_METHOD("set_ayionphos_gi_max_trace_distance", "distance"), &Environment::set_ayionphos_gi_max_trace_distance);
+	ClassDB::bind_method(D_METHOD("get_ayionphos_gi_max_trace_distance"), &Environment::get_ayionphos_gi_max_trace_distance);
+	ClassDB::bind_method(D_METHOD("set_ayionphos_gi_sky_leaking", "leaking"), &Environment::set_ayionphos_gi_sky_leaking);
+	ClassDB::bind_method(D_METHOD("get_ayionphos_gi_sky_leaking"), &Environment::get_ayionphos_gi_sky_leaking);
+	ClassDB::bind_method(D_METHOD("set_ayionphos_gi_max_roughness_glossy", "roughness"), &Environment::set_ayionphos_gi_max_roughness_glossy);
+	ClassDB::bind_method(D_METHOD("get_ayionphos_gi_max_roughness_glossy"), &Environment::get_ayionphos_gi_max_roughness_glossy);
+	ClassDB::bind_method(D_METHOD("set_ayionphos_gi_use_radiance_cache", "enabled"), &Environment::set_ayionphos_gi_use_radiance_cache);
+	ClassDB::bind_method(D_METHOD("is_ayionphos_gi_using_radiance_cache"), &Environment::is_ayionphos_gi_using_radiance_cache);
+
+	ADD_GROUP("AyionphosGI", "ayionphos_gi_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ayionphos_gi_enabled", PROPERTY_HINT_GROUP_ENABLE), "set_ayionphos_gi_enabled", "is_ayionphos_gi_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "ayionphos_gi_mode", PROPERTY_HINT_ENUM, "Live (No Bake),Semi-Baked (High Quality),Hybrid (Auto)"), "set_ayionphos_gi_mode", "get_ayionphos_gi_mode");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ayionphos_gi_energy", PROPERTY_HINT_RANGE, "0,16,0.01,or_greater"), "set_ayionphos_gi_energy", "get_ayionphos_gi_energy");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ayionphos_gi_bounce_feedback", PROPERTY_HINT_RANGE, "0,0.95,0.01"), "set_ayionphos_gi_bounce_feedback", "get_ayionphos_gi_bounce_feedback");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ayionphos_gi_short_range_ao_strength", PROPERTY_HINT_RANGE, "0,2,0.01"), "set_ayionphos_gi_short_range_ao_strength", "get_ayionphos_gi_short_range_ao_strength");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ayionphos_gi_short_range_gi_strength", PROPERTY_HINT_RANGE, "0,4,0.01"), "set_ayionphos_gi_short_range_gi_strength", "get_ayionphos_gi_short_range_gi_strength");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ayionphos_gi_max_trace_distance", PROPERTY_HINT_RANGE, "4,256,0.5,or_greater,suffix:m"), "set_ayionphos_gi_max_trace_distance", "get_ayionphos_gi_max_trace_distance");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ayionphos_gi_sky_leaking", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_ayionphos_gi_sky_leaking", "get_ayionphos_gi_sky_leaking");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ayionphos_gi_max_roughness_glossy", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_ayionphos_gi_max_roughness_glossy", "get_ayionphos_gi_max_roughness_glossy");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ayionphos_gi_use_radiance_cache"), "set_ayionphos_gi_use_radiance_cache", "is_ayionphos_gi_using_radiance_cache");
+
 	// Glow
 
 	ClassDB::bind_method(D_METHOD("set_glow_enabled", "enabled"), &Environment::set_glow_enabled);
@@ -1632,6 +1774,10 @@ void Environment::_bind_methods() {
 	BIND_ENUM_CONSTANT(SDFGI_Y_SCALE_50_PERCENT);
 	BIND_ENUM_CONSTANT(SDFGI_Y_SCALE_75_PERCENT);
 	BIND_ENUM_CONSTANT(SDFGI_Y_SCALE_100_PERCENT);
+
+	BIND_ENUM_CONSTANT(AYIONPHOS_GI_MODE_LIVE);
+	BIND_ENUM_CONSTANT(AYIONPHOS_GI_MODE_SEMI_BAKED);
+	BIND_ENUM_CONSTANT(AYIONPHOS_GI_MODE_HYBRID);
 }
 
 Environment::Environment() {
@@ -1654,6 +1800,7 @@ Environment::Environment() {
 	_update_ssao();
 	_update_ssil();
 	_update_sdfgi();
+	_update_ayionphos_gi();
 	_update_glow();
 	_update_fog();
 	_update_adjustment();

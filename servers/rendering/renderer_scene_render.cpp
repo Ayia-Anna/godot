@@ -584,6 +584,52 @@ RSE::EnvironmentSDFGIYScale RendererSceneRender::environment_get_sdfgi_y_scale(R
 	return environment_storage.environment_get_sdfgi_y_scale(p_env);
 }
 
+// AyionphosGI
+
+void RendererSceneRender::environment_set_ayionphos_gi(RID p_env, bool p_enable, RSE::EnvironmentAyionphosGIMode p_mode, float p_energy, float p_bounce_feedback, float p_short_range_ao_strength, float p_short_range_gi_strength, float p_max_trace_distance, float p_sky_leaking, float p_max_roughness_glossy, bool p_use_radiance_cache) {
+	environment_storage.environment_set_ayionphos_gi(p_env, p_enable, p_mode, p_energy, p_bounce_feedback, p_short_range_ao_strength, p_short_range_gi_strength, p_max_trace_distance, p_sky_leaking, p_max_roughness_glossy, p_use_radiance_cache);
+}
+
+bool RendererSceneRender::environment_get_ayionphos_gi_enabled(RID p_env) const {
+	return environment_storage.environment_get_ayionphos_gi_enabled(p_env);
+}
+
+RSE::EnvironmentAyionphosGIMode RendererSceneRender::environment_get_ayionphos_gi_mode(RID p_env) const {
+	return environment_storage.environment_get_ayionphos_gi_mode(p_env);
+}
+
+float RendererSceneRender::environment_get_ayionphos_gi_energy(RID p_env) const {
+	return environment_storage.environment_get_ayionphos_gi_energy(p_env);
+}
+
+float RendererSceneRender::environment_get_ayionphos_gi_bounce_feedback(RID p_env) const {
+	return environment_storage.environment_get_ayionphos_gi_bounce_feedback(p_env);
+}
+
+float RendererSceneRender::environment_get_ayionphos_gi_short_range_ao_strength(RID p_env) const {
+	return environment_storage.environment_get_ayionphos_gi_short_range_ao_strength(p_env);
+}
+
+float RendererSceneRender::environment_get_ayionphos_gi_short_range_gi_strength(RID p_env) const {
+	return environment_storage.environment_get_ayionphos_gi_short_range_gi_strength(p_env);
+}
+
+float RendererSceneRender::environment_get_ayionphos_gi_max_trace_distance(RID p_env) const {
+	return environment_storage.environment_get_ayionphos_gi_max_trace_distance(p_env);
+}
+
+float RendererSceneRender::environment_get_ayionphos_gi_sky_leaking(RID p_env) const {
+	return environment_storage.environment_get_ayionphos_gi_sky_leaking(p_env);
+}
+
+float RendererSceneRender::environment_get_ayionphos_gi_max_roughness_glossy(RID p_env) const {
+	return environment_storage.environment_get_ayionphos_gi_max_roughness_glossy(p_env);
+}
+
+bool RendererSceneRender::environment_get_ayionphos_gi_use_radiance_cache(RID p_env) const {
+	return environment_storage.environment_get_ayionphos_gi_use_radiance_cache(p_env);
+}
+
 // Adjustments
 
 void RendererSceneRender::environment_set_adjustment(RID p_env, bool p_enable, float p_brightness, float p_contrast, float p_saturation, bool p_use_1d_color_correction, RID p_color_correction) {
