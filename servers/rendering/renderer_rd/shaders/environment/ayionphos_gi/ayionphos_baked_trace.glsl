@@ -142,6 +142,150 @@ vec3 sample_baked_aniso_radiance(uint p_bid, vec3 p_grid_pos, ivec3 p_bcell, vec
 	return (hit_light.rgb * inv_cov) * aniso_w;
 }
 
+#ifndef MODE_HYBRID_PREPASS
+struct AyBakedRCCoverage {
+	uint clipmap;
+	uint probes[8];
+	vec3 fraction;
+	float handoff_distance;
+};
+
+bool get_baked_rc_coverage(vec3 p_world_pos, float p_dither, out AyBakedRCCoverage o_coverage) {
+	for (uint c = 0u; c < AY_RC_CLIPMAPS; c++) {
+		if (ay_rc_baked_clipmap_weight(rc, c, p_world_pos, ay_frame.camera_position.xyz) <= p_dither) {
+			continue;
+		}
+		float spacing = rc.clipmap_spacing[c].x;
+		// Lumen uses ProbeTMin plus a cell diagonal. Keep at least two diagonals of detailed
+		// tracing, since this atlas also stores close hits for the baked surface-lighting pass.
+		float handoff_distance = max(rc.clipmap_spacing[c].z, 2.0 * sqrt(3.0) * spacing);
+		if (handoff_distance >= ay_frame.max_world_trace_dist) {
+			break;
+		}
+
+		vec3 cell = p_world_pos * rc.clipmap_spacing[c].y - vec3(0.5);
+		ivec3 base = ivec3(floor(cell));
+		bool covered = true;
+		for (uint i = 0u; i < 8u; i++) {
+			ivec3 wc = base + ay_rc_corner_offset(i);
+			uint raw = rc_indirection.pool_idx[ay_rc_toroidal_cell_index(c, wc)];
+			if (raw >= AY_RC_POOL_SIZE) {
+				covered = false;
+				break;
+			}
+			AyRCProbeMeta probe = rc_meta.meta[raw];
+			if (probe.clipmap != int(c) || any(notEqual(ivec3(probe.cell_x, probe.cell_y, probe.cell_z), wc))) {
+				covered = false;
+				break;
+			}
+			o_coverage.probes[i] = raw;
+		}
+		if (covered) {
+			o_coverage.clipmap = c;
+			o_coverage.fraction = fract(cell);
+			o_coverage.handoff_distance = handoff_distance;
+			return true;
+		}
+	}
+	return false;
+}
+
+float baked_rc_texel_variance(vec4 p_texels) {
+	float mean = dot(p_texels, vec4(0.25));
+	vec4 delta = p_texels - mean;
+	return dot(delta, delta) * 0.25;
+}
+
+bool sample_baked_rc(AyBakedRCCoverage p_coverage, vec3 p_world_pos, vec3 p_origin, vec3 p_normal, vec3 p_dir, out vec4 o_sample, out float o_distance) {
+	vec4 radiance_sum = vec4(0.0);
+	vec3 radiance_second_moment = vec3(0.0);
+	float distance_sum = 0.0;
+	float weight_sum = 0.0;
+	uint clip = p_coverage.clipmap;
+	float spacing = rc.clipmap_spacing[clip].x;
+	float reproj_radius = max(rc.clipmap_spacing[clip].z * 1.5, spacing * 2.5);
+	ivec3 base = ivec3(floor(p_world_pos * rc.clipmap_spacing[clip].y - vec3(0.5)));
+	float vox_size = vol.local_min_voxel.w;
+	vec3 receiver = p_world_pos + p_normal * (vox_size * 0.85);
+
+	for (uint i = 0u; i < 8u; i++) {
+		ivec3 offset = ay_rc_corner_offset(i);
+		uint idx = p_coverage.probes[i];
+		vec3 probe_pos = ay_rc_cell_world_pos(rc, clip, base + offset) + rc_meta.meta[idx].world_offset.xyz;
+		vec3 trilinear = mix(vec3(1.0) - p_coverage.fraction, p_coverage.fraction, vec3(offset));
+		float normal_weight = smoothstep(-0.02, 0.16, dot(probe_pos - p_world_pos, p_normal));
+		float weight = trilinear.x * trilinear.y * trilinear.z * normal_weight;
+		if (weight <= 1e-4) {
+			continue;
+		}
+
+		vec3 midpoint = (vol.world_to_volume * vec4(mix(receiver, probe_pos, 0.5), 1.0)).xyz;
+		vec3 grid_pos = (midpoint - vol.local_min_voxel.xyz) * vol.local_max_inv_voxel.w;
+		if (all(greaterThanEqual(grid_pos, vec3(0.0))) && all(lessThan(grid_pos, vec3(vol.grid_size.xyz)))) {
+			ivec3 cell = ay_baked_grid_to_brick_cell(vol, grid_pos);
+			uint brick = brick_indirection.brick_ids[ay_baked_brick_linear_index(vol, cell)];
+			if (brick != AY_BAKED_INVALID_BRICK) {
+				vec3 uvw = ay_baked_voxel_to_atlas_uvw(vol, brick, grid_pos, cell);
+				float sdf = ay_baked_decode_sdf(textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw, 0.0).r);
+				weight *= smoothstep(-0.25, 0.35, sdf);
+			}
+		}
+		vec3 to_receiver = receiver - probe_pos;
+		float receiver_dist = length(to_receiver);
+		if (receiver_dist > 0.20 && weight > 1e-4) {
+			float probe_depth = texelFetch(sampler2D(rc_hit_dist_atlas, point_sampler), ay_rc_probe_depth_texel(idx, to_receiver / receiver_dist), 0).r;
+			weight *= smoothstep(receiver_dist * 0.45, receiver_dist * 0.85, probe_depth);
+		}
+		if (weight <= 1e-4) {
+			continue;
+		}
+
+		vec3 sample_dir;
+		float correction;
+		ay_rc_sphere_parallax(p_world_pos, p_dir, probe_pos, reproj_radius, sample_dir, correction);
+		float depth = texelFetch(sampler2D(rc_hit_dist_atlas, point_sampler), ay_rc_probe_depth_texel(idx, sample_dir), 0).r;
+		float ray_distance = dot(probe_pos + sample_dir * depth - p_origin, p_dir);
+		// A cache hit inside the interval already tested by the detailed ray is nearby geometry
+		// seen from another probe. Reject it instead of projecting it onto the receiving surface.
+		weight *= smoothstep(p_coverage.handoff_distance - spacing * 0.5, p_coverage.handoff_distance, ray_distance);
+		if (weight <= 1e-4) {
+			continue;
+		}
+		vec2 uv = ay_rc_probe_oct_border_uv(idx, sample_dir);
+		vec4 sample_value = textureLod(sampler2D(rc_radiance_atlas, linear_sampler), uv, 0.0);
+		vec3 radiance = sample_value.rgb * correction;
+		vec3 second_moment = radiance * radiance;
+		if (sample_value.a < 0.5) {
+			// A narrow emitter can occupy a large fraction of an 8x8 probe texel. Include
+			// contrast across the directional footprint, even when a single probe has most of the weight.
+			vec3 footprint_variance = vec3(
+					baked_rc_texel_variance(textureGather(sampler2D(rc_radiance_atlas, linear_sampler), uv, 0)),
+					baked_rc_texel_variance(textureGather(sampler2D(rc_radiance_atlas, linear_sampler), uv, 1)),
+					baked_rc_texel_variance(textureGather(sampler2D(rc_radiance_atlas, linear_sampler), uv, 2)));
+			second_moment += footprint_variance * (correction * correction);
+		}
+		radiance_sum += vec4(radiance, sample_value.a) * weight;
+		radiance_second_moment += second_moment * weight;
+		distance_sum += ray_distance * weight;
+		weight_sum += weight;
+	}
+
+	if (weight_sum < 0.05) {
+		return false;
+	}
+	o_sample = radiance_sum / weight_sum;
+	vec3 mean_squared = o_sample.rgb * o_sample.rgb;
+	vec3 variance = radiance_second_moment / weight_sum - mean_squared;
+	// Fall back to the detailed ray when the direction is unresolved at cache resolution.
+	// Ignore disagreement whose absolute energy is too small to affect the gathered lighting.
+	if (any(greaterThan(variance, mean_squared * 0.25 + vec3(0.01)))) {
+		return false;
+	}
+	o_distance = clamp(distance_sum / weight_sum, p_coverage.handoff_distance, ay_frame.max_world_trace_dist);
+	return true;
+}
+#endif
+
 void main() {
 	uint idx = gl_GlobalInvocationID.x;
 	uint total_rays = min(compact_count.count, compact_count.max_rays);
@@ -177,46 +321,28 @@ void main() {
 			abs(local_dir.z) > 1e-6 ? 1.0 / local_dir.z : 1e6);
 
 #ifndef MODE_HYBRID_PREPASS
-	// Check World Radiance Cache coverage for near-field cutoff in SEMI_BAKED mode
-	bool rc_active = !b_skip_rc && ((ay_frame.flags & AY_FLAG_USE_RADIANCE_CACHE) != 0u) && (rc.enabled != 0u);
-	uint rc_clip = rc_active ? ay_rc_find_clipmap(rc, probe_world_pos) : AY_RC_CLIPMAPS;
-	bool has_rc_probe = false;
-	ivec3 rc_base_world = ivec3(0);
-	vec3 rc_frac = vec3(0.0);
-	if (rc_clip < AY_RC_CLIPMAPS) {
-		vec3 fcell = probe_world_pos * rc.clipmap_spacing[rc_clip].y - vec3(rc.clipmap_origin_cell[rc_clip].xyz) - vec3(0.5);
-		ivec3 base_local = ivec3(floor(fcell));
-		rc_frac = clamp(fcell - vec3(base_local), vec3(0.0), vec3(1.0));
-		rc_base_world = rc.clipmap_origin_cell[rc_clip].xyz + base_local;
-		for (int dz = 0; dz < 2 && !has_rc_probe; dz++) {
-			for (int dy = 0; dy < 2 && !has_rc_probe; dy++) {
-				for (int dx = 0; dx < 2 && !has_rc_probe; dx++) {
-					ivec3 wc = rc_base_world + ivec3(dx, dy, dz);
-					if (ay_rc_world_cell_in_clipmap(rc, rc_clip, wc)) {
-						if (ay_rc_is_probe_ready(rc_indirection.pool_idx[ay_rc_toroidal_cell_index(rc_clip, wc)])) {
-							has_rc_probe = true;
-						}
-					}
-				}
-			}
-		}
+	AyBakedRCCoverage coverage;
+	bool can_sample_rc = !b_skip_rc && ((ay_frame.flags & AY_FLAG_USE_RADIANCE_CACHE) != 0u) && (rc.enabled != 0u);
+	if (can_sample_rc) {
+		float dither = ay_hash22(uvec2(trace_buf_coord), ay_frame.frame_index & 15u).x;
+		can_sample_rc = get_baked_rc_coverage(probe_world_pos, dither, coverage);
 	}
-	float trace_cutoff = has_rc_probe ? min(ay_frame.max_world_trace_dist, rc.clipmap_spacing[rc_clip].z) : ay_frame.max_world_trace_dist;
-#else
-	float trace_cutoff = ay_frame.max_world_trace_dist;
+	bool b_reached_rc = false;
+	vec4 rc_value;
+	float rc_distance;
 #endif
 
 	float t_enter = 0.0;
 	float t_exit = 0.0;
 	bool b_hit = false;
-	float hit_t = trace_cutoff;
+	float hit_t = ay_frame.max_world_trace_dist;
 	uint hit_bid = AY_BAKED_INVALID_BRICK;
 	vec3 hit_gpos = vec3(0.0);
 	ivec3 hit_bcell = ivec3(0);
 
 	if (vol.brick_grid_size.w != 0 && ay_baked_intersect_aabb(local_origin, inv_local_dir, vol.local_min_voxel.xyz, vol.local_max_inv_voxel.xyz, t_enter, t_exit)) {
 		float t_cur = max(t_enter, start_t);
-		float t_end = min(t_exit, trace_cutoff);
+		float t_end = min(t_exit, ay_frame.max_world_trace_dist);
 
 		vec3 grid_f = vec3(vol.grid_size.xyz);
 		vec3 inv_brick_grid = 1.0 / vec3(vol.brick_grid_size.xyz);
@@ -240,6 +366,16 @@ void main() {
 		}
 
 		while (t_cur < t_end && steps < max_steps) {
+#ifndef MODE_HYBRID_PREPASS
+			if (can_sample_rc && t_cur >= coverage.handoff_distance) {
+				can_sample_rc = false;
+				b_reached_rc = sample_baked_rc(coverage, probe_world_pos, origin_world, probe_normal, ray_dir, rc_value, rc_distance);
+				if (b_reached_rc) {
+					break;
+				}
+				// Insufficient visible cache coverage. Resume the same SDF march.
+			}
+#endif
 			vec3 lpos = local_origin + local_dir * t_cur;
 			vec3 gpos = (lpos - vol.local_min_voxel.xyz) * inv_vox;
 			if (any(lessThan(gpos, vec3(0.0))) || any(greaterThanEqual(gpos, grid_f))) {
@@ -318,6 +454,10 @@ void main() {
 			}
 		}
 
+#ifndef MODE_HYBRID_PREPASS
+		can_sample_rc = can_sample_rc && t_cur >= t_end;
+#endif
+
 		// Grazing timeout inside volume: treat as surface hit rather than outdoor sky
 		if (!b_hit && steps >= max_steps && last_bid != AY_BAKED_INVALID_BRICK && last_d < 1.25) {
 			b_hit = true;
@@ -342,9 +482,12 @@ void main() {
 #else
 	vec3 radiance;
 	float hit_dist;
-	bool b_reached_rc = false;
 	float rc_sky_vis = 0.0;
 
+	if (!b_hit && can_sample_rc) {
+		// The ray left the baked volume before the handoff distance.
+		b_reached_rc = sample_baked_rc(coverage, probe_world_pos, origin_world, probe_normal, ray_dir, rc_value, rc_distance);
+	}
 	if (b_hit) {
 		radiance = sample_baked_aniso_radiance(hit_bid, hit_gpos, hit_bcell, local_dir);
 		radiance = ay_clamp_firefly(radiance, ay_frame.max_ray_intensity);
@@ -352,101 +495,12 @@ void main() {
 			radiance += sample_sky_fallback(ray_dir, sky_mip) * ay_frame.sky_leaking;
 		}
 		hit_dist = clamp(hit_t, 0.0, ay_frame.max_world_trace_dist);
-	} else if (has_rc_probe) {
-		vec4 rc_accum = vec4(0.0);
-		float dist_accum = 0.0;
-		float w_sum = 0.0;
-		vec4 rc_fb_accum = vec4(0.0);
-		float dist_fb_accum = 0.0;
-		float w_fb_sum = 0.0;
-		float rc_spacing = rc.clipmap_spacing[rc_clip].x;
-
-		for (int dz = 0; dz < 2; dz++) {
-			for (int dy = 0; dy < 2; dy++) {
-				for (int dx = 0; dx < 2; dx++) {
-					ivec3 wc = rc_base_world + ivec3(dx, dy, dz);
-					if (!ay_rc_world_cell_in_clipmap(rc, rc_clip, wc)) {
-						continue;
-					}
-					uint raw = rc_indirection.pool_idx[ay_rc_toroidal_cell_index(rc_clip, wc)];
-					if (!ay_rc_is_probe_ready(raw)) {
-						continue;
-					}
-					float tw = ((dx == 0) ? (1.0 - rc_frac.x) : rc_frac.x) *
-							((dy == 0) ? (1.0 - rc_frac.y) : rc_frac.y) *
-							((dz == 0) ? (1.0 - rc_frac.z) : rc_frac.z);
-					tw = max(tw, 1e-4);
-
-					vec3 rc_pos = ay_rc_cell_world_pos(rc, rc_clip, wc) + rc_meta.meta[raw & 0x7FFFFFFFu].world_offset.xyz;
-					float plane_bias = dot(rc_pos - probe_world_pos, probe_normal);
-					float normal_w = smoothstep(-0.02, 0.16, plane_bias);
-					if (normal_w <= 1e-4) {
-						continue;
-					}
-
-					float reproj_radius = max(rc.clipmap_spacing[rc_clip].z * 1.5, rc_spacing * 2.5);
-					vec3 sample_dir;
-					float solid_angle_corr;
-					ay_rc_sphere_parallax(probe_world_pos, ray_dir, rc_pos, reproj_radius, sample_dir, solid_angle_corr);
-
-					vec2 rc_uv = ay_rc_probe_oct_border_uv(raw, sample_dir);
-					vec4 rc_val = textureLod(sampler2D(rc_radiance_atlas, linear_sampler), rc_uv, 0.0);
-					rc_val.rgb *= solid_angle_corr;
-					float approx_hit_dist = max(texelFetch(sampler2D(rc_hit_dist_atlas, point_sampler), ay_rc_probe_depth_texel(raw, sample_dir), 0).r, rc_spacing * 0.5);
-
-					// Lightweight 1-tap midpoint Baked SDF check (OFFSET_USING_GBUFFER already pulls visible probes indoors)
-					float vis_w = 1.0;
-					vec3 seg_start = probe_world_pos + probe_normal * (vox_size * 0.85);
-					vec3 seg_l0 = (vol.world_to_volume * vec4(seg_start, 1.0)).xyz;
-					vec3 seg_l1 = (vol.world_to_volume * vec4(rc_pos, 1.0)).xyz;
-					vec3 grid_f = vec3(vol.grid_size.xyz);
-					vec3 gp = (mix(seg_l0, seg_l1, 0.50) - vol.local_min_voxel.xyz) * inv_vox;
-					if (all(greaterThanEqual(gp, vec3(0.0))) && all(lessThan(gp, grid_f))) {
-						ivec3 bc = ay_baked_grid_to_brick_cell(vol, gp);
-						uint b_id = brick_indirection.brick_ids[ay_baked_brick_linear_index(vol, bc)];
-						if (b_id != AY_BAKED_INVALID_BRICK) {
-							float sd = ay_baked_decode_sdf(textureLod(sampler3D(baked_sdf_atlas, linear_sampler), ay_baked_voxel_to_atlas_uvw(vol, b_id, gp, bc), 0.0).r);
-							vis_w = smoothstep(-0.25, 0.35, sd);
-						}
-					}
-					vec3 rc_to_probe = seg_start - rc_pos;
-					float d_rc_probe = length(rc_to_probe);
-					if (d_rc_probe > 0.20 && vis_w > 1e-3) {
-						float probe_vis = texelFetch(sampler2D(rc_hit_dist_atlas, point_sampler), ay_rc_probe_depth_texel(raw, rc_to_probe / d_rc_probe), 0).r;
-						vis_w *= smoothstep(d_rc_probe * 0.45, d_rc_probe * 0.85, probe_vis);
-					}
-
-					float w = tw * normal_w * vis_w;
-					rc_accum += rc_val * w;
-					dist_accum += approx_hit_dist * w;
-					w_sum += w;
-
-					float fb_w = tw * normal_w;
-					rc_fb_accum += rc_val * fb_w;
-					dist_fb_accum += approx_hit_dist * fb_w;
-					w_fb_sum += fb_w;
-				}
-			}
-		}
-
-		if (w_sum <= 1e-4 && w_fb_sum > 1e-4) {
-			rc_accum = rc_fb_accum;
-			dist_accum = dist_fb_accum;
-			w_sum = w_fb_sum;
-		}
-
-		if (w_sum > 1e-5) {
-			rc_accum /= w_sum;
-			rc_sky_vis = clamp(rc_accum.a, 0.0, 1.0);
-			radiance = rc_accum.rgb + sample_sky_fallback(ray_dir, sky_mip) * rc_sky_vis;
-			radiance = ay_clamp_firefly(radiance, ay_frame.max_ray_intensity);
-			hit_dist = clamp(dist_accum / w_sum, trace_cutoff, ay_frame.max_world_trace_dist);
-			b_reached_rc = true;
-			b_hit = (rc_sky_vis < 0.5);
-		} else {
-			radiance = sample_sky_fallback(ray_dir, sky_mip);
-			hit_dist = ay_frame.max_world_trace_dist;
-		}
+	} else if (b_reached_rc) {
+		rc_sky_vis = clamp(rc_value.a, 0.0, 1.0);
+		radiance = rc_value.rgb + sample_sky_fallback(ray_dir, sky_mip) * rc_sky_vis;
+		radiance = ay_clamp_firefly(radiance, ay_frame.max_ray_intensity);
+		hit_dist = rc_distance;
+		b_hit = rc_sky_vis < 0.5;
 	} else {
 		radiance = sample_sky_fallback(ray_dir, sky_mip);
 		hit_dist = ay_frame.max_world_trace_dist;

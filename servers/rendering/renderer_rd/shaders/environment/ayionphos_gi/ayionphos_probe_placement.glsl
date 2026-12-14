@@ -42,6 +42,19 @@ layout(set = 0, binding = 9, std430) restrict buffer RCCellMarkBuf {
 	uint last_used[];
 }
 rc_cell_mark;
+
+void mark_rc_cell(uint p_clip, ivec3 p_cell) {
+	if (ay_rc_world_cell_in_clipmap(rc, p_clip, p_cell)) {
+		atomicMax(rc_cell_mark.last_used[ay_rc_toroidal_cell_index(p_clip, p_cell)], rc.frame_index);
+	}
+}
+
+void mark_rc_corners(uint p_clip, vec3 p_world_pos) {
+	ivec3 base = ivec3(floor(p_world_pos * rc.clipmap_spacing[p_clip].y - vec3(0.5)));
+	for (uint i = 0u; i < 8u; i++) {
+		mark_rc_cell(p_clip, base + ay_rc_corner_offset(i));
+	}
+}
 #endif
 
 vec3 write_probe_gbuffer(ivec2 p_atlas_coord, ivec2 p_screen_pos, float p_device_z) {
@@ -109,28 +122,30 @@ void main() {
 
 	// Mark surrounding 2x2x2 World Radiance Cache cells so GPU-driven pool allocates probes on visible surfaces
 	if (dev_z > 0.0 && rc.enabled != 0u) {
-		uint rc_c = ay_rc_find_clipmap(rc, world_pos);
-		if (rc_c < AY_RC_CLIPMAPS) {
-			vec3 fcell = world_pos * rc.clipmap_spacing[rc_c].y - vec3(rc.clipmap_origin_cell[rc_c].xyz) - vec3(0.5);
-			ivec3 base_world = rc.clipmap_origin_cell[rc_c].xyz + ivec3(floor(fcell));
-			for (int dz = 0; dz < 2; dz++) {
-				for (int dy = 0; dy < 2; dy++) {
-					for (int dx = 0; dx < 2; dx++) {
-						ivec3 wc = base_world + ivec3(dx, dy, dz);
-						if (ay_rc_world_cell_in_clipmap(rc, rc_c, wc)) {
-							uint cell_idx = ay_rc_toroidal_cell_index(rc_c, wc);
-							atomicMax(rc_cell_mark.last_used[cell_idx], rc.frame_index);
-						}
+		uint rc_c = AY_RC_CLIPMAPS;
+		if ((ay_frame.flags & AY_FLAG_BAKED_WORLD_TRACE) != 0u) {
+			// Request both interpolation neighborhoods wherever the baked trace can choose either layer.
+			for (uint c = 0u; c < AY_RC_CLIPMAPS; c++) {
+				float weight = ay_rc_baked_clipmap_weight(rc, c, world_pos, ay_frame.camera_position.xyz);
+				if (weight > 0.0) {
+					mark_rc_corners(c, world_pos);
+					rc_c = c;
+					if (weight >= 1.0) {
+						break;
 					}
 				}
 			}
+		} else {
+			rc_c = ay_rc_find_clipmap(rc, world_pos);
+			if (rc_c < AY_RC_CLIPMAPS) {
+				mark_rc_corners(rc_c, world_pos);
+			}
+		}
+		if (rc_c < AY_RC_CLIPMAPS) {
 			// Also mark enclosing coarser cell for cascade 1/2 world bounce coverage
 			if (rc_c + 1u < AY_RC_CLIPMAPS) {
 				uint c2 = rc_c + 1u;
-				ivec3 wc2 = ivec3(floor(world_pos * rc.clipmap_spacing[c2].y));
-				if (ay_rc_world_cell_in_clipmap(rc, c2, wc2)) {
-					atomicMax(rc_cell_mark.last_used[ay_rc_toroidal_cell_index(c2, wc2)], rc.frame_index);
-				}
+				mark_rc_cell(c2, ivec3(floor(world_pos * rc.clipmap_spacing[c2].y)));
 			}
 		}
 	}

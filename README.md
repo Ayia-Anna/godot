@@ -63,6 +63,9 @@ It is maintained by the Godot community in its own [GitHub repository](https://g
 The [class reference](https://docs.godotengine.org/en/latest/classes/)
 is also accessible from the Godot editor.
 
+For this fork's global illumination system, see the
+[AyionphosGI 使用指南](docs/ayionphos_gi_user_guide.md) for setup, tuning, and performance guidance.
+
 We also maintain official demos in their own [GitHub repository](https://github.com/godotengine/godot-demo-projects)
 as well as the [Asset Store](https://store.godotengine.org/).
 
