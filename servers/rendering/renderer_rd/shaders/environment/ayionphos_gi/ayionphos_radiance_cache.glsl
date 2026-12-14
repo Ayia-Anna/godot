@@ -355,29 +355,38 @@ shared vec3 shared_final_probe_pos;
 void main() {
 	uint queue_idx = gl_WorkGroupID.x;
 	uint update_count = min(rc_queue.data[0], rc.max_updates);
-	if (queue_idx >= update_count) {
-		return;
-	}
-
 	ivec2 tid = ivec2(gl_LocalInvocationID.xy);
 	uint lid = uint(tid.y * 8 + tid.x);
-	uint pool_idx = rc_queue.data[4u + queue_idx];
-	int clip = rc_meta.meta[pool_idx].clipmap;
-	if (clip < 0) {
-		return;
+
+	bool active_probe = (queue_idx < update_count);
+	uint pool_idx = 0u;
+	uint clipmap = 0u;
+	ivec3 world_cell = ivec3(0);
+	float spacing = 1.0;
+	uint trace_count = 0u;
+	vec3 base_probe_pos = vec3(0.0);
+	vec4 prev_offset = vec4(0.0);
+	vec3 cur_probe_pos = vec3(0.0);
+
+	if (active_probe) {
+		pool_idx = rc_queue.data[4u + queue_idx];
+		int clip = rc_meta.meta[pool_idx].clipmap;
+		if (clip < 0) {
+			active_probe = false;
+		} else {
+			clipmap = uint(clip);
+			world_cell = ivec3(rc_meta.meta[pool_idx].cell_x, rc_meta.meta[pool_idx].cell_y, rc_meta.meta[pool_idx].cell_z);
+			spacing = rc.clipmap_spacing[clipmap].x;
+			trace_count = rc_meta.meta[pool_idx].state.z;
+			base_probe_pos = ay_rc_cell_world_pos(rc, clipmap, world_cell);
+			prev_offset = rc_meta.meta[pool_idx].world_offset;
+			cur_probe_pos = base_probe_pos + prev_offset.xyz;
+		}
 	}
-
-	uint clipmap = uint(clip);
-	ivec3 world_cell = ivec3(rc_meta.meta[pool_idx].cell_x, rc_meta.meta[pool_idx].cell_y, rc_meta.meta[pool_idx].cell_z);
-	float spacing = rc.clipmap_spacing[clipmap].x;
-	uint trace_count = rc_meta.meta[pool_idx].state.z;
-
-	vec3 base_probe_pos = ay_rc_cell_world_pos(rc, clipmap, world_cell);
-	vec4 prev_offset = rc_meta.meta[pool_idx].world_offset;
-	vec3 cur_probe_pos = base_probe_pos + prev_offset.xyz;
 
 	// UE 5.9 LumenRadianceCache.usf (L158-246) OFFSET_USING_GBUFFER:
 	// Pull probes that landed behind a roof/wall onto the camera-visible indoor side using scalar shared atomics (WebGPU-safe).
+	// All barrier() calls stay in top-level uniform control flow for strict WGSL uniformity analysis.
 	if (lid == 0u) {
 		shared_off_x = 0u;
 		shared_off_y = 0u;
@@ -385,41 +394,44 @@ void main() {
 		shared_off_w = 0u;
 		shared_probe_hidden = 0u;
 		shared_reset_history = 0u;
+		shared_final_probe_pos = cur_probe_pos;
 	}
 	barrier();
 
 	float max_gb_off = 0.45 * spacing;
-	vec4 proj_clip = ay_frame.world_to_clip * vec4(cur_probe_pos, 1.0);
-	float probe_linear_z = -(ay_frame.world_to_view * vec4(cur_probe_pos, 1.0)).z;
-	if (proj_clip.w > 0.05 && probe_linear_z > 0.05) {
-		vec2 probe_uv = (proj_clip.xy / proj_clip.w) * 0.5 + 0.5;
-		vec2 px_off = (lid == 0u) ? vec2(0.0) : (ay_rc_hammersley64(lid) - 0.5) * 16.0;
-		ivec2 spx = ivec2(floor(probe_uv * vec2(ay_frame.screen_size) + px_off));
-		if (all(greaterThanEqual(spx, ivec2(0))) && all(lessThan(spx, ay_frame.screen_size))) {
-			float s_dev_z = texelFetch(sampler2D(depth_buffer, point_sampler), spx, 0).r;
-			if (s_dev_z > 0.0) {
-				vec2 suv = (vec2(spx) + 0.5) * ay_frame.inv_screen_size;
-				vec3 s_view = ay_reconstruct_view_pos(suv, s_dev_z);
-				float s_lin_z = max(-s_view.z, 0.01);
-				if (lid == 0u && probe_linear_z > s_lin_z) {
-					shared_probe_hidden = 1u;
-				}
-				if (probe_linear_z > s_lin_z - 0.05 * spacing) {
-					vec3 s_world = (ay_frame.view_to_world * vec4(s_view, 1.0)).xyz;
-					vec4 s_nr = texelFetch(sampler2D(normal_roughness_buffer, point_sampler), spx, 0);
-					vec3 s_n;
-					float s_r;
-					bool s_dyn;
-					ay_decode_normal_roughness(s_nr, s_n, s_r, s_dyn);
-					vec3 v_to_cam = normalize(ay_frame.camera_position.xyz - s_world);
-					vec3 ideal_pos = s_world + (s_n * 0.20 + v_to_cam * 0.80) * (0.20 * spacing);
-					vec3 sample_off = ideal_pos - base_probe_pos;
-					if (all(lessThan(abs(sample_off), vec3(max_gb_off)))) {
-						atomicAdd(shared_off_w, 1u);
-						vec3 q = clamp(round((sample_off / max_gb_off) * 64.0 + 64.0), vec3(0.0), vec3(128.0));
-						atomicAdd(shared_off_x, uint(q.x));
-						atomicAdd(shared_off_y, uint(q.y));
-						atomicAdd(shared_off_z, uint(q.z));
+	if (active_probe) {
+		vec4 proj_clip = ay_frame.world_to_clip * vec4(cur_probe_pos, 1.0);
+		float probe_linear_z = -(ay_frame.world_to_view * vec4(cur_probe_pos, 1.0)).z;
+		if (proj_clip.w > 0.05 && probe_linear_z > 0.05) {
+			vec2 probe_uv = (proj_clip.xy / proj_clip.w) * 0.5 + 0.5;
+			vec2 px_off = (lid == 0u) ? vec2(0.0) : (ay_rc_hammersley64(lid) - 0.5) * 16.0;
+			ivec2 spx = ivec2(floor(probe_uv * vec2(ay_frame.screen_size) + px_off));
+			if (all(greaterThanEqual(spx, ivec2(0))) && all(lessThan(spx, ay_frame.screen_size))) {
+				float s_dev_z = texelFetch(sampler2D(depth_buffer, point_sampler), spx, 0).r;
+				if (s_dev_z > 0.0) {
+					vec2 suv = (vec2(spx) + 0.5) * ay_frame.inv_screen_size;
+					vec3 s_view = ay_reconstruct_view_pos(suv, s_dev_z);
+					float s_lin_z = max(-s_view.z, 0.01);
+					if (lid == 0u && probe_linear_z > s_lin_z) {
+						shared_probe_hidden = 1u;
+					}
+					if (probe_linear_z > s_lin_z - 0.05 * spacing) {
+						vec3 s_world = (ay_frame.view_to_world * vec4(s_view, 1.0)).xyz;
+						vec4 s_nr = texelFetch(sampler2D(normal_roughness_buffer, point_sampler), spx, 0);
+						vec3 s_n;
+						float s_r;
+						bool s_dyn;
+						ay_decode_normal_roughness(s_nr, s_n, s_r, s_dyn);
+						vec3 v_to_cam = normalize(ay_frame.camera_position.xyz - s_world);
+						vec3 ideal_pos = s_world + (s_n * 0.20 + v_to_cam * 0.80) * (0.20 * spacing);
+						vec3 sample_off = ideal_pos - base_probe_pos;
+						if (all(lessThan(abs(sample_off), vec3(max_gb_off)))) {
+							atomicAdd(shared_off_w, 1u);
+							vec3 q = clamp(round((sample_off / max_gb_off) * 64.0 + 64.0), vec3(0.0), vec3(128.0));
+							atomicAdd(shared_off_x, uint(q.x));
+							atomicAdd(shared_off_y, uint(q.y));
+							atomicAdd(shared_off_z, uint(q.z));
+						}
 					}
 				}
 			}
@@ -427,7 +439,7 @@ void main() {
 	}
 	barrier();
 
-	if (lid == 0u) {
+	if (active_probe && lid == 0u) {
 		if (shared_off_w > 0u) {
 			vec3 avg_off = (vec3(float(shared_off_x), float(shared_off_y), float(shared_off_z)) / float(shared_off_w) - 64.0) * (max_gb_off / 64.0);
 			rc_meta.meta[pool_idx].world_offset = vec4(avg_off, 1.0);
@@ -445,6 +457,10 @@ void main() {
 		}
 	}
 	barrier();
+
+	if (!active_probe) {
+		return;
+	}
 
 	if (shared_reset_history != 0u) {
 		trace_count = 0u;
@@ -594,18 +610,24 @@ shared vec4 shared_octa[8][8];
 void main() {
 	uint queue_idx = gl_WorkGroupID.x;
 	uint update_count = min(rc_queue.data[0], rc.max_updates);
-	if (queue_idx >= update_count) {
-		return;
-	}
+	bool active_probe = (queue_idx < update_count);
 
 	ivec2 tid = ivec2(gl_LocalInvocationID.xy);
 	uint lid = uint(tid.y * 8 + tid.x);
-	uint pool_idx = rc_queue.data[4u + queue_idx];
 
-	ivec2 scratch_probe = ivec2(int(queue_idx & 63u), int(queue_idx >> 6u));
-	shared_octa[tid.y][tid.x] = texelFetch(sampler2D(src_scratch_radiance, point_sampler), scratch_probe * int(AY_RC_PROBE_RES) + tid, 0);
+	if (active_probe) {
+		ivec2 scratch_probe = ivec2(int(queue_idx & 63u), int(queue_idx >> 6u));
+		shared_octa[tid.y][tid.x] = texelFetch(sampler2D(src_scratch_radiance, point_sampler), scratch_probe * int(AY_RC_PROBE_RES) + tid, 0);
+	} else {
+		shared_octa[tid.y][tid.x] = vec4(0.0);
+	}
 	barrier();
 
+	if (!active_probe) {
+		return;
+	}
+
+	uint pool_idx = rc_queue.data[4u + queue_idx];
 	ivec2 dst_base = ay_rc_pool_to_atlas_xy(pool_idx) * int(AY_RC_BORDER_RES);
 	uint total_texels = AY_RC_BORDER_RES * AY_RC_BORDER_RES; // 100 texels, 64 threads do 2 iterations
 	for (uint idx = lid; idx < total_texels; idx += 64u) {
@@ -731,31 +753,41 @@ shared vec3 shared_final_probe_pos;
 void main() {
 	uint queue_idx = gl_WorkGroupID.x;
 	uint update_count = min(rc_queue.data[0], rc.max_updates);
-	if (queue_idx >= update_count) {
-		return;
-	}
-
 	ivec2 tid = ivec2(gl_LocalInvocationID.xy);
 	uint lid = uint(tid.y * 8 + tid.x);
-	uint pool_idx = rc_queue.data[4u + queue_idx];
-	int clip = rc_meta.meta[pool_idx].clipmap;
-	if (clip < 0 || vol.brick_grid_size.w == 0) {
-		return;
+
+	bool active_probe = (queue_idx < update_count) && (vol.brick_grid_size.w != 0);
+	uint pool_idx = 0u;
+	uint clipmap = 0u;
+	ivec3 world_cell = ivec3(0);
+	float spacing = 1.0;
+	uint trace_count = 0u;
+
+	if (active_probe) {
+		pool_idx = rc_queue.data[4u + queue_idx];
+		int clip = rc_meta.meta[pool_idx].clipmap;
+		if (clip < 0) {
+			active_probe = false;
+		} else {
+			clipmap = uint(clip);
+			world_cell = ivec3(rc_meta.meta[pool_idx].cell_x, rc_meta.meta[pool_idx].cell_y, rc_meta.meta[pool_idx].cell_z);
+			spacing = rc.clipmap_spacing[clipmap].x;
+			trace_count = rc_meta.meta[pool_idx].state.z;
+		}
 	}
 
-	uint clipmap = uint(clip);
-	ivec3 world_cell = ivec3(rc_meta.meta[pool_idx].cell_x, rc_meta.meta[pool_idx].cell_y, rc_meta.meta[pool_idx].cell_z);
-	float spacing = rc.clipmap_spacing[clipmap].x;
-	uint trace_count = rc_meta.meta[pool_idx].state.z;
 #ifdef MODE_TRACE_BAKED_HYBRID
+	if (!active_probe) {
+		return;
+	}
 	// In hybrid mode, MODE_TRACE_AND_FILTER already computed world_offset and incremented trace_count by 1
 	uint prev_trace_count = (trace_count > 0u) ? (trace_count - 1u) : 0u;
 	vec3 probe_world_pos = ay_rc_cell_world_pos(rc, clipmap, world_cell) + rc_meta.meta[pool_idx].world_offset.xyz;
 	vec3 local_origin = (vol.world_to_volume * vec4(probe_world_pos, 1.0)).xyz;
 #else
 	uint prev_trace_count = trace_count;
-	vec3 base_probe_pos = ay_rc_cell_world_pos(rc, clipmap, world_cell);
-	vec4 prev_offset = rc_meta.meta[pool_idx].world_offset;
+	vec3 base_probe_pos = active_probe ? ay_rc_cell_world_pos(rc, clipmap, world_cell) : vec3(0.0);
+	vec4 prev_offset = active_probe ? rc_meta.meta[pool_idx].world_offset : vec4(0.0);
 	vec3 cur_probe_pos = base_probe_pos + prev_offset.xyz;
 
 	if (lid == 0u) {
@@ -765,41 +797,44 @@ void main() {
 		shared_off_w = 0u;
 		shared_probe_hidden = 0u;
 		shared_reset_history = 0u;
+		shared_final_probe_pos = cur_probe_pos;
 	}
 	barrier();
 
 	float max_gb_off = 0.45 * spacing;
-	vec4 proj_clip = ay_frame.world_to_clip * vec4(cur_probe_pos, 1.0);
-	float probe_linear_z = -(ay_frame.world_to_view * vec4(cur_probe_pos, 1.0)).z;
-	if (proj_clip.w > 0.05 && probe_linear_z > 0.05) {
-		vec2 probe_uv = (proj_clip.xy / proj_clip.w) * 0.5 + 0.5;
-		vec2 px_off = (lid == 0u) ? vec2(0.0) : (ay_rc_hammersley64(lid) - 0.5) * 16.0;
-		ivec2 spx = ivec2(floor(probe_uv * vec2(ay_frame.screen_size) + px_off));
-		if (all(greaterThanEqual(spx, ivec2(0))) && all(lessThan(spx, ay_frame.screen_size))) {
-			float s_dev_z = texelFetch(sampler2D(depth_buffer, point_sampler), spx, 0).r;
-			if (s_dev_z > 0.0) {
-				vec2 suv = (vec2(spx) + 0.5) * ay_frame.inv_screen_size;
-				vec3 s_view = ay_reconstruct_view_pos(suv, s_dev_z);
-				float s_lin_z = max(-s_view.z, 0.01);
-				if (lid == 0u && probe_linear_z > s_lin_z) {
-					shared_probe_hidden = 1u;
-				}
-				if (probe_linear_z > s_lin_z - 0.05 * spacing) {
-					vec3 s_world = (ay_frame.view_to_world * vec4(s_view, 1.0)).xyz;
-					vec4 s_nr = texelFetch(sampler2D(normal_roughness_buffer, point_sampler), spx, 0);
-					vec3 s_n;
-					float s_r;
-					bool s_dyn;
-					ay_decode_normal_roughness(s_nr, s_n, s_r, s_dyn);
-					vec3 v_to_cam = normalize(ay_frame.camera_position.xyz - s_world);
-					vec3 ideal_pos = s_world + (s_n * 0.20 + v_to_cam * 0.80) * (0.20 * spacing);
-					vec3 sample_off = ideal_pos - base_probe_pos;
-					if (all(lessThan(abs(sample_off), vec3(max_gb_off)))) {
-						atomicAdd(shared_off_w, 1u);
-						vec3 q = clamp(round((sample_off / max_gb_off) * 64.0 + 64.0), vec3(0.0), vec3(128.0));
-						atomicAdd(shared_off_x, uint(q.x));
-						atomicAdd(shared_off_y, uint(q.y));
-						atomicAdd(shared_off_z, uint(q.z));
+	if (active_probe) {
+		vec4 proj_clip = ay_frame.world_to_clip * vec4(cur_probe_pos, 1.0);
+		float probe_linear_z = -(ay_frame.world_to_view * vec4(cur_probe_pos, 1.0)).z;
+		if (proj_clip.w > 0.05 && probe_linear_z > 0.05) {
+			vec2 probe_uv = (proj_clip.xy / proj_clip.w) * 0.5 + 0.5;
+			vec2 px_off = (lid == 0u) ? vec2(0.0) : (ay_rc_hammersley64(lid) - 0.5) * 16.0;
+			ivec2 spx = ivec2(floor(probe_uv * vec2(ay_frame.screen_size) + px_off));
+			if (all(greaterThanEqual(spx, ivec2(0))) && all(lessThan(spx, ay_frame.screen_size))) {
+				float s_dev_z = texelFetch(sampler2D(depth_buffer, point_sampler), spx, 0).r;
+				if (s_dev_z > 0.0) {
+					vec2 suv = (vec2(spx) + 0.5) * ay_frame.inv_screen_size;
+					vec3 s_view = ay_reconstruct_view_pos(suv, s_dev_z);
+					float s_lin_z = max(-s_view.z, 0.01);
+					if (lid == 0u && probe_linear_z > s_lin_z) {
+						shared_probe_hidden = 1u;
+					}
+					if (probe_linear_z > s_lin_z - 0.05 * spacing) {
+						vec3 s_world = (ay_frame.view_to_world * vec4(s_view, 1.0)).xyz;
+						vec4 s_nr = texelFetch(sampler2D(normal_roughness_buffer, point_sampler), spx, 0);
+						vec3 s_n;
+						float s_r;
+						bool s_dyn;
+						ay_decode_normal_roughness(s_nr, s_n, s_r, s_dyn);
+						vec3 v_to_cam = normalize(ay_frame.camera_position.xyz - s_world);
+						vec3 ideal_pos = s_world + (s_n * 0.20 + v_to_cam * 0.80) * (0.20 * spacing);
+						vec3 sample_off = ideal_pos - base_probe_pos;
+						if (all(lessThan(abs(sample_off), vec3(max_gb_off)))) {
+							atomicAdd(shared_off_w, 1u);
+							vec3 q = clamp(round((sample_off / max_gb_off) * 64.0 + 64.0), vec3(0.0), vec3(128.0));
+							atomicAdd(shared_off_x, uint(q.x));
+							atomicAdd(shared_off_y, uint(q.y));
+							atomicAdd(shared_off_z, uint(q.z));
+						}
 					}
 				}
 			}
@@ -807,7 +842,7 @@ void main() {
 	}
 	barrier();
 
-	if (lid == 0u) {
+	if (active_probe && lid == 0u) {
 		if (shared_off_w > 0u) {
 			vec3 avg_off = (vec3(float(shared_off_x), float(shared_off_y), float(shared_off_z)) / float(shared_off_w) - 64.0) * (max_gb_off / 64.0);
 			rc_meta.meta[pool_idx].world_offset = vec4(avg_off, 1.0);
@@ -826,6 +861,10 @@ void main() {
 		}
 	}
 	barrier();
+
+	if (!active_probe) {
+		return;
+	}
 
 	if (shared_reset_history != 0u) {
 		prev_trace_count = 0u;

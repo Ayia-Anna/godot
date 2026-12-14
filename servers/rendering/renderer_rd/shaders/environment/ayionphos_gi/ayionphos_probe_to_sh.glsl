@@ -42,21 +42,9 @@ void main() {
 	int trace_res = int(ay_frame.probe_trace_res);
 	int border_res = trace_res + 2;
 
-	if (probe_atlas_coord.x >= ay_frame.probe_atlas_size.x || probe_index >= total_probes) {
-		return;
-	}
-
-	float p_depth = texelFetch(sampler2D(probe_depth, point_sampler), probe_atlas_coord, 0).r;
-	if (p_depth <= 0.0) {
-		if (linear_id == 0u) {
-			imageStore(dst_sh_r, probe_atlas_coord, vec4(0.0));
-			imageStore(dst_sh_g, probe_atlas_coord, vec4(0.0));
-			imageStore(dst_sh_b, probe_atlas_coord, vec4(0.0));
-		}
-		return;
-	}
-
-	vec3 p_normal = ay_oct_to_unit_vec(texelFetch(sampler2D(probe_normal, point_sampler), probe_atlas_coord, 0).rg);
+	bool in_bounds = (probe_atlas_coord.x < ay_frame.probe_atlas_size.x && probe_index < total_probes);
+	float p_depth = in_bounds ? texelFetch(sampler2D(probe_depth, point_sampler), probe_atlas_coord, 0).r : 0.0;
+	bool active_probe = in_bounds && (p_depth > 0.0);
 
 	vec4 sh_r = vec4(0.0);
 	vec4 sh_g = vec4(0.0);
@@ -64,7 +52,8 @@ void main() {
 	float w_sum = 0.0;
 	vec3 rad_rgb = vec3(0.0);
 
-	if (tid.x < trace_res && tid.y < trace_res) {
+	if (active_probe && tid.x < trace_res && tid.y < trace_res) {
+		vec3 p_normal = ay_oct_to_unit_vec(texelFetch(sampler2D(probe_normal, point_sampler), probe_atlas_coord, 0).rg);
 		ivec2 src_coord = probe_atlas_coord * trace_res + tid;
 		vec4 sample_rad = texelFetch(sampler2D(probe_radiance, point_sampler), src_coord, 0);
 		rad_rgb = sample_rad.rgb;
@@ -95,7 +84,7 @@ void main() {
 
 	barrier();
 
-	// Parallel tree reduction across 64 threads (no subgroup intrinsics needed)
+	// Parallel tree reduction across 64 threads (top-level uniform barrier for strict WGSL uniformity)
 	for (uint stride = 32u; stride > 0u; stride >>= 1u) {
 		if (linear_id < stride) {
 			shared_sh_r[linear_id] += shared_sh_r[linear_id + stride];
@@ -104,6 +93,19 @@ void main() {
 			shared_weight[linear_id] += shared_weight[linear_id + stride];
 		}
 		barrier();
+	}
+
+	if (!in_bounds) {
+		return;
+	}
+
+	if (!active_probe) {
+		if (linear_id == 0u) {
+			imageStore(dst_sh_r, probe_atlas_coord, vec4(0.0));
+			imageStore(dst_sh_g, probe_atlas_coord, vec4(0.0));
+			imageStore(dst_sh_b, probe_atlas_coord, vec4(0.0));
+		}
+		return;
 	}
 
 	if (linear_id == 0u) {
