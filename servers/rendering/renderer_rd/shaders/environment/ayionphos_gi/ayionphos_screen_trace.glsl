@@ -27,6 +27,7 @@ layout(rgba16f, set = 0, binding = 11) uniform restrict writeonly image2D dst_tr
 layout(r32ui, set = 0, binding = 12) uniform restrict writeonly uimage2D dst_trace_hit;
 layout(set = 0, binding = 13) uniform texture2D normal_roughness_buffer;
 layout(set = 0, binding = 14) uniform texture3D blue_noise_tex;
+layout(set = 0, binding = 15) uniform utexture2D sis_ray_info;
 
 #ifdef USE_RADIANCE_OCTMAP_ARRAY
 layout(set = 1, binding = 0) uniform texture2DArray sky_irradiance;
@@ -279,13 +280,22 @@ void main() {
 	vec2 probe_screen_uv = (vec2(probe_screen_pos) + 0.5) * ay_frame.inv_screen_size;
 	float probe_dev_z = texelFetch(sampler2D(depth_buffer, point_sampler), probe_screen_pos, 0).r;
 
-	// Generate octahedral ray direction with 64x64x16 3D Spatiotemporal Blue Noise (STBN)
+	// Decode Structured Importance Sampling (SIS) ray direction with 64x64x16 3D STBN blue noise
+	uint ray_info = texelFetch(usampler2D(sis_ray_info, point_sampler), trace_buf_coord, 0).r;
+	if ((ray_info & 0x80000000u) == 0u) {
+		imageStore(dst_trace_radiance, trace_buf_coord, vec4(0.0, 0.0, 0.0, 0.0));
+		imageStore(dst_trace_hit, trace_buf_coord, uvec4(ay_encode_probe_ray_hit(0.0, true, false, false), 0u, 0u, 0u));
+		return;
+	}
+	uvec2 src_texel = uvec2(ray_info & 0xFFu, (ray_info >> 8u) & 0xFFu);
+	uint ray_level = (ray_info >> 16u) & 3u;
+	float mip_size = float(trace_res << (1u - ray_level));
 	vec2 jitter = texelFetch(sampler3D(blue_noise_tex, point_sampler), ivec3(probe_atlas_coord & 63, int(ay_frame.frame_index & 15u)), 0).rg;
-	vec2 ray_oct_uv = (vec2(texel_coord) + mix(vec2(0.15), vec2(0.85), jitter)) / float(trace_res);
+	vec2 ray_oct_uv = (vec2(src_texel) + mix(vec2(0.15), vec2(0.85), jitter)) / mip_size;
 	vec3 ray_dir = ay_oct_to_unit_vec(ray_oct_uv);
 
 	// Skip rays pointing behind the surface hemisphere
-	if (dot(ray_dir, probe_world_normal) < -0.1) {
+	if (dot(ray_dir, probe_world_normal) < -0.15) {
 		imageStore(dst_trace_radiance, trace_buf_coord, vec4(0.0, 0.0, 0.0, 0.0));
 		imageStore(dst_trace_hit, trace_buf_coord, uvec4(ay_encode_probe_ray_hit(0.0, true, false, false), 0u, 0u, 0u));
 		return;

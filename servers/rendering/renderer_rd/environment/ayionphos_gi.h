@@ -46,6 +46,8 @@
 #include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_probe_to_sh.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_screen_trace.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_short_range_ao.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_sis_composite.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_sis_generate.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_temporal_denoise.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_world_trace.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_buffer_custom_data_rd.h"
@@ -261,9 +263,11 @@ public:
 		RID probe_sh_b_tex;
 		RID probe_octa_border_tex;
 
-		// Trace buffers
+		// Trace & SIS buffers
+		RID sis_ray_info_tex;
 		RID trace_radiance_tex;
 		RID trace_hit_tex;
+		RID gather_hit_tex;
 
 		// Integrate + Glossy Reflections + Temporal history (ping-pong)
 		RID raw_diffuse_tex;
@@ -320,6 +324,14 @@ private:
 		AyionphosProbePlacementShaderRD placement;
 		RID placement_version;
 		RID placement_pipelines[PLACEMENT_MODE_MAX];
+
+		AyionphosSisGenerateShaderRD sis_generate;
+		RID sis_generate_version;
+		RID sis_generate_pipeline;
+
+		AyionphosSisCompositeShaderRD sis_composite;
+		RID sis_composite_version;
+		RID sis_composite_pipeline;
 
 		AyionphosScreenTraceShaderRD screen_trace;
 		RID screen_trace_version;

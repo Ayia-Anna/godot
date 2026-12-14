@@ -138,8 +138,10 @@ void AyionphosGI::RenderBuffersAyionphosGI::free_data() {
 	_free_rid(probe_sh_b_tex);
 	_free_rid(probe_octa_border_tex);
 
+	_free_rid(sis_ray_info_tex);
 	_free_rid(trace_radiance_tex);
 	_free_rid(trace_hit_tex);
+	_free_rid(gather_hit_tex);
 
 	_free_rid(raw_diffuse_tex);
 	_free_rid(raw_specular_tex);
@@ -231,8 +233,10 @@ void AyionphosGI::RenderBuffersAyionphosGI::ensure_buffers(const Size2i &p_inter
 	probe_sh_b_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, probe_atlas_size.x, probe_atlas_size.y);
 	probe_octa_border_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, border_w, border_h);
 
+	sis_ray_info_tex = _create_tex_2d(RD::DATA_FORMAT_R32_UINT, trace_w, trace_h);
 	trace_radiance_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, trace_w, trace_h);
 	trace_hit_tex = _create_tex_2d(RD::DATA_FORMAT_R32_UINT, trace_w, trace_h);
+	gather_hit_tex = _create_tex_2d(RD::DATA_FORMAT_R32_UINT, trace_w, trace_h);
 
 	raw_diffuse_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, integrate_size.x, integrate_size.y);
 	raw_specular_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, integrate_size.x, integrate_size.y);
@@ -356,6 +360,28 @@ void AyionphosGI::_ensure_initialized() {
 		for (int i = 0; i < PLACEMENT_MODE_MAX; i++) {
 			shaders.placement_pipelines[i] = RD::get_singleton()->compute_pipeline_create(shaders.placement.version_get_shader(shaders.placement_version, i));
 		}
+	}
+
+	// 3B. Structured Importance Sampling (World RC + History PDF -> Ray Subdivision)
+	{
+		String defines;
+		if (sky && sky->sky_use_octmap_array) {
+			defines += "\n#define USE_RADIANCE_OCTMAP_ARRAY\n";
+		}
+		Vector<String> modes;
+		modes.push_back("");
+		shaders.sis_generate.initialize(modes, defines);
+		shaders.sis_generate_version = shaders.sis_generate.version_create();
+		shaders.sis_generate_pipeline = RD::get_singleton()->compute_pipeline_create(shaders.sis_generate.version_get_shader(shaders.sis_generate_version, 0));
+	}
+
+	// 3C. Structured Importance Sampling Scatter Composite (Traced Rays -> Uniform Gather Octahedron)
+	{
+		Vector<String> modes;
+		modes.push_back("");
+		shaders.sis_composite.initialize(modes);
+		shaders.sis_composite_version = shaders.sis_composite.version_create();
+		shaders.sis_composite_pipeline = RD::get_singleton()->compute_pipeline_create(shaders.sis_composite.version_get_shader(shaders.sis_composite_version, 0));
 	}
 
 	// 4. Screen Trace (with Sky Octmap format define matching SkyRD)
@@ -492,6 +518,8 @@ void AyionphosGI::free() {
 	shaders.hiz.version_free(shaders.hiz_version);
 	shaders.srao.version_free(shaders.srao_version);
 	shaders.placement.version_free(shaders.placement_version);
+	shaders.sis_generate.version_free(shaders.sis_generate_version);
+	shaders.sis_composite.version_free(shaders.sis_composite_version);
 	shaders.screen_trace.version_free(shaders.screen_trace_version);
 	shaders.compact.version_free(shaders.compact_version);
 	shaders.world_trace.version_free(shaders.world_trace_version);
@@ -918,6 +946,37 @@ void AyionphosGI::process(
 					point_sampler);
 		}
 
+		// --- Pass 2E: World RC + History Structured Importance Sampling (SIS) Ray Generator ---
+		{
+			RID shader = shaders.sis_generate.version_get_shader(shaders.sis_generate_version, 0);
+			LocalVector<RD::Uniform> uniforms0;
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 1, rbay->probe_depth_tex[curr]);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 2, rbay->probe_normal_tex);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 3, rbay->probe_world_pos_tex[curr]);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 4, rbay->probe_depth_tex[prev]);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 5, rbay->probe_world_pos_tex[prev]);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 6, rbay->probe_radiance_tex[prev]);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_SAMPLER, 7, point_sampler);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_SAMPLER, 8, linear_sampler);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 9, rbay->adaptive_probe_buf);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 10, rbay->rc_state.ubo);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 11, rbay->rc_state.indirection_buf);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 12, rbay->rc_state.radiance_atlas);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 13, rbay->rc_state.probe_meta_buf);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_IMAGE, 14, rbay->sis_ray_info_tex);
+
+			LocalVector<RD::Uniform> uniforms1;
+			_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 0, sky_tex);
+			_add_uniform(uniforms1, RD::UNIFORM_TYPE_SAMPLER, 1, linear_mipmap_sampler);
+
+			RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.sis_generate_pipeline);
+			RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms0), 0);
+			RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 1, uniforms1), 1);
+			RD::get_singleton()->compute_list_dispatch_indirect(cl, rbay->indirect_args_buf, 0);
+			RD::get_singleton()->compute_list_add_barrier(cl);
+		}
+
 		// --- Pass 3: Hi-Z Screen Space Ray Tracing (DispatchIndirect) ---
 		{
 			RID shader = shaders.screen_trace.version_get_shader(shaders.screen_trace_version, 0);
@@ -937,6 +996,7 @@ void AyionphosGI::process(
 			_add_uniform(uniforms0, RD::UNIFORM_TYPE_IMAGE, 12, rbay->trace_hit_tex);
 			_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 13, normal_roughness_tex);
 			_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 14, blue_noise_tex);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 15, rbay->sis_ray_info_tex);
 
 			LocalVector<RD::Uniform> uniforms1;
 			_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 0, sky_tex);
@@ -973,6 +1033,7 @@ void AyionphosGI::process(
 					_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, p_count_buf);
 					_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 9, rbay->compacted_rays_buf);
 					_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 10, blue_noise_tex);
+					_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 11, rbay->sis_ray_info_tex);
 
 					RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.compact_pipelines[COMPACT_MODE_RAYS]);
 					RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
@@ -1080,17 +1141,37 @@ void AyionphosGI::process(
 			}
 		}
 
-		// --- Pass 4A: Screen Probe Spatial + Temporal Filter (1 or 2 passes Ping-Pong) ---
+		// --- Pass 3D: Structured Importance Sampling Scatter Composite (Traced Rays -> Uniform Gather Octahedron) ---
+		{
+			RID shader = shaders.sis_composite.version_get_shader(shaders.sis_composite_version, 0);
+			LocalVector<RD::Uniform> uniforms;
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 1, rbay->sis_ray_info_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 2, rbay->trace_radiance_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 3, rbay->trace_hit_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 4, rbay->probe_depth_tex[curr]);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 5, point_sampler);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 6, rbay->adaptive_probe_buf);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 7, rbay->probe_filter_temp_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 8, rbay->gather_hit_tex);
+
+			RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.sis_composite_pipeline);
+			RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
+			RD::get_singleton()->compute_list_dispatch_indirect(cl, rbay->indirect_args_buf, 0);
+			RD::get_singleton()->compute_list_add_barrier(cl);
+		}
+
+		// --- Pass 4A: Screen Probe Spatial Filter (1 or 2 passes Ping-Pong) ---
 		{
 			RID shader = shaders.probe_filter.version_get_shader(shaders.probe_filter_version, 0);
 			for (uint32_t p = 0; p < cfg.filter_passes; p++) {
-				RID src_rad = (p == 0) ? rbay->trace_radiance_tex : rbay->probe_filter_temp_tex;
-				RID dst_rad = (p == cfg.filter_passes - 1) ? rbay->probe_radiance_tex[curr] : rbay->probe_filter_temp_tex;
+				RID src_rad = (p == 0) ? rbay->probe_filter_temp_tex : ((p % 2 == 1) ? rbay->trace_radiance_tex : rbay->probe_filter_temp_tex);
+				RID dst_rad = (p == cfg.filter_passes - 1) ? rbay->probe_radiance_tex[curr] : ((p % 2 == 0) ? rbay->trace_radiance_tex : rbay->probe_filter_temp_tex);
 
 				LocalVector<RD::Uniform> uniforms;
 				_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
 				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 1, src_rad);
-				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 2, rbay->trace_hit_tex);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 2, rbay->gather_hit_tex);
 				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 3, rbay->probe_depth_tex[curr]);
 				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 4, rbay->probe_world_pos_tex[curr]);
 				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 5, rbay->probe_depth_tex[prev]);
