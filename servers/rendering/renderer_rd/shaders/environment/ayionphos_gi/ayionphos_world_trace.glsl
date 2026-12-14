@@ -165,7 +165,8 @@ void main() {
 	float inv_grid = 1.0 / world_trace.grid_size;
 	float cell0 = 1.0 / max(world_trace.cascade_offset_tocell[0].w, 1e-4);
 
-	float start_t = max(cell0 * 0.30, last_vis_dist - cell0 * 0.65);
+	// UE 5.9 LumenReflectionTracing.usf (L740): pull back 4 voxels from screen-trace handoff so SDF starts outside surfaces
+	float start_t = max(cell0 * 0.30, last_vis_dist - cell0 * 4.0);
 	vec3 origin_world = probe_world_pos + probe_normal * (cell0 * 0.65) + ray_dir * start_t;
 
 	vec3 ray_pos = vec3(origin_world.x, origin_world.y * world_trace.y_mult, origin_world.z);

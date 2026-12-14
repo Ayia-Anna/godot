@@ -532,10 +532,12 @@ void main() {
 			}
 
 			bool rejected_at_edge = false;
+			bool rejected_by_history = false;
 			if (b_hit) {
 				vec4 prev_clip = ay_frame.prev_world_to_clip * vec4(hit_world_pos, 1.0);
 				if (prev_clip.w <= 1e-5) {
 					b_hit = false;
+					rejected_by_history = true;
 				} else {
 					vec3 prev_ndc = prev_clip.xyz / prev_clip.w;
 					vec2 prev_uv = prev_ndc.xy * 0.5 + 0.5;
@@ -546,9 +548,25 @@ void main() {
 					}
 
 					if (b_hit) {
-						float prev_dev_z = textureLod(sampler2D(prev_z_buffer, point_sampler), prev_uv, 0.0).r;
-						if (prev_dev_z <= 0.0 || abs(prev_dev_z - prev_ndc.z) > 0.05 * max(prev_ndc.z, 0.01)) {
+						// UE 5.9 LumenReflectionTracing.usf (L193): noise-dithered relative depth check + 2x2 min-error
+						// so subpixel camera motion on curved/slanted reflectors does not spuriously reject valid screen hits.
+						vec2 texel = ay_frame.inv_screen_size;
+						float min_err = 1e6;
+						bool any_prev_valid = false;
+						for (int py = 0; py < 2; py++) {
+							for (int px = 0; px < 2; px++) {
+								vec2 puv = clamp(prev_uv + (vec2(float(px), float(py)) - vec2(0.5)) * texel, vec2(0.001), vec2(0.999));
+								float pz = textureLod(sampler2D(prev_z_buffer, point_sampler), puv, 0.0).r;
+								if (pz > 0.0) {
+									any_prev_valid = true;
+									min_err = min(min_err, abs(pz - prev_ndc.z));
+								}
+							}
+						}
+						float hist_thresh = 0.075 * mix(0.5, 2.0, ign) * max(prev_ndc.z, 0.01);
+						if (!any_prev_valid || min_err > hist_thresh) {
 							b_hit = false;
+							rejected_by_history = true;
 						}
 					}
 
@@ -565,7 +583,7 @@ void main() {
 
 			if (!b_hit) {
 				if (has_world) {
-					if (!rejected_at_edge && !b_uncertain && last_vis_uvz.z > 0.0) {
+					if (!rejected_at_edge && !rejected_by_history && !b_uncertain && last_vis_uvz.z > 0.0) {
 						vec3 last_vis_world = ay_reconstruct_world_pos(last_vis_uvz.xy, last_vis_uvz.z);
 						last_vis_dist = clamp(length(last_vis_world - world_pos), 0.0, ay_frame.max_screen_trace_dist);
 					}

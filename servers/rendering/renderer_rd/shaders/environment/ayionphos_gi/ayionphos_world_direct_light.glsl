@@ -232,53 +232,6 @@ bool sample_csm_shadow(uint p_light_idx, vec3 p_world_pos, out float o_visibilit
 }
 
 // O(1) World Radiance Cache lookup for true infinite multi-bounce GI across ALL 3 cascades!
-// Strongly prefers probes on the front side of p_face_normal so interior walls never sample exterior probes.
-uint find_nearest_rc_probe(vec3 p_world_pos, vec3 p_face_normal) {
-	for (uint c = 0u; c < AY_RC_CLIPMAPS; c++) {
-		vec3 fcell = p_world_pos * rc.clipmap_spacing[c].y - vec3(rc.clipmap_origin_cell[c].xyz);
-		if (any(lessThan(fcell, vec3(0.5))) || any(greaterThanEqual(fcell, vec3(float(AY_RC_GRID_DIM) - 0.5)))) {
-			continue;
-		}
-		ivec3 base_cell = ivec3(floor(fcell - vec3(0.5))) + rc.clipmap_origin_cell[c].xyz;
-		uint best_pidx = AY_RC_INVALID_PROBE;
-		float best_score = 1e20;
-		for (int dz = 0; dz < 2; dz++) {
-			for (int dy = 0; dy < 2; dy++) {
-				for (int dx = 0; dx < 2; dx++) {
-					ivec3 wc = base_cell + ivec3(dx, dy, dz);
-					if (!ay_rc_world_cell_in_clipmap(rc, c, wc)) {
-						continue;
-					}
-					uint raw = rc_indirection.pool_idx[ay_rc_toroidal_cell_index(c, wc)];
-					if (ay_rc_is_probe_ready(raw)) {
-						vec3 rc_pos = ay_rc_cell_world_pos(rc, c, wc);
-						vec3 d = rc_pos - p_world_pos;
-						float side = dot(d, p_face_normal);
-						float score = dot(d, d) + ((side < -0.05) ? 64.0 : 0.0);
-						// Also penalize RC probes separated by a perpendicular 90-degree wall in Cascade 0 SDF
-						vec3 mid_p = mix(p_world_pos, rc_pos, 0.5);
-						vec3 mid_g = (vec3(mid_p.x, mid_p.y * wdata.y_mult, mid_p.z) - wdata.cascade_offset_tocell[0].xyz) * wdata.cascade_offset_tocell[0].w;
-						if (all(greaterThanEqual(mid_g, vec3(0.5))) && all(lessThan(mid_g, vec3(wdata.grid_size - 0.5)))) {
-							float sd = sample_sdf_cascade(0u, mid_g / wdata.grid_size) * 255.0 - 1.0;
-							if (sd < 0.25) {
-								score += 128.0;
-							}
-						}
-						if (score < best_score) {
-							best_score = score;
-							best_pidx = raw;
-						}
-					}
-				}
-			}
-		}
-		if (best_pidx != AY_RC_INVALID_PROBE) {
-			return best_pidx;
-		}
-	}
-	return AY_RC_INVALID_PROBE;
-}
-
 vec3 sample_rc_hemisphere_bounce(uint p_pool_idx, vec3 p_normal) {
 	vec3 t1 = (abs(p_normal.y) < 0.9) ? normalize(cross(p_normal, vec3(0.0, 1.0, 0.0))) : vec3(1.0, 0.0, 0.0);
 	vec3 t2 = cross(p_normal, t1);
@@ -300,6 +253,72 @@ vec3 sample_rc_hemisphere_bounce(uint p_pool_idx, vec3 p_normal) {
 		irr += (rc_val.rgb + sky_contrib) * weights[s];
 	}
 	return ay_clamp_firefly(irr, 16.0);
+}
+
+// Smooth 2x2x2 trilinear RC bounce gather with front-side & Cascade 0 wall visibility weighting.
+// Falls through seamlessly from sparse Clipmap 0 to the permanent 360-deg Clipmap 1 camera cage.
+vec3 sample_rc_trilinear_bounce(vec3 p_world_pos, vec3 p_face_normal) {
+	for (uint c = 0u; c < AY_RC_CLIPMAPS; c++) {
+		vec3 fcell = p_world_pos * rc.clipmap_spacing[c].y - vec3(rc.clipmap_origin_cell[c].xyz) - vec3(0.5);
+		if (any(lessThan(fcell, vec3(0.0))) || any(greaterThanEqual(fcell, vec3(float(AY_RC_GRID_DIM) - 1.0)))) {
+			continue;
+		}
+		ivec3 base_local = ivec3(floor(fcell));
+		vec3 frac = clamp(fcell - vec3(base_local), vec3(0.0), vec3(1.0));
+		ivec3 base_cell = rc.clipmap_origin_cell[c].xyz + base_local;
+
+		vec3 irr_sum = vec3(0.0);
+		float w_sum = 0.0;
+		vec3 fb_sum = vec3(0.0);
+		float fb_w_sum = 0.0;
+		float sp = rc.clipmap_spacing[c].x;
+
+		for (int dz = 0; dz < 2; dz++) {
+			for (int dy = 0; dy < 2; dy++) {
+				for (int dx = 0; dx < 2; dx++) {
+					ivec3 wc = base_cell + ivec3(dx, dy, dz);
+					if (!ay_rc_world_cell_in_clipmap(rc, c, wc)) {
+						continue;
+					}
+					uint raw = rc_indirection.pool_idx[ay_rc_toroidal_cell_index(c, wc)];
+					if (!ay_rc_is_probe_ready(raw)) {
+						continue;
+					}
+					float tw = ((dx == 0) ? (1.0 - frac.x) : frac.x) *
+							((dy == 0) ? (1.0 - frac.y) : frac.y) *
+							((dz == 0) ? (1.0 - frac.z) : frac.z);
+					tw = max(tw, 1e-4);
+
+					vec3 rc_pos = ay_rc_cell_world_pos(rc, c, wc);
+					vec3 d = rc_pos - p_world_pos;
+					float side_w = smoothstep(-sp * 0.25, sp * 0.15, dot(d, p_face_normal));
+					float vis_w = 1.0;
+					vec3 mid_p = mix(p_world_pos, rc_pos, 0.5);
+					vec3 mid_g = (vec3(mid_p.x, mid_p.y * wdata.y_mult, mid_p.z) - wdata.cascade_offset_tocell[0].xyz) * wdata.cascade_offset_tocell[0].w;
+					if (all(greaterThanEqual(mid_g, vec3(0.5))) && all(lessThan(mid_g, vec3(wdata.grid_size - 0.5)))) {
+						float sd = sample_sdf_cascade(0u, mid_g / wdata.grid_size) * 255.0 - 1.0;
+						vis_w = smoothstep(-0.1, 0.35, sd);
+					}
+
+					vec3 b = sample_rc_hemisphere_bounce(raw, p_face_normal);
+					float w = tw * side_w * vis_w;
+					if (w > 1e-4) {
+						irr_sum += b * w;
+						w_sum += w;
+					}
+					fb_sum += b * tw;
+					fb_w_sum += tw;
+				}
+			}
+		}
+		if (w_sum > 0.15) {
+			return irr_sum / w_sum;
+		}
+		if (c >= 1u && fb_w_sum > 1e-4) {
+			return fb_sum / fb_w_sum;
+		}
+	}
+	return vec3(0.0);
 }
 
 uint encode_rgbe9995(vec3 p_rgb) {
@@ -462,7 +481,7 @@ void main() {
 		}
 	}
 
-	// 4. Infinite Multi-Bounce Injection via O(1) World Radiance Cache (all 3 cascades!)
+	// 4. Infinite Multi-Bounce Injection via Trilinear World Radiance Cache (360-deg coverage)
 	if (rc.enabled != 0u && wdata.bounce_feedback > 0.001) {
 		vec3 fb = albedo * min(wdata.bounce_feedback, 0.88);
 		for (uint k = 0u; k < 6u; k++) {
@@ -470,10 +489,7 @@ void main() {
 				continue;
 			}
 			vec3 face_query_pos = world_pos + aniso_dir[k] * (cell_size * 0.65);
-			uint pidx = find_nearest_rc_probe(face_query_pos, aniso_dir[k]);
-			if (pidx != AY_RC_INVALID_PROBE) {
-				light_accum[k] += sample_rc_hemisphere_bounce(pidx, aniso_dir[k]) * fb;
-			}
+			light_accum[k] += sample_rc_trilinear_bounce(face_query_pos, aniso_dir[k]) * fb;
 		}
 	}
 

@@ -170,8 +170,8 @@ void main() {
 	float vox_size = vol.local_min_voxel.w;
 	float inv_vox = vol.local_max_inv_voxel.w;
 
-	// Pullback start in world units (~4-6cm bias for crisp 5-8cm thin walls)
-	float start_t = max(vox_size * 0.35, last_vis_dist - vox_size * 0.75);
+	// UE 5.9 LumenReflectionTracing.usf (L740): pull back 4 voxels from screen-trace handoff so SDF starts outside surfaces
+	float start_t = max(vox_size * 0.35, last_vis_dist - vox_size * 4.0);
 	vec3 origin_world = probe_world_pos + probe_normal * (vox_size * 0.55);
 
 	vec3 local_origin = (vol.world_to_volume * vec4(origin_world, 1.0)).xyz;
@@ -227,7 +227,7 @@ void main() {
 		vec3 inv_brick_grid = 1.0 / vec3(vol.brick_grid_size.xyz);
 
 		int steps = 0;
-		const int max_steps = 72;
+		int max_steps = b_skip_rc ? 112 : 64;
 		float max_sdf_seen = (t_cur >= vox_size * 0.85) ? 1.0 : 0.0;
 		float prev_t = t_cur;
 		bool has_prev = false;

@@ -26,8 +26,18 @@ vec2 ay_rc_hammersley64(uint p_i) {
 	return vec2(float(p_i) * (1.0 / 64.0), float(b) * 2.3283064365386963e-10);
 }
 
+bool ay_rc_is_camera_cage_cell(uint p_c, ivec3 p_local_cell) {
+	// Keep a 360-degree 7x5x7 Clipmap 1 (2m spacing = 14m x 10m x 14m) cage permanently alive around the camera
+	// so off-screen walls reflected in mirrors always receive smooth multi-bounce GI and never flash black on camera turns.
+	if (p_c != 1u) {
+		return false;
+	}
+	ivec3 d = p_local_cell - ivec3(8, 8, 8);
+	return abs(d.x) <= 3 && abs(d.y) <= 2 && abs(d.z) <= 3;
+}
+
 // ============================================================================
-// Mode 0: MODE_MANAGE_POOL — Evict scrolled-out or stale (>24 frames) probes
+// Mode 0: MODE_MANAGE_POOL — Evict scrolled-out or stale (>48 frames) probes
 // ============================================================================
 #ifdef MODE_MANAGE_POOL
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
@@ -77,8 +87,9 @@ void main() {
 	uint cell_idx = ay_rc_toroidal_cell_index(c, world_cell);
 	uint cell_last_used = rc_cell_mark.last_used[cell_idx];
 	uint age = (rc.frame_index >= cell_last_used) ? (rc.frame_index - cell_last_used) : 0u;
+	bool keep_cage = in_bounds && ay_rc_is_camera_cage_cell(c, world_cell - rc.clipmap_origin_cell[c].xyz);
 
-	if (!in_bounds || age > 24u) {
+	if (!in_bounds || (!keep_cage && age > 48u)) {
 		if (c < AY_RC_CLIPMAPS) {
 			atomicCompSwap(rc_indirection.pool_idx[cell_idx], pool_idx, AY_RC_INVALID_PROBE);
 			atomicCompSwap(rc_indirection.pool_idx[cell_idx], pool_idx | AY_RC_PENDING_BIT, AY_RC_INVALID_PROBE);
@@ -136,7 +147,8 @@ void main() {
 	uint cell_idx = ay_rc_toroidal_cell_index(c, world_cell);
 
 	uint marked_frame = rc_cell_mark.last_used[cell_idx];
-	if (marked_frame == 0u || (rc.frame_index > marked_frame && (rc.frame_index - marked_frame) > 4u)) {
+	bool is_marked = (marked_frame != 0u) && (rc.frame_index <= marked_frame || (rc.frame_index - marked_frame) <= 4u);
+	if (!is_marked && !ay_rc_is_camera_cage_cell(c, local_cell)) {
 		return;
 	}
 

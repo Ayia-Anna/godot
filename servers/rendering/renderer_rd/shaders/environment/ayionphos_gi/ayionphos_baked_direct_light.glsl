@@ -188,42 +188,6 @@ float trace_baked_sdf_shadow(vec3 p_local_origin, vec3 p_local_dir, float p_max_
 	return min_vis;
 }
 
-uint find_nearest_rc_probe(vec3 p_world_pos, vec3 p_face_normal) {
-	for (uint c = 0u; c < AY_RC_CLIPMAPS; c++) {
-		vec3 fcell = p_world_pos * rc.clipmap_spacing[c].y - vec3(rc.clipmap_origin_cell[c].xyz);
-		if (any(lessThan(fcell, vec3(0.5))) || any(greaterThanEqual(fcell, vec3(float(AY_RC_GRID_DIM) - 0.5)))) {
-			continue;
-		}
-		ivec3 base_cell = ivec3(floor(fcell - vec3(0.5))) + rc.clipmap_origin_cell[c].xyz;
-		uint best_pidx = AY_RC_INVALID_PROBE;
-		float best_score = 1e20;
-		for (int dz = 0; dz < 2; dz++) {
-			for (int dy = 0; dy < 2; dy++) {
-				for (int dx = 0; dx < 2; dx++) {
-					ivec3 wc = base_cell + ivec3(dx, dy, dz);
-					if (!ay_rc_world_cell_in_clipmap(rc, c, wc)) {
-						continue;
-					}
-					uint raw = rc_indirection.pool_idx[ay_rc_toroidal_cell_index(c, wc)];
-					if (ay_rc_is_probe_ready(raw)) {
-						vec3 d = ay_rc_cell_world_pos(rc, c, wc) - p_world_pos;
-						float side = dot(d, p_face_normal);
-						float score = dot(d, d) + ((side < -0.05) ? 64.0 : 0.0);
-						if (score < best_score) {
-							best_score = score;
-							best_pidx = raw;
-						}
-					}
-				}
-			}
-		}
-		if (best_pidx != AY_RC_INVALID_PROBE) {
-			return best_pidx;
-		}
-	}
-	return AY_RC_INVALID_PROBE;
-}
-
 vec3 sample_rc_hemisphere_bounce(uint p_pool_idx, vec3 p_normal) {
 	vec3 t1 = (abs(p_normal.y) < 0.9) ? normalize(cross(p_normal, vec3(0.0, 1.0, 0.0))) : vec3(1.0, 0.0, 0.0);
 	vec3 t2 = cross(p_normal, t1);
@@ -245,6 +209,61 @@ vec3 sample_rc_hemisphere_bounce(uint p_pool_idx, vec3 p_normal) {
 		irr += (rc_val.rgb + sky_contrib) * weights[s];
 	}
 	return ay_clamp_firefly(irr, 16.0);
+}
+
+vec3 sample_rc_trilinear_bounce(vec3 p_world_pos, vec3 p_face_normal) {
+	for (uint c = 0u; c < AY_RC_CLIPMAPS; c++) {
+		vec3 fcell = p_world_pos * rc.clipmap_spacing[c].y - vec3(rc.clipmap_origin_cell[c].xyz) - vec3(0.5);
+		if (any(lessThan(fcell, vec3(0.0))) || any(greaterThanEqual(fcell, vec3(float(AY_RC_GRID_DIM) - 1.0)))) {
+			continue;
+		}
+		ivec3 base_local = ivec3(floor(fcell));
+		vec3 frac = clamp(fcell - vec3(base_local), vec3(0.0), vec3(1.0));
+		ivec3 base_cell = rc.clipmap_origin_cell[c].xyz + base_local;
+
+		vec3 irr_sum = vec3(0.0);
+		float w_sum = 0.0;
+		vec3 fb_sum = vec3(0.0);
+		float fb_w_sum = 0.0;
+		float sp = rc.clipmap_spacing[c].x;
+
+		for (int dz = 0; dz < 2; dz++) {
+			for (int dy = 0; dy < 2; dy++) {
+				for (int dx = 0; dx < 2; dx++) {
+					ivec3 wc = base_cell + ivec3(dx, dy, dz);
+					if (!ay_rc_world_cell_in_clipmap(rc, c, wc)) {
+						continue;
+					}
+					uint raw = rc_indirection.pool_idx[ay_rc_toroidal_cell_index(c, wc)];
+					if (!ay_rc_is_probe_ready(raw)) {
+						continue;
+					}
+					float tw = ((dx == 0) ? (1.0 - frac.x) : frac.x) *
+							((dy == 0) ? (1.0 - frac.y) : frac.y) *
+							((dz == 0) ? (1.0 - frac.z) : frac.z);
+					tw = max(tw, 1e-4);
+
+					vec3 d = ay_rc_cell_world_pos(rc, c, wc) - p_world_pos;
+					float side_w = smoothstep(-sp * 0.25, sp * 0.15, dot(d, p_face_normal));
+					vec3 b = sample_rc_hemisphere_bounce(raw, p_face_normal);
+					if (side_w > 1e-3) {
+						irr_sum += b * (tw * side_w);
+						w_sum += tw * side_w;
+					}
+					fb_sum += b * tw;
+					fb_w_sum += tw;
+				}
+			}
+		}
+		// Require solid trilinear coverage in Clipmap 0; otherwise fall through smoothly to the 360-deg Clipmap 1 cage!
+		if (w_sum > 0.15) {
+			return irr_sum / w_sum;
+		}
+		if (c >= 1u && fb_w_sum > 1e-4) {
+			return fb_sum / fb_w_sum;
+		}
+	}
+	return vec3(0.0);
 }
 
 void main() {
@@ -385,7 +404,7 @@ void main() {
 		}
 	}
 
-	// 4. Infinite Multi-Bounce Injection via O(1) World Radiance Cache
+	// 4. Infinite Multi-Bounce Injection via Trilinear World Radiance Cache (360-deg coverage)
 	if (rc.enabled != 0u && bdata.bounce_feedback > 0.001) {
 		float fb = min(bdata.bounce_feedback, 0.88);
 		for (uint k = 0u; k < 6u; k++) {
@@ -393,10 +412,7 @@ void main() {
 				continue;
 			}
 			vec3 face_query_pos = world_pos + world_aniso_dir[k] * (vox_size * 0.85);
-			uint pidx = find_nearest_rc_probe(face_query_pos, world_aniso_dir[k]);
-			if (pidx != AY_RC_INVALID_PROBE) {
-				light_accum[k] += face_albedo[k] * fb * sample_rc_hemisphere_bounce(pidx, world_aniso_dir[k]);
-			}
+			light_accum[k] += face_albedo[k] * fb * sample_rc_trilinear_bounce(face_query_pos, world_aniso_dir[k]);
 		}
 	}
 
