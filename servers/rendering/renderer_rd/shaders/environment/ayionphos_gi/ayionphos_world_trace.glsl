@@ -165,9 +165,10 @@ void main() {
 	float inv_grid = 1.0 / world_trace.grid_size;
 	float cell0 = 1.0 / max(world_trace.cascade_offset_tocell[0].w, 1e-4);
 
-	// UE 5.9 LumenReflectionTracing.usf (L740): pull back 4 voxels from screen-trace handoff so SDF starts outside surfaces
-	float start_t = max(cell0 * 0.30, last_vis_dist - cell0 * 4.0);
-	vec3 origin_world = probe_world_pos + probe_normal * (cell0 * 0.65) + ray_dir * start_t;
+	// UE 5.9 LumenReflectionTracing.usf (L726, L740): bias ray origin out of starting surface's voxel staircase
+	// and pull back 4 voxels from screen-trace handoff so SDF always starts outside surfaces.
+	float start_t = max(cell0 * (b_skip_rc ? 0.50 : 0.30), last_vis_dist - cell0 * 4.0);
+	vec3 origin_world = probe_world_pos + probe_normal * (cell0 * (b_skip_rc ? 1.15 : 0.75)) + ray_dir * start_t;
 
 	vec3 ray_pos = vec3(origin_world.x, origin_world.y * world_trace.y_mult, origin_world.z);
 	vec3 ray_dir_scaled = normalize(vec3(ray_dir.x, ray_dir.y * world_trace.y_mult, ray_dir.z));
@@ -254,13 +255,12 @@ void main() {
 
 			float cur_traveled = traveled + advance / to_cell;
 			max_sdf_seen = max(max_sdf_seen, dist);
-			// Continuous UE 5.9 ExpandSurfaceAmount: 0 near starting surface, smoothly reaches 0.25 voxels in open air.
-			// Also require clearing the starting voxel staircase (max_sdf_seen >= 0.15) or traveling > 1.25 voxels so
-			// 45-deg slanted roofs never self-intersect their own voxel corners.
+			// UE 5.9 LumenReflectionTracing.usf (L743): bExpandSurfaceUsingRayTimeInsteadOfMaxDistance = false.
+			// Require escaping the starting surface's voxel staircase into open air before triggering a hit.
 			const float expand_dist = 0.25;
-			float expand_time = max(max_sdf_seen, max(cur_traveled * to_cell - 0.75, 0.0));
+			float expand_time = b_skip_rc ? max_sdf_seen : max(max_sdf_seen, max(cur_traveled * to_cell - 1.5, 0.0));
 			float expand_amount = expand_dist * clamp(expand_time / (2.0 * expand_dist), 0.0, 1.0);
-			bool cleared_start = (max_sdf_seen >= 0.15) || (cur_traveled >= cell0 * 1.25);
+			bool cleared_start = (max_sdf_seen >= 0.45) || (cur_traveled >= cell0 * 3.0);
 
 			if (dist < expand_amount && cur_traveled >= cell0 * 0.40 && cleared_start) {
 				b_hit = true;

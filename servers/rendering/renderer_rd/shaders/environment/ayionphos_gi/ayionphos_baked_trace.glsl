@@ -170,9 +170,10 @@ void main() {
 	float vox_size = vol.local_min_voxel.w;
 	float inv_vox = vol.local_max_inv_voxel.w;
 
-	// UE 5.9 LumenReflectionTracing.usf (L740): pull back 4 voxels from screen-trace handoff so SDF starts outside surfaces
-	float start_t = max(vox_size * 0.35, last_vis_dist - vox_size * 4.0);
-	vec3 origin_world = probe_world_pos + probe_normal * (vox_size * 0.55);
+	// UE 5.9 LumenReflectionTracing.usf (L726, L740): bias ray origin out of starting surface's voxel staircase
+	// (especially tilted metallic mirrors whose baked albedo is black!) and pull back 4 voxels from screen-trace handoff.
+	float start_t = max(vox_size * (b_skip_rc ? 0.50 : 0.35), last_vis_dist - vox_size * 4.0);
+	vec3 origin_world = probe_world_pos + probe_normal * (vox_size * (b_skip_rc ? 1.15 : 0.75));
 
 	vec3 local_origin = (vol.world_to_volume * vec4(origin_world, 1.0)).xyz;
 	vec3 local_dir = normalize(mat3(vol.world_to_volume) * ray_dir);
@@ -273,9 +274,12 @@ void main() {
 
 				max_sdf_seen = max(max_sdf_seen, d);
 				const float expand_dist = 0.25;
-				float expand_time = max(max_sdf_seen, max(t_cur * inv_vox - 0.75, 0.0));
+				// UE 5.9 LumenReflectionTracing.usf (L743): bExpandSurfaceUsingRayTimeInsteadOfMaxDistance = false.
+				// Require the ray to genuinely escape the starting surface's voxel staircase into open air (max_sdf_seen >= 0.45)
+				// before triggering a hit, preventing mirrors/glossy metals from self-intersecting their own black voxels!
+				float expand_time = b_skip_rc ? max_sdf_seen : max(max_sdf_seen, max(t_cur * inv_vox - 1.5, 0.0));
 				float expand_amount = expand_dist * clamp(expand_time / (2.0 * expand_dist), 0.0, 1.0);
-				bool cleared_start = (max_sdf_seen >= 0.15) || (t_cur >= vox_size * 1.25);
+				bool cleared_start = (max_sdf_seen >= 0.45) || (t_cur >= vox_size * 3.0);
 
 				if (d < expand_amount && t_cur >= vox_size * 0.45 && cleared_start) {
 					b_hit = true;
