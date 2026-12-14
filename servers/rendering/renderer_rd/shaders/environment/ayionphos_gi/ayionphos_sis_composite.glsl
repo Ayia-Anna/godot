@@ -17,7 +17,7 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 0, binding = 1) uniform utexture2D sis_ray_info;
 layout(set = 0, binding = 2) uniform texture2D trace_radiance;
 layout(set = 0, binding = 3) uniform utexture2D trace_hit;
-layout(set = 0, binding = 4) uniform texture2D probe_depth;
+layout(set = 0, binding = 4) uniform texture2D probe_linear_z;
 layout(set = 0, binding = 5) uniform sampler point_sampler;
 
 layout(set = 0, binding = 6, std430) restrict readonly buffer AdaptiveProbeBuf {
@@ -57,7 +57,7 @@ void main() {
 	sh_moving_q[flat_tid] = 0u;
 	sh_min_dist[flat_tid] = floatBitsToUint(ay_frame.max_world_trace_dist);
 	if (flat_tid == 0u) {
-		float p_depth = active_probe ? texelFetch(sampler2D(probe_depth, point_sampler), probe_atlas_coord, 0).r : 0.0;
+		float p_depth = active_probe ? texelFetch(sampler2D(probe_linear_z, point_sampler), probe_atlas_coord, 0).r : 0.0;
 		sh_probe_valid = (p_depth > 0.0) ? 1u : 0u;
 	}
 

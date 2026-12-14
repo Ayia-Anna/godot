@@ -12,7 +12,7 @@ layout(set = 0, binding = 1) uniform texture2D depth_buffer;
 layout(set = 0, binding = 2) uniform texture2D normal_roughness_buffer;
 layout(set = 0, binding = 3) uniform utexture2D short_range_ao_tex;
 layout(set = 0, binding = 4) uniform texture2D short_range_gi_tex;
-layout(set = 0, binding = 5) uniform texture2D probe_depth;
+layout(set = 0, binding = 5) uniform texture2D probe_linear_z;
 layout(set = 0, binding = 6) uniform texture2D probe_normal;
 layout(set = 0, binding = 7) uniform texture2D probe_world_pos;
 layout(set = 0, binding = 8) uniform texture2D probe_sh_r;
@@ -56,7 +56,7 @@ void accumulate_probe(
 		inout vec4 io_fb_sh_b,
 		inout vec3 io_fb_spec,
 		inout float io_fb_weight) {
-	float p_depth = texelFetch(sampler2D(probe_depth, point_sampler), p_atlas_coord, 0).r;
+	float p_depth = texelFetch(sampler2D(probe_linear_z, point_sampler), p_atlas_coord, 0).r;
 	if (p_depth <= 0.0) {
 		return;
 	}

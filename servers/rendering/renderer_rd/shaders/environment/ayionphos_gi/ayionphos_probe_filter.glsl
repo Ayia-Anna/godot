@@ -10,9 +10,9 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 1) uniform texture2D src_radiance;
 layout(set = 0, binding = 2) uniform utexture2D src_trace_hit;
-layout(set = 0, binding = 3) uniform texture2D probe_depth;
+layout(set = 0, binding = 3) uniform texture2D probe_linear_z;
 layout(set = 0, binding = 4) uniform texture2D probe_world_pos;
-layout(set = 0, binding = 5) uniform texture2D prev_probe_depth;
+layout(set = 0, binding = 5) uniform texture2D prev_probe_linear_z;
 layout(set = 0, binding = 6) uniform texture2D prev_probe_world_pos;
 layout(set = 0, binding = 7) uniform texture2D prev_probe_radiance;
 layout(set = 0, binding = 8) uniform sampler point_sampler;
@@ -45,7 +45,7 @@ void gather_neighbor_ray(
 		return;
 	}
 
-	float n_depth = texelFetch(sampler2D(probe_depth, point_sampler), p_neighbor_tile, 0).r;
+	float n_depth = texelFetch(sampler2D(probe_linear_z, point_sampler), p_neighbor_tile, 0).r;
 	if (n_depth <= 0.0) {
 		return;
 	}
@@ -102,7 +102,7 @@ void main() {
 		return;
 	}
 
-	float scene_depth = texelFetch(sampler2D(probe_depth, point_sampler), probe_atlas_coord, 0).r;
+	float scene_depth = texelFetch(sampler2D(probe_linear_z, point_sampler), probe_atlas_coord, 0).r;
 	if (scene_depth <= 0.0) {
 		imageStore(dst_filtered_radiance, global_coord, vec4(0.0));
 		return;
@@ -156,7 +156,7 @@ void main() {
 				for (int dy = 0; dy < 2; dy++) {
 					for (int dx = 0; dx < 2; dx++) {
 						ivec2 pt = clamp(prev_tile00 + ivec2(dx, dy), ivec2(0), ay_frame.probe_grid_size - ivec2(1));
-						float prev_d = texelFetch(sampler2D(prev_probe_depth, point_sampler), pt, 0).r;
+						float prev_d = texelFetch(sampler2D(prev_probe_linear_z, point_sampler), pt, 0).r;
 						if (prev_d > 0.0) {
 							float rel_d = abs(prev_d - scene_depth) / max(scene_depth, 0.01);
 							vec3 prev_pos = texelFetch(sampler2D(prev_probe_world_pos, point_sampler), pt, 0).xyz;

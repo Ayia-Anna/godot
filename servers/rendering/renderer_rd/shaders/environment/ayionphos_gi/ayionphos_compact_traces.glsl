@@ -45,7 +45,7 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 1) uniform texture2D trace_radiance;
 layout(set = 0, binding = 2) uniform utexture2D trace_hit;
-layout(set = 0, binding = 3) uniform texture2D probe_depth;
+layout(set = 0, binding = 3) uniform texture2D probe_linear_z;
 layout(set = 0, binding = 4) uniform texture2D probe_normal;
 layout(set = 0, binding = 5) uniform texture2D probe_world_pos;
 layout(set = 0, binding = 6) uniform sampler point_sampler;
@@ -100,7 +100,7 @@ void main() {
 	vec3 ray_dir = vec3(0.0, 1.0, 0.0);
 
 	if (probe_index < total_probes && probe_atlas_coord.x < ay_frame.probe_atlas_size.x && all(lessThan(texel_coord, ivec2(int(trace_res))))) {
-		float p_depth = texelFetch(sampler2D(probe_depth, point_sampler), probe_atlas_coord, 0).r;
+		float p_depth = texelFetch(sampler2D(probe_linear_z, point_sampler), probe_atlas_coord, 0).r;
 		if (p_depth > 0.0) {
 			vec4 rad = texelFetch(sampler2D(trace_radiance, point_sampler), trace_buf_coord, 0);
 			if (rad.a > 0.5) {

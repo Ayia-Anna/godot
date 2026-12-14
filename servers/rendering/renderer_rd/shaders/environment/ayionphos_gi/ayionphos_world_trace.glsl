@@ -50,7 +50,7 @@ layout(set = 0, binding = 8, std430) restrict readonly buffer RCIndirectionBuf {
 }
 rc_indirection;
 layout(set = 0, binding = 9) uniform texture2D rc_radiance_atlas;
-layout(set = 0, binding = 10) uniform texture2D rc_depth_atlas;
+layout(set = 0, binding = 10) uniform texture2D rc_hit_dist_atlas;
 layout(set = 0, binding = 11) uniform sampler point_sampler;
 layout(set = 0, binding = 12, std430) restrict readonly buffer RCProbeMetaBuf {
 	AyRCProbeMeta meta[];
@@ -327,7 +327,7 @@ void main() {
 					vec2 rc_uv = ay_rc_probe_oct_border_uv(raw, sample_dir);
 					vec4 rc_val = textureLod(sampler2D(rc_radiance_atlas, linear_sampler), rc_uv, 0.0);
 					rc_val.rgb *= solid_angle_corr;
-					float approx_hit_dist = max(texelFetch(sampler2D(rc_depth_atlas, point_sampler), ay_rc_probe_depth_texel(raw, sample_dir), 0).r, rc_spacing * 0.5);
+					float approx_hit_dist = max(texelFetch(sampler2D(rc_hit_dist_atlas, point_sampler), ay_rc_probe_depth_texel(raw, sample_dir), 0).r, rc_spacing * 0.5);
 
 					// 1) Lightweight 1-tap midpoint SDF check (since OFFSET_USING_GBUFFER already pulls visible probes indoors,
 					// this saves 67% of 3D SDF reads while still blocking perpendicular 90-deg corner walls smoothly!)
@@ -348,7 +348,7 @@ void main() {
 					float d_rc_probe = length(rc_to_probe);
 					if (d_rc_probe > 0.20 && vis_w > 1e-3) {
 						vec3 dir_to_probe = rc_to_probe / d_rc_probe;
-						float probe_vis = texelFetch(sampler2D(rc_depth_atlas, point_sampler), ay_rc_probe_depth_texel(raw, dir_to_probe), 0).r;
+						float probe_vis = texelFetch(sampler2D(rc_hit_dist_atlas, point_sampler), ay_rc_probe_depth_texel(raw, dir_to_probe), 0).r;
 						vis_w *= smoothstep(d_rc_probe * 0.45, d_rc_probe * 0.85, probe_vis);
 					}
 

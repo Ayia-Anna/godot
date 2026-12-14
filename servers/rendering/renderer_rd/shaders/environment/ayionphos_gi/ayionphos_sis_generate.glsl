@@ -16,10 +16,10 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 #include "ayionphos_common_inc.glsl"
 #include "ayionphos_rc_inc.glsl"
 
-layout(set = 0, binding = 1) uniform texture2D probe_depth;
+layout(set = 0, binding = 1) uniform texture2D probe_linear_z;
 layout(set = 0, binding = 2) uniform texture2D probe_normal;
 layout(set = 0, binding = 3) uniform texture2D probe_world_pos;
-layout(set = 0, binding = 4) uniform texture2D prev_probe_depth;
+layout(set = 0, binding = 4) uniform texture2D prev_probe_linear_z;
 layout(set = 0, binding = 5) uniform texture2D prev_probe_world_pos;
 layout(set = 0, binding = 6) uniform texture2D prev_probe_radiance;
 layout(set = 0, binding = 7) uniform sampler point_sampler;
@@ -111,7 +111,7 @@ void main() {
 		sh_num_subdivide = 0u;
 
 		if (probe_index < total_probes && probe_atlas_coord.x < ay_frame.probe_atlas_size.x) {
-			float p_depth = texelFetch(sampler2D(probe_depth, point_sampler), probe_atlas_coord, 0).r;
+			float p_depth = texelFetch(sampler2D(probe_linear_z, point_sampler), probe_atlas_coord, 0).r;
 			if (p_depth > 0.0) {
 				sh_probe_valid = 1u;
 				vec4 wp_meta = texelFetch(sampler2D(probe_world_pos, point_sampler), probe_atlas_coord, 0);
@@ -170,7 +170,7 @@ void main() {
 							ivec2 prev_jitter = ay_screen_tile_jitter(ay_frame.frame_index - 1u, ay_frame.probe_downsample_factor);
 							vec2 prev_tile_f = (prev_uv * vec2(ay_frame.screen_size) - vec2(prev_jitter)) / float(ay_frame.probe_downsample_factor);
 							ivec2 pt = clamp(ivec2(round(prev_tile_f)), ivec2(0), ay_frame.probe_grid_size - ivec2(1));
-							float prev_d = texelFetch(sampler2D(prev_probe_depth, point_sampler), pt, 0).r;
+							float prev_d = texelFetch(sampler2D(prev_probe_linear_z, point_sampler), pt, 0).r;
 							if (prev_d > 0.0) {
 								float rel_d = abs(prev_d - p_depth) / max(p_depth, 0.01);
 								vec3 prev_pos = texelFetch(sampler2D(prev_probe_world_pos, point_sampler), pt, 0).xyz;

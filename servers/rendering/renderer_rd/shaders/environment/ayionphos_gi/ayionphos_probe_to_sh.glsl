@@ -11,7 +11,7 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 #include "ayionphos_common_inc.glsl"
 
 layout(set = 0, binding = 1) uniform texture2D probe_radiance;
-layout(set = 0, binding = 2) uniform texture2D probe_depth;
+layout(set = 0, binding = 2) uniform texture2D probe_linear_z;
 layout(set = 0, binding = 3) uniform texture2D probe_normal;
 layout(set = 0, binding = 4) uniform sampler point_sampler;
 layout(set = 0, binding = 5, std430) restrict readonly buffer AdaptiveProbeBuf {
@@ -43,7 +43,7 @@ void main() {
 	int border_res = trace_res + 2;
 
 	bool in_bounds = (probe_atlas_coord.x < ay_frame.probe_atlas_size.x && probe_index < total_probes);
-	float p_depth = in_bounds ? texelFetch(sampler2D(probe_depth, point_sampler), probe_atlas_coord, 0).r : 0.0;
+	float p_depth = in_bounds ? texelFetch(sampler2D(probe_linear_z, point_sampler), probe_atlas_coord, 0).r : 0.0;
 	bool active_probe = in_bounds && (p_depth > 0.0);
 
 	vec4 sh_r = vec4(0.0);

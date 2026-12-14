@@ -10,7 +10,7 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 1) uniform texture2D depth_buffer;
 layout(set = 0, binding = 2) uniform texture2D normal_roughness_buffer;
-layout(set = 0, binding = 3) uniform texture2D prev_depth_buffer;
+layout(set = 0, binding = 3) uniform texture2D prev_z_buffer;
 layout(set = 0, binding = 4) uniform texture2D raw_diffuse;
 layout(set = 0, binding = 5) uniform texture2D raw_specular;
 layout(set = 0, binding = 6) uniform texture2D prev_diffuse_history;
@@ -85,7 +85,7 @@ void main() {
 	bool is_glossy = (roughness < ay_frame.max_roughness_glossy) && (spec_hit_dist > 0.01);
 
 	// Reproject via previous frame camera matrix:
-	// - prev_uv_jittered matches prev_depth_buffer (which was rendered with prev_taa_jitter)
+	// - prev_uv_jittered matches prev_z_buffer (which was rendered with prev_taa_jitter)
 	// - prev_uv_history removes curr/prev TAA jitter so static pixels stay locked at 0.000px shift
 	bool history_valid = (ay_frame.flags & AY_FLAG_RESET_HISTORY) == 0u;
 	bool is_static_uv = false;
@@ -129,7 +129,7 @@ void main() {
 				for (int dy = 0; dy < 2; dy++) {
 					for (int dx = 0; dx < 2; dx++) {
 						ivec2 d_coord = clamp(jitter_base + ivec2(dx, dy), ivec2(0), params.output_size - ivec2(1));
-						float prev_dev_z = texelFetch(sampler2D(prev_depth_buffer, point_sampler), d_coord, 0).r;
+						float prev_dev_z = texelFetch(sampler2D(prev_z_buffer, point_sampler), d_coord, 0).r;
 						float rel_z = (prev_dev_z > 0.0) ? (abs(prev_dev_z - prev_ndc.z) / max(prev_ndc.z, 0.01)) : 10.0;
 						if (prev_dev_z > 0.0 && rel_z <= z_thresh) {
 							any_depth_match = true;
@@ -151,7 +151,7 @@ void main() {
 							for (int dx = 0; dx < 2; dx++) {
 								ivec2 h_coord = clamp(hist_base + ivec2(dx, dy), ivec2(0), params.output_size - ivec2(1));
 								ivec2 d_coord = clamp(ivec2(round(vec2(h_coord) + jitter_shift_px)), ivec2(0), params.output_size - ivec2(1));
-								float prev_dev_z = texelFetch(sampler2D(prev_depth_buffer, point_sampler), d_coord, 0).r;
+								float prev_dev_z = texelFetch(sampler2D(prev_z_buffer, point_sampler), d_coord, 0).r;
 								float rel_z = (prev_dev_z > 0.0) ? (abs(prev_dev_z - prev_ndc.z) / max(prev_ndc.z, 0.01)) : 10.0;
 								if (prev_dev_z > 0.0 && rel_z <= z_thresh) {
 									float bw = (dx == 0 ? (1.0 - hist_frac.x) : hist_frac.x) * (dy == 0 ? (1.0 - hist_frac.y) : hist_frac.y);

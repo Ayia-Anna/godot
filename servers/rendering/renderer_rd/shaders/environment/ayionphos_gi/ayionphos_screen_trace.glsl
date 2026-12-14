@@ -12,8 +12,8 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 0, binding = 1) uniform texture2D depth_buffer;
 layout(set = 0, binding = 2) uniform texture2D hiz_texture;
 layout(set = 0, binding = 3) uniform texture2D prev_scene_color;
-layout(set = 0, binding = 4) uniform texture2D prev_depth_buffer;
-layout(set = 0, binding = 5) uniform texture2D probe_depth;
+layout(set = 0, binding = 4) uniform texture2D prev_z_buffer;
+layout(set = 0, binding = 5) uniform texture2D probe_linear_z;
 layout(set = 0, binding = 6) uniform texture2D probe_normal;
 layout(set = 0, binding = 7) uniform texture2D probe_world_pos;
 layout(set = 0, binding = 8) uniform sampler point_sampler;
@@ -256,7 +256,7 @@ void main() {
 		return;
 	}
 
-	float p_depth = texelFetch(sampler2D(probe_depth, point_sampler), probe_atlas_coord, 0).r;
+	float p_depth = texelFetch(sampler2D(probe_linear_z, point_sampler), probe_atlas_coord, 0).r;
 	if (p_depth <= 0.0) {
 		imageStore(dst_trace_radiance, trace_buf_coord, vec4(0.0));
 		imageStore(dst_trace_hit, trace_buf_coord, uvec4(ay_encode_probe_ray_hit(ay_frame.max_world_trace_dist, false, false, false), 0u, 0u, 0u));
@@ -356,7 +356,7 @@ void main() {
 			}
 
 			if (b_hit) {
-				float prev_dev_z = textureLod(sampler2D(prev_depth_buffer, point_sampler), prev_uv, 0.0).r;
+				float prev_dev_z = textureLod(sampler2D(prev_z_buffer, point_sampler), prev_uv, 0.0).r;
 				if (prev_dev_z <= 0.0) {
 					b_hit = false;
 				} else {

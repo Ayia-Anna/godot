@@ -156,7 +156,7 @@ layout(set = 0, binding = 1) uniform texture2D depth_buffer;
 layout(set = 0, binding = 2) uniform texture2D normal_roughness_buffer;
 layout(set = 0, binding = 3) uniform texture2D hiz_texture;
 layout(set = 0, binding = 4) uniform texture2D prev_scene_color;
-layout(set = 0, binding = 5) uniform texture2D prev_depth_buffer;
+layout(set = 0, binding = 5) uniform texture2D prev_z_buffer;
 layout(set = 0, binding = 6) uniform sampler point_sampler;
 layout(set = 0, binding = 7) uniform sampler linear_sampler;
 
@@ -546,7 +546,7 @@ void main() {
 					}
 
 					if (b_hit) {
-						float prev_dev_z = textureLod(sampler2D(prev_depth_buffer, point_sampler), prev_uv, 0.0).r;
+						float prev_dev_z = textureLod(sampler2D(prev_z_buffer, point_sampler), prev_uv, 0.0).r;
 						if (prev_dev_z <= 0.0 || abs(prev_dev_z - prev_ndc.z) > 0.05 * max(prev_ndc.z, 0.01)) {
 							b_hit = false;
 						}

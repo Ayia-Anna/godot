@@ -12,7 +12,7 @@ layout(set = 0, binding = 1) uniform texture2D depth_buffer;
 layout(set = 0, binding = 2) uniform texture2D normal_roughness_buffer;
 layout(set = 0, binding = 3) uniform texture2D hiz_texture;
 layout(set = 0, binding = 4) uniform texture2D prev_scene_color;
-layout(set = 0, binding = 5) uniform texture2D prev_depth_buffer;
+layout(set = 0, binding = 5) uniform texture2D prev_z_buffer;
 layout(set = 0, binding = 6) uniform sampler point_sampler;
 layout(set = 0, binding = 7) uniform sampler linear_sampler;
 
@@ -64,7 +64,7 @@ vec3 sample_prev_color_validated(vec3 p_hit_world_pos) {
 		return vec3(0.0);
 	}
 
-	float prev_dev_z = textureLod(sampler2D(prev_depth_buffer, point_sampler), prev_uv, 0.0).r;
+	float prev_dev_z = textureLod(sampler2D(prev_z_buffer, point_sampler), prev_uv, 0.0).r;
 	if (prev_dev_z <= 0.0) {
 		return vec3(0.0);
 	}

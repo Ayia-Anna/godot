@@ -79,7 +79,7 @@ rc_indirection;
 // 5 sampled textures total (<= 16 WebGPU Core minimum)
 layout(set = 0, binding = 6) uniform texture3D baked_coarse_sdf;
 layout(set = 0, binding = 7) uniform texture3D baked_sdf_atlas;
-layout(set = 0, binding = 8) uniform texture2D directional_shadow_atlas;
+layout(set = 0, binding = 8) uniform texture2D directional_shadow_depth;
 layout(set = 0, binding = 9) uniform texture2D rc_radiance_atlas;
 #ifdef USE_RADIANCE_OCTMAP_ARRAY
 layout(set = 0, binding = 10) uniform texture2DArray sky_irradiance;
@@ -141,10 +141,10 @@ bool sample_csm_shadow(uint p_light_idx, vec3 p_world_pos, out float o_visibilit
 
 			vec2 ofs = vec2(texel * 1.25);
 			float lit = 0.0;
-			lit += (ref_z > textureLod(sampler2D(directional_shadow_atlas, point_sampler), pssm.xy + vec2(-ofs.x, -ofs.y), 0.0).r) ? 1.0 : 0.0;
-			lit += (ref_z > textureLod(sampler2D(directional_shadow_atlas, point_sampler), pssm.xy + vec2(ofs.x, -ofs.y), 0.0).r) ? 1.0 : 0.0;
-			lit += (ref_z > textureLod(sampler2D(directional_shadow_atlas, point_sampler), pssm.xy + vec2(-ofs.x, ofs.y), 0.0).r) ? 1.0 : 0.0;
-			lit += (ref_z > textureLod(sampler2D(directional_shadow_atlas, point_sampler), pssm.xy + vec2(ofs.x, ofs.y), 0.0).r) ? 1.0 : 0.0;
+			lit += (ref_z > textureLod(sampler2D(directional_shadow_depth, point_sampler), pssm.xy + vec2(-ofs.x, -ofs.y), 0.0).r) ? 1.0 : 0.0;
+			lit += (ref_z > textureLod(sampler2D(directional_shadow_depth, point_sampler), pssm.xy + vec2(ofs.x, -ofs.y), 0.0).r) ? 1.0 : 0.0;
+			lit += (ref_z > textureLod(sampler2D(directional_shadow_depth, point_sampler), pssm.xy + vec2(-ofs.x, ofs.y), 0.0).r) ? 1.0 : 0.0;
+			lit += (ref_z > textureLod(sampler2D(directional_shadow_depth, point_sampler), pssm.xy + vec2(ofs.x, ofs.y), 0.0).r) ? 1.0 : 0.0;
 			float raw_vis = lit * 0.25;
 			float opacity = bdata.dir_lights[p_light_idx].split_info.y;
 			o_visibility = mix(1.0, raw_vis, opacity);

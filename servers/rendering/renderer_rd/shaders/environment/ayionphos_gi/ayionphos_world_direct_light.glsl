@@ -81,7 +81,7 @@ pos_lights;
 layout(set = 0, binding = 4) uniform texture3D sdf_cascade_0;
 layout(set = 0, binding = 5) uniform texture3D sdf_cascade_1;
 layout(set = 0, binding = 6) uniform texture3D sdf_cascade_2;
-layout(set = 0, binding = 7) uniform texture2D directional_shadow_atlas;
+layout(set = 0, binding = 7) uniform texture2D directional_shadow_depth;
 layout(set = 0, binding = 8) uniform texture2D rc_radiance_atlas;
 layout(set = 0, binding = 9, std140) uniform RadianceCacheUBO {
 	AyRCUniformData rc;
@@ -218,10 +218,10 @@ bool sample_csm_shadow(uint p_light_idx, vec3 p_world_pos, out float o_visibilit
 			// 4-tap PCF in directional_shadow_atlas for smooth voxel-scale shadows
 			vec2 ofs = vec2(texel * 1.25);
 			float lit = 0.0;
-			lit += (ref_z > textureLod(sampler2D(directional_shadow_atlas, point_sampler), pssm.xy + vec2(-ofs.x, -ofs.y), 0.0).r) ? 1.0 : 0.0;
-			lit += (ref_z > textureLod(sampler2D(directional_shadow_atlas, point_sampler), pssm.xy + vec2(ofs.x, -ofs.y), 0.0).r) ? 1.0 : 0.0;
-			lit += (ref_z > textureLod(sampler2D(directional_shadow_atlas, point_sampler), pssm.xy + vec2(-ofs.x, ofs.y), 0.0).r) ? 1.0 : 0.0;
-			lit += (ref_z > textureLod(sampler2D(directional_shadow_atlas, point_sampler), pssm.xy + vec2(ofs.x, ofs.y), 0.0).r) ? 1.0 : 0.0;
+			lit += (ref_z > textureLod(sampler2D(directional_shadow_depth, point_sampler), pssm.xy + vec2(-ofs.x, -ofs.y), 0.0).r) ? 1.0 : 0.0;
+			lit += (ref_z > textureLod(sampler2D(directional_shadow_depth, point_sampler), pssm.xy + vec2(ofs.x, -ofs.y), 0.0).r) ? 1.0 : 0.0;
+			lit += (ref_z > textureLod(sampler2D(directional_shadow_depth, point_sampler), pssm.xy + vec2(-ofs.x, ofs.y), 0.0).r) ? 1.0 : 0.0;
+			lit += (ref_z > textureLod(sampler2D(directional_shadow_depth, point_sampler), pssm.xy + vec2(ofs.x, ofs.y), 0.0).r) ? 1.0 : 0.0;
 			float raw_vis = lit * 0.25;
 			float opacity = wdata.dir_lights[p_light_idx].split_info.y;
 			o_visibility = mix(1.0, raw_vis, opacity);
