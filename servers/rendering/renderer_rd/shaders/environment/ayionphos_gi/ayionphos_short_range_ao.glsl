@@ -18,6 +18,7 @@ layout(set = 0, binding = 7) uniform sampler linear_sampler;
 
 layout(r32ui, set = 0, binding = 8) uniform restrict writeonly uimage2D dst_bent_ao;
 layout(rgba16f, set = 0, binding = 9) uniform restrict writeonly image2D dst_short_gi;
+layout(set = 0, binding = 10) uniform texture3D blue_noise_tex;
 
 layout(push_constant, std430) uniform Params {
 	ivec2 output_size;
@@ -107,8 +108,8 @@ void main() {
 	vec3 view_dir = normalize(-view_pos);
 	float linear_depth = max(-view_pos.z, 0.01);
 
-	// Cranley-Patterson 8-frame cyclic Hammersley stratification (zero low-frequency temporal boiling)
-	vec2 noise = fract(ay_hash22(uvec2(out_pos), 0u) + ay_hammersley8(ay_frame.frame_index));
+	// 64x64x16 3D Spatiotemporal Blue Noise (STBN) eliminates low-frequency spatial clumping
+	vec2 noise = texelFetch(sampler3D(blue_noise_tex, point_sampler), ivec3((out_pos + ivec2(11, 23)) & 63, int(ay_frame.frame_index & 15u)), 0).rg;
 
 	vec3 bent_normal_view = vec3(0.0);
 	float visibility_sum = 0.0;

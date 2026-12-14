@@ -428,16 +428,22 @@ void AyionphosGIVolume::_find_meshes(Node *p_at_node, const AABB &p_bounds, List
 		}
 	}
 
-	MultiMeshInstance3D *mmi = Object::cast_to<MultiMeshInstance3D>(p_at_node);
-	if (mmi && _is_node_bakeable(mmi)) {
-		Array meshes = mmi->get_meshes();
+	Node3D *s = Object::cast_to<Node3D>(p_at_node);
+	if (s && !mi && _is_node_bakeable(s)) {
+		Array meshes;
+		MultiMeshInstance3D *mmi = Object::cast_to<MultiMeshInstance3D>(p_at_node);
+		if (mmi) {
+			meshes = mmi->get_meshes();
+		} else if (s->has_method(SNAME("get_meshes"))) {
+			meshes = s->call(SNAME("get_meshes"));
+		}
 		for (int i = 0; i < meshes.size(); i += 2) {
 			Transform3D mxf = meshes[i];
 			Ref<Mesh> mesh = meshes[i + 1];
 			if (mesh.is_null()) {
 				continue;
 			}
-			Transform3D xf = get_global_transform().affine_inverse() * (mmi->get_global_transform() * mxf);
+			Transform3D xf = get_global_transform().affine_inverse() * (s->get_global_transform() * mxf);
 			if (p_bounds.intersects(xf.xform(mesh->get_aabb()))) {
 				PlotMesh pm;
 				pm.local_xform = xf;
@@ -546,7 +552,9 @@ struct SurfaceVoxelGPU {
 static_assert(sizeof(SurfaceVoxelGPU) == 48, "SurfaceVoxelGPU must match 48-byte GLSL AyBakedSurfaceVoxel");
 
 void AyionphosGIVolume::bake(Node *p_from_node) {
-	p_from_node = p_from_node ? p_from_node : get_parent();
+	if (!p_from_node) {
+		p_from_node = get_owner() ? get_owner() : get_parent();
+	}
 	ERR_FAIL_NULL(p_from_node);
 
 	if (bake_begin_function) {

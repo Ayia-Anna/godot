@@ -136,12 +136,14 @@ void main() {
 	vec2 ray_oct_uv = (vec2(texel_coord) + 0.5) / float(trace_res);
 	vec3 ray_dir = ay_oct_to_unit_vec(ray_oct_uv);
 
-	// Check previous-frame probe history FIRST so newly disoccluded probes (camera rotation at screen edge!)
-	// immediately trigger UE 5.9-style strong 12-neighbor spatial filtering instead of showing transient blotches.
+	// Match UE 5.9 LumenScreenProbeFiltering.usf (SCREEN_PROBE_DISOCCLUSION + GLumenScreenProbeTemporalFilterProbes = 0):
+	// Reproject into previous-frame probe depth/position to detect disocclusion (relaxes angle weight only).
+	// Optional probe-level temporal blend only runs when params.temporal_weight > 0.001.
 	vec3 hist_rad_sum = vec3(0.0);
 	float hist_w_sum = 0.0;
 	bool has_valid_history = false;
-	if (params.pass_index == 0u && params.temporal_weight > 0.001 && !is_dynamic && (ay_frame.flags & AY_FLAG_RESET_HISTORY) == 0u) {
+	bool do_probe_temporal = (params.temporal_weight > 0.001);
+	if (params.pass_index == 0u && !is_dynamic && (ay_frame.flags & AY_FLAG_RESET_HISTORY) == 0u) {
 		vec4 prev_clip = ay_frame.prev_world_to_clip * vec4(world_pos, 1.0);
 		if (prev_clip.w > 1e-5) {
 			vec2 prev_uv = (prev_clip.xy / prev_clip.w) * 0.5 + 0.5;
@@ -160,11 +162,15 @@ void main() {
 							vec3 prev_pos = texelFetch(sampler2D(prev_probe_world_pos, point_sampler), pt, 0).xyz;
 							float pos_dist = length(prev_pos - world_pos);
 							if (rel_d < 0.08 && pos_dist < scene_depth * 0.12 + 0.25) {
-								vec4 prev_rad = texelFetch(sampler2D(prev_probe_radiance, point_sampler), pt * trace_res + texel_coord, 0);
-								if (prev_rad.a > 0.5) {
-									float bw = (dx == 0 ? (1.0 - bil.x) : bil.x) * (dy == 0 ? (1.0 - bil.y) : bil.y);
-									float w = max(bw, 0.05) * exp2(-120.0 * rel_d * rel_d);
-									hist_rad_sum += prev_rad.rgb * (ay_frame.prev_camera_position.w * w);
+								float bw = (dx == 0 ? (1.0 - bil.x) : bil.x) * (dy == 0 ? (1.0 - bil.y) : bil.y);
+								float w = max(bw, 0.05) * exp2(-120.0 * rel_d * rel_d);
+								if (do_probe_temporal) {
+									vec4 prev_rad = texelFetch(sampler2D(prev_probe_radiance, point_sampler), pt * trace_res + texel_coord, 0);
+									if (prev_rad.a > 0.5) {
+										hist_rad_sum += prev_rad.rgb * (ay_frame.prev_camera_position.w * w);
+										hist_w_sum += w;
+									}
+								} else {
 									hist_w_sum += w;
 								}
 							}
@@ -177,7 +183,10 @@ void main() {
 	}
 
 	bool b_disoccluded = (params.pass_index == 0u) && !has_valid_history;
-	bool relax_angle = my_moving || is_dynamic || b_disoccluded || ((ay_frame.flags & AY_FLAG_RESET_HISTORY) != 0u);
+	// Match UE 5.9 LumenScreenProbeFiltering.usf L411-480:
+	// Disocclusion only relaxes angle weight; outer 2-ring strong filter is only for moving/dynamic/reset.
+	bool b_strong_filter = my_moving || is_dynamic || ((ay_frame.flags & AY_FLAG_RESET_HISTORY) != 0u);
+	bool relax_angle = b_strong_filter || b_disoccluded;
 
 	vec3 total_rad = self_rad.rgb;
 	float total_w = 1.0;
@@ -192,8 +201,8 @@ void main() {
 	gather_neighbor_ray(screen_tile_coord + ivec2(-1, 1), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, relax_angle, total_rad, total_w);
 	gather_neighbor_ray(screen_tile_coord + ivec2(1, 1), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, relax_angle, total_rad, total_w);
 
-	// Expand to outer cross + 2-ring diagonals when disoccluded, moving, or history reset
-	if (relax_angle) {
+	// Expand to outer cross + 2-ring diagonals only when moving, dynamic, or history reset (UE 5.9 bStrongFilter)
+	if (b_strong_filter) {
 		gather_neighbor_ray(screen_tile_coord + ivec2(-2, 0), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, true, total_rad, total_w);
 		gather_neighbor_ray(screen_tile_coord + ivec2(2, 0), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, true, total_rad, total_w);
 		gather_neighbor_ray(screen_tile_coord + ivec2(0, -2), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, true, total_rad, total_w);
@@ -206,7 +215,7 @@ void main() {
 
 	vec3 filtered = total_rad / max(total_w, 1e-4);
 
-	if (has_valid_history) {
+	if (do_probe_temporal && has_valid_history) {
 		vec3 prev_col = hist_rad_sum / hist_w_sum;
 		float tw = my_moving ? (params.temporal_weight * 0.30) : params.temporal_weight;
 		filtered = mix(filtered, prev_col, tw);

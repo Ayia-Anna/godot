@@ -24,7 +24,10 @@
 #define AY_DEBUG_TRACE_SOURCES 5u
 
 #ifndef AY_NO_FRAME_UBO
-layout(set = 0, binding = 0, std140) uniform AyionphosFrameData {
+#ifndef AY_FRAME_UBO_BINDING
+#define AY_FRAME_UBO_BINDING 0
+#endif
+layout(set = 0, binding = AY_FRAME_UBO_BINDING, std140) uniform AyionphosFrameData {
 	mat4 view_to_world;
 	mat4 world_to_view;
 	mat4 inv_projection;

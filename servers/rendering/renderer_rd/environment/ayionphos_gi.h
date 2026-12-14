@@ -37,6 +37,8 @@
 #include "servers/rendering/renderer_rd/environment/sky.h"
 #include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_baked_trace.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_compact_traces.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_glossy_resolve.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_glossy_trace.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_hiz_downsample.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_integrate.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_probe_filter.glsl.gen.h"
@@ -90,6 +92,12 @@ public:
 		BAKED_TRACE_FINAL,
 		BAKED_TRACE_HYBRID_PREPASS,
 		BAKED_TRACE_MAX,
+	};
+
+	enum GlossyTraceMode {
+		GLOSSY_TRACE_SCREEN_COMPACT,
+		GLOSSY_TRACE_COMPACT_HYBRID,
+		GLOSSY_TRACE_MAX,
 	};
 
 	struct WorldTraceUBO {
@@ -187,6 +195,17 @@ public:
 		int32_t raw_size[2];
 	};
 
+	struct GlossyTracePushConstant {
+		int32_t trace_size[2];
+		uint32_t max_hiz_iterations;
+		uint32_t max_hiz_mip;
+	};
+
+	struct GlossyResolvePushConstant {
+		int32_t output_size[2];
+		int32_t trace_size[2];
+	};
+
 	struct QualityConfig {
 		uint32_t probe_downsample_factor = 16;
 		uint32_t probe_trace_res = 8;
@@ -246,16 +265,21 @@ public:
 		RID trace_radiance_tex;
 		RID trace_hit_tex;
 
-		// Integrate + Temporal history (ping-pong)
+		// Integrate + Glossy Reflections + Temporal history (ping-pong)
 		RID raw_diffuse_tex;
 		RID raw_specular_tex;
+		RID glossy_trace_radiance_tex;
+		RID glossy_trace_hit_tex;
+		RID glossy_ray_dir_pdf_tex;
+		RID resolved_specular_tex;
+		RID refl_hit_dist_tex;
 		RID diffuse_history_tex[2];
 		RID specular_history_tex[2];
 		RID prev_depth_tex[2];
 
-		// GPU-driven buffers
+		// GPU-driven buffers (compacted_count_buf[0..1] = screen probes, [2..3] = glossy reflections)
 		RID adaptive_probe_buf;
-		RID compacted_count_buf[2];
+		RID compacted_count_buf[4];
 		RID compacted_rays_buf;
 		uint32_t max_compacted_rays = 0;
 		RID indirect_args_buf;
@@ -282,6 +306,7 @@ private:
 	RID point_sampler;
 	RID linear_sampler;
 	RID linear_mipmap_sampler;
+	RID blue_noise_tex;
 
 	struct Shaders {
 		AyionphosHizDownsampleShaderRD hiz;
@@ -323,6 +348,14 @@ private:
 		AyionphosIntegrateShaderRD integrate;
 		RID integrate_version;
 		RID integrate_pipeline;
+
+		AyionphosGlossyTraceShaderRD glossy_trace;
+		RID glossy_trace_version;
+		RID glossy_trace_pipelines[GLOSSY_TRACE_MAX];
+
+		AyionphosGlossyResolveShaderRD glossy_resolve;
+		RID glossy_resolve_version;
+		RID glossy_resolve_pipeline;
 
 		AyionphosTemporalDenoiseShaderRD temporal;
 		RID temporal_version;

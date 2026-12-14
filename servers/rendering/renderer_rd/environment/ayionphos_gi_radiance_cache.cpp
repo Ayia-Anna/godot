@@ -130,6 +130,10 @@ void AyionphosGIRadianceCache::_clear_state_buffers(State &r_state) {
 		init_meta[i].state[1] = 0;
 		init_meta[i].state[2] = 0;
 		init_meta[i].state[3] = 0;
+		init_meta[i].world_offset[0] = 0.0f;
+		init_meta[i].world_offset[1] = 0.0f;
+		init_meta[i].world_offset[2] = 0.0f;
+		init_meta[i].world_offset[3] = 0.0f;
 	}
 	RD::get_singleton()->buffer_update(r_state.probe_meta_buf, 0, POOL_SIZE * sizeof(ProbeMetaGPU), init_meta.ptr());
 
@@ -211,6 +215,9 @@ void AyionphosGIRadianceCache::update_cache(
 		Ref<GI::SDFGI> p_live_world,
 		const AyionphosGIWorldBaked::BakedVolume *p_baked_vol,
 		RID p_world_trace_ubo,
+		RID p_frame_ubo,
+		RID p_depth_tex,
+		RID p_normal_roughness_tex,
 		RID p_linear_sampler,
 		RID p_point_sampler) {
 	bool has_live = p_live_world.is_valid() && !p_live_world->cascades.is_empty();
@@ -281,6 +288,10 @@ void AyionphosGIRadianceCache::update_cache(
 		_rc_add_uniform(u0, RD::UNIFORM_TYPE_IMAGE, 6, r_state.trace_scratch_tex);
 		_rc_add_uniform(u0, RD::UNIFORM_TYPE_IMAGE, 7, r_state.depth_atlas);
 		_rc_add_uniform(u0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, r_state.indirection_buf);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 9, p_frame_ubo);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_TEXTURE, 10, p_depth_tex);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_TEXTURE, 11, p_normal_roughness_tex);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_SAMPLER, 12, p_point_sampler);
 
 		uint32_t cascade_count = MIN(uint32_t(p_live_world->cascades.size()), AyionphosGIWorldLive::MAX_CASCADES);
 		LocalVector<RD::Uniform> u1;
@@ -314,6 +325,10 @@ void AyionphosGIRadianceCache::update_cache(
 		_rc_add_uniform(u0, RD::UNIFORM_TYPE_IMAGE, 7, r_state.depth_atlas);
 		_rc_add_uniform(u0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, r_state.indirection_buf);
 		_rc_add_uniform(u0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 9, p_baked_vol->indirection_buf);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 10, p_frame_ubo);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_TEXTURE, 11, p_depth_tex);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_TEXTURE, 12, p_normal_roughness_tex);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_SAMPLER, 13, p_point_sampler);
 
 		LocalVector<RD::Uniform> u1;
 		_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 0, p_baked_vol->coarse_sdf_tex);

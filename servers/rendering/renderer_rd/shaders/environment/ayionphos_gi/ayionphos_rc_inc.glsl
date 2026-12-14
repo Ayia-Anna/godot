@@ -24,6 +24,7 @@ struct AyRCProbeMeta {
 	int cell_z;
 	int clipmap; // -1 = free, 0..2 = active clipmap (scalar for WebGPU WGSL atomic<i32>)
 	uvec4 state; // x = last_used_frame, y = last_updated_frame, z = trace_count, w = flags
+	vec4 world_offset; // xyz = UE 5.9 OFFSET_USING_GBUFFER / SDF indoor offset, w = 1.0 if G-buffer anchored
 };
 
 // UBO layout matching C++ AyionphosGIRadianceCache::RadianceCacheUBO (std140)
@@ -98,5 +99,6 @@ void ay_rc_sphere_parallax(
 	float rlen = length(reproj_vec);
 	o_sample_dir = (rlen > 1e-4) ? (reproj_vec / rlen) : p_ray_dir;
 	float denom = p_reproj_radius * dot(reproj_vec, p_ray_dir);
-	o_correction_factor = (denom > 1e-4) ? clamp((t * t) / denom, 0.5, 2.0) : 1.0;
+	// Mild solid-angle correction avoids 1m cell brightness blotching when near-wall/roof probes are masked out
+	o_correction_factor = (denom > 1e-4) ? clamp((t * t) / denom, 0.80, 1.25) : 1.0;
 }

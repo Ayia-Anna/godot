@@ -28,6 +28,7 @@ adaptive_probes;
 
 layout(rgba16f, set = 0, binding = 15) uniform restrict writeonly image2D dst_raw_diffuse;
 layout(rgba16f, set = 0, binding = 16) uniform restrict writeonly image2D dst_raw_specular;
+layout(set = 0, binding = 17) uniform texture3D blue_noise_tex;
 
 layout(push_constant, std430) uniform Params {
 	ivec2 output_size;
@@ -198,9 +199,10 @@ void main() {
 	}
 
 	// Screen probe bilinear tile lookup with UE 5.9 BilinearExpand=1 (prevents 0-weight seams on tile edges)
-	// + 8-frame cyclic dithering to hide tile grid without temporal boiling
+	// + 64x64x16 3D STBN blue-noise dithering to hide tile grid without low-frequency boiling
 	float down_f = float(ay_frame.probe_downsample_factor);
-	vec2 dither = (fract(ay_hash22(uvec2(out_pos), 3u) + ay_hammersley8(ay_frame.frame_index)) - 0.5) * down_f * 0.10;
+	vec2 bn_dither = texelFetch(sampler3D(blue_noise_tex, point_sampler), ivec3((out_pos + ivec2(31, 17)) & 63, int(ay_frame.frame_index & 15u)), 0).rg;
+	vec2 dither = (bn_dither - 0.5) * down_f * 0.10;
 	ivec2 jitter = ay_screen_tile_jitter(ay_frame.frame_index, ay_frame.probe_downsample_factor);
 	vec2 tile_pos_f = (vec2(full_pos - jitter) + dither) / down_f;
 	ivec2 tile00 = clamp(ivec2(floor(tile_pos_f)), ivec2(0), max(ay_frame.probe_grid_size - ivec2(2), ivec2(0)));

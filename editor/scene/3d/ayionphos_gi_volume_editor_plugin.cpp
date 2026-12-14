@@ -35,6 +35,7 @@
 #include "editor/editor_interface.h"
 #include "editor/editor_node.h"
 #include "editor/editor_string_names.h"
+#include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
 #include "scene/gui/box_container.h"
 #include "scene/gui/button.h"
@@ -78,10 +79,21 @@ void AyionphosGIVolumeEditorPlugin::_bake() {
 		return;
 	}
 
-	volume->bake();
+	Node *scene_root = get_tree() ? get_tree()->get_edited_scene_root() : nullptr;
+	volume->bake(scene_root);
 	Ref<AyionphosGIData> baked = volume->get_data();
-	if (baked.is_valid() && baked->get_path().is_resource_file()) {
-		ResourceSaver::save(baked, baked->get_path());
+	if (baked.is_null() || !baked->is_valid_data()) {
+		EditorNode::get_singleton()->show_warning(TTR("AyionphosGI bake produced no geometry. Ensure visible MeshInstance3D nodes inside the volume have GI Mode set to Static."));
+		return;
+	}
+	if (baked->get_path().is_resource_file()) {
+		Error err = ResourceSaver::save(baked, baked->get_path());
+		if (err != OK) {
+			EditorNode::get_singleton()->show_warning(vformat(TTR("Failed to save AyionphosGI data to '%s' (error %d)."), baked->get_path(), int(err)));
+		} else {
+			EditorFileSystem::get_singleton()->update_file(baked->get_path());
+			print_line(vformat("AyionphosGI: Saved baked data to %s", baked->get_path()));
+		}
 	}
 }
 
@@ -90,11 +102,29 @@ void AyionphosGIVolumeEditorPlugin::_save_path_and_bake(const String &p_path) {
 	if (!volume) {
 		return;
 	}
-	volume->bake();
+	String save_path = p_path;
+	if (!save_path.ends_with(".res")) {
+		save_path += ".res";
+	}
+
+	Node *scene_root = get_tree() ? get_tree()->get_edited_scene_root() : nullptr;
+	volume->bake(scene_root);
 	Ref<AyionphosGIData> baked = volume->get_data();
-	ERR_FAIL_COND(baked.is_null());
-	baked->set_path(p_path);
-	ResourceSaver::save(baked, p_path, ResourceSaver::FLAG_CHANGE_PATH);
+	if (baked.is_null() || !baked->is_valid_data()) {
+		EditorNode::get_singleton()->show_warning(TTR("AyionphosGI bake produced no geometry. Ensure visible MeshInstance3D nodes inside the volume have GI Mode set to Static."));
+		return;
+	}
+
+	baked->set_path(save_path, true);
+	Error err = ResourceSaver::save(baked, save_path, ResourceSaver::FLAG_CHANGE_PATH);
+	if (err != OK) {
+		EditorNode::get_singleton()->show_warning(vformat(TTR("Failed to save AyionphosGI data to '%s' (error %d)."), save_path, int(err)));
+		return;
+	}
+
+	volume->set_data(baked);
+	EditorFileSystem::get_singleton()->update_file(save_path);
+	print_line(vformat("AyionphosGI: Saved baked data to %s", save_path));
 }
 
 void AyionphosGIVolumeEditorPlugin::edit(Object *p_object) {

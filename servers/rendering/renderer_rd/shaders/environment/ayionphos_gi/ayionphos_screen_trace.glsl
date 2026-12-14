@@ -26,6 +26,7 @@ adaptive_probes;
 layout(rgba16f, set = 0, binding = 11) uniform restrict writeonly image2D dst_trace_radiance;
 layout(r32ui, set = 0, binding = 12) uniform restrict writeonly uimage2D dst_trace_hit;
 layout(set = 0, binding = 13) uniform texture2D normal_roughness_buffer;
+layout(set = 0, binding = 14) uniform texture3D blue_noise_tex;
 
 #ifdef USE_RADIANCE_OCTMAP_ARRAY
 layout(set = 1, binding = 0) uniform texture2DArray sky_irradiance;
@@ -278,8 +279,8 @@ void main() {
 	vec2 probe_screen_uv = (vec2(probe_screen_pos) + 0.5) * ay_frame.inv_screen_size;
 	float probe_dev_z = texelFetch(sampler2D(depth_buffer, point_sampler), probe_screen_pos, 0).r;
 
-	// Generate octahedral ray direction with UE 5.9-style Cranley-Patterson 8-frame cyclic Hammersley jitter
-	vec2 jitter = fract(ay_hash22(uvec2(probe_atlas_coord), 0u) + ay_hammersley8(ay_frame.frame_index));
+	// Generate octahedral ray direction with 64x64x16 3D Spatiotemporal Blue Noise (STBN)
+	vec2 jitter = texelFetch(sampler3D(blue_noise_tex, point_sampler), ivec3(probe_atlas_coord & 63, int(ay_frame.frame_index & 15u)), 0).rg;
 	vec2 ray_oct_uv = (vec2(texel_coord) + mix(vec2(0.15), vec2(0.85), jitter)) / float(trace_res);
 	vec3 ray_dir = ay_oct_to_unit_vec(ray_oct_uv);
 
@@ -304,7 +305,7 @@ void main() {
 	float hit_dist = clamp(length(hit_world_pos - probe_world_pos), 0.0, ay_frame.max_world_trace_dist);
 	vec3 radiance = vec3(0.0);
 	bool b_moving = probe_is_dynamic;
-	float ign = ay_ign(vec2(trace_buf_coord), ay_frame.frame_index & 7u);
+	float ign = texelFetch(sampler3D(blue_noise_tex, point_sampler), ivec3((trace_buf_coord + ivec2(19, 37)) & 63, int((ay_frame.frame_index + 7u) & 15u)), 0).r;
 
 	// Reject self-intersections: require minimum screen travel, minimum world travel, and opposing hit normal
 	if (b_hit) {

@@ -52,6 +52,10 @@ rc_indirection;
 layout(set = 0, binding = 9) uniform texture2D rc_radiance_atlas;
 layout(set = 0, binding = 10) uniform texture2D rc_depth_atlas;
 layout(set = 0, binding = 11) uniform sampler point_sampler;
+layout(set = 0, binding = 12, std430) restrict readonly buffer RCProbeMetaBuf {
+	AyRCProbeMeta meta[];
+}
+rc_meta;
 
 // Set 1: 3 Live Clipmap Cascades (SDF + Light + Aniso0 + Aniso1 = 12) + Sky Octmap (1) -> 15 total sampled textures (<= 16 WebGPU limit)
 layout(set = 1, binding = 0) uniform texture3D sdf_cascade_0;
@@ -77,13 +81,13 @@ layout(set = 1, binding = 12) uniform texture2D sky_irradiance;
 #endif
 layout(set = 1, binding = 13) uniform sampler linear_sampler_mipmaps;
 
-vec3 sample_sky_fallback(vec3 p_dir) {
+vec3 sample_sky_fallback(vec3 p_dir, float p_mip) {
 	if ((ay_frame.flags & AY_FLAG_HAS_SKY_RADIANCE) != 0u) {
 		vec2 oct_uv = ay_unit_vec_to_oct(normalize(p_dir));
 #ifdef USE_RADIANCE_OCTMAP_ARRAY
-		vec3 sky = textureLod(sampler2DArray(sky_irradiance, linear_sampler_mipmaps), vec3(oct_uv, 0.0), 2.0).rgb;
+		vec3 sky = textureLod(sampler2DArray(sky_irradiance, linear_sampler_mipmaps), vec3(oct_uv, 0.0), p_mip).rgb;
 #else
-		vec3 sky = textureLod(sampler2D(sky_irradiance, linear_sampler_mipmaps), oct_uv, 2.0).rgb;
+		vec3 sky = textureLod(sampler2D(sky_irradiance, linear_sampler_mipmaps), oct_uv, p_mip).rgb;
 #endif
 		return sky * ay_frame.sky_color_energy.a;
 	}
@@ -147,7 +151,10 @@ void main() {
 	uint packed_coord = floatBitsToUint(entry.dir_packed.w);
 	ivec2 trace_buf_coord = ivec2(int(packed_coord & 0xFFFFu), int((packed_coord >> 16u) & 0xFFFFu));
 	vec3 probe_normal = entry.normal_meta.xyz;
-	bool b_moving = (floatBitsToUint(entry.normal_meta.w) & 1u) != 0u;
+	uint meta_flags = floatBitsToUint(entry.normal_meta.w);
+	bool b_moving = (meta_flags & 1u) != 0u;
+	bool b_skip_rc = (meta_flags & 2u) != 0u;
+	float sky_mip = b_skip_rc ? 0.0 : 2.0;
 
 	float inv_grid = 1.0 / world_trace.grid_size;
 	float cell0 = 1.0 / max(world_trace.cascade_offset_tocell[0].w, 1e-4);
@@ -163,7 +170,8 @@ void main() {
 			abs(ray_dir_scaled.z) > 1e-6 ? 1.0 / ray_dir_scaled.z : 1e6);
 
 	// Check if World Radiance Cache has ready probes around this Screen Probe to cap near-field SDF marching
-	bool rc_active = ((ay_frame.flags & AY_FLAG_USE_RADIANCE_CACHE) != 0u) && (rc.enabled != 0u);
+	// (Skipped when b_skip_rc is set by sharp mirror reflections, matching UE 5.9 RadianceCacheMinRoughness!)
+	bool rc_active = !b_skip_rc && ((ay_frame.flags & AY_FLAG_USE_RADIANCE_CACHE) != 0u) && (rc.enabled != 0u);
 	uint rc_clip = rc_active ? ay_rc_find_clipmap(rc, probe_world_pos) : AY_RC_CLIPMAPS;
 	bool has_rc_probe = false;
 	ivec3 rc_base_world = ivec3(0);
@@ -273,7 +281,7 @@ void main() {
 		radiance = sample_aniso_radiance(hit_cascade, hit_uvw, ray_dir);
 		radiance = ay_clamp_firefly(radiance, ay_frame.max_ray_intensity);
 		if (ay_frame.sky_leaking > 0.001) {
-			radiance += sample_sky_fallback(ray_dir) * ay_frame.sky_leaking;
+			radiance += sample_sky_fallback(ray_dir, sky_mip) * ay_frame.sky_leaking;
 		}
 		hit_dist = clamp(traveled, 0.0, ay_frame.max_world_trace_dist);
 	} else if (has_rc_probe) {
@@ -281,6 +289,9 @@ void main() {
 		vec4 rc_accum = vec4(0.0);
 		float dist_accum = 0.0;
 		float w_sum = 0.0;
+		vec4 rc_fb_accum = vec4(0.0);
+		float dist_fb_accum = 0.0;
+		float w_fb_sum = 0.0;
 		float rc_spacing = rc.clipmap_spacing[rc_clip].x;
 
 		for (int dz = 0; dz < 2; dz++) {
@@ -299,8 +310,15 @@ void main() {
 							((dz == 0) ? (1.0 - rc_frac.z) : rc_frac.z);
 					tw = max(tw, 1e-4);
 
-					vec3 rc_pos = ay_rc_cell_world_pos(rc, rc_clip, wc);
-					// UE 5.9 analytical sphere parallax + solid-angle correction (smooth, zero 8x8 depth-texel aliasing)
+					vec3 rc_pos = ay_rc_cell_world_pos(rc, rc_clip, wc) + rc_meta.meta[raw & 0x7FFFFFFFu].world_offset.xyz;
+					// Hard-reject probes behind our surface plane (never let an outdoor probe above a roof tie with an indoor probe!)
+					float plane_bias = dot(rc_pos - probe_world_pos, probe_normal);
+					float normal_w = smoothstep(-0.02, 0.16, plane_bias);
+					if (normal_w <= 1e-4) {
+						continue;
+					}
+
+					// UE 5.9 analytical sphere parallax + bounded solid-angle correction
 					float reproj_radius = max(rc.clipmap_spacing[rc_clip].z * 1.5, rc_spacing * 2.5);
 					vec3 sample_dir;
 					float solid_angle_corr;
@@ -311,59 +329,63 @@ void main() {
 					rc_val.rgb *= solid_angle_corr;
 					float approx_hit_dist = max(texelFetch(sampler2D(rc_depth_atlas, point_sampler), ay_rc_probe_depth_texel(raw, sample_dir), 0).r, rc_spacing * 0.5);
 
-					// Reject probes behind our surface plane OR separated by a perpendicular corner wall!
-					float plane_bias = dot(rc_pos - probe_world_pos, probe_normal);
-					float normal_w = max(smoothstep(-0.02, 0.12, plane_bias), 0.0001);
-
-					// 1) Direct 2-tap SDF segment occlusion check along [probe -> rc_pos] (catches 90-deg concave corners!)
+					// 1) Lightweight 1-tap midpoint SDF check (since OFFSET_USING_GBUFFER already pulls visible probes indoors,
+					// this saves 67% of 3D SDF reads while still blocking perpendicular 90-deg corner walls smoothly!)
 					float vis_w = 1.0;
 					vec3 seg_start = probe_world_pos + probe_normal * (cell0 * 0.65);
 					vec3 c0_off = world_trace.cascade_offset_tocell[0].xyz;
 					float c0_to_cell = world_trace.cascade_offset_tocell[0].w;
-					for (int s = 0; s < 2; s++) {
-						vec3 sp = mix(seg_start, rc_pos, (s == 0) ? 0.35 : 0.68);
-						vec3 sp_scaled = vec3(sp.x, sp.y * world_trace.y_mult, sp.z);
-						vec3 gpos = (sp_scaled - c0_off) * c0_to_cell;
-						if (all(greaterThanEqual(gpos, vec3(0.5))) && all(lessThan(gpos, vec3(world_trace.grid_size - 0.5)))) {
-							float sd = sample_sdf(0u, gpos * inv_grid) * 255.0 - 1.0;
-							if (sd < 0.25) {
-								vis_w = 0.0001;
-							}
-						}
+					vec3 sp = mix(seg_start, rc_pos, 0.50);
+					vec3 sp_scaled = vec3(sp.x, sp.y * world_trace.y_mult, sp.z);
+					vec3 gpos = (sp_scaled - c0_off) * c0_to_cell;
+					if (all(greaterThanEqual(gpos, vec3(0.5))) && all(lessThan(gpos, vec3(world_trace.grid_size - 0.5)))) {
+						float sd = sample_sdf(0u, gpos * inv_grid) * 255.0 - 1.0;
+						vis_w = smoothstep(-0.25, 0.35, sd);
 					}
 
-					// 2) UE 5.9-style probe depth mutual visibility check (catches walls outside Cascade 0 too)
+					// 2) Smooth UE 5.9 probe depth mutual visibility check (catches walls outside Cascade 0)
 					vec3 rc_to_probe = seg_start - rc_pos;
 					float d_rc_probe = length(rc_to_probe);
-					if (d_rc_probe > 0.15 && vis_w > 0.01) {
+					if (d_rc_probe > 0.20 && vis_w > 1e-3) {
 						vec3 dir_to_probe = rc_to_probe / d_rc_probe;
 						float probe_vis = texelFetch(sampler2D(rc_depth_atlas, point_sampler), ay_rc_probe_depth_texel(raw, dir_to_probe), 0).r;
-						vis_w *= max(smoothstep(d_rc_probe * 0.55, d_rc_probe * 0.90, probe_vis), 0.001);
+						vis_w *= smoothstep(d_rc_probe * 0.45, d_rc_probe * 0.85, probe_vis);
 					}
 
 					float w = tw * normal_w * vis_w;
-
 					rc_accum += rc_val * w;
 					dist_accum += approx_hit_dist * w;
 					w_sum += w;
+
+					// Keep indoor-only fallback (plane_bias > 0) in case rafters occlude all nearby indoor probes
+					float fb_w = tw * normal_w;
+					rc_fb_accum += rc_val * fb_w;
+					dist_fb_accum += approx_hit_dist * fb_w;
+					w_fb_sum += fb_w;
 				}
 			}
+		}
+
+		if (w_sum <= 1e-4 && w_fb_sum > 1e-4) {
+			rc_accum = rc_fb_accum;
+			dist_accum = dist_fb_accum;
+			w_sum = w_fb_sum;
 		}
 
 		if (w_sum > 1e-5) {
 			rc_accum /= w_sum;
 			rc_sky_vis = clamp(rc_accum.a, 0.0, 1.0);
-			radiance = rc_accum.rgb + sample_sky_fallback(ray_dir) * rc_sky_vis;
+			radiance = rc_accum.rgb + sample_sky_fallback(ray_dir, sky_mip) * rc_sky_vis;
 			radiance = ay_clamp_firefly(radiance, ay_frame.max_ray_intensity);
 			hit_dist = clamp(dist_accum / w_sum, trace_cutoff, ay_frame.max_world_trace_dist);
 			b_reached_rc = true;
 			b_hit = (rc_sky_vis < 0.5);
 		} else {
-			radiance = sample_sky_fallback(ray_dir);
+			radiance = sample_sky_fallback(ray_dir, sky_mip);
 			hit_dist = ay_frame.max_world_trace_dist;
 		}
 	} else {
-		radiance = sample_sky_fallback(ray_dir);
+		radiance = sample_sky_fallback(ray_dir, sky_mip);
 		hit_dist = ay_frame.max_world_trace_dist;
 	}
 

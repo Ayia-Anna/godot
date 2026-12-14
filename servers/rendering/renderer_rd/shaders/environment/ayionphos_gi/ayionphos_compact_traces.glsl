@@ -68,6 +68,8 @@ layout(set = 0, binding = 9, std430) restrict writeonly buffer CompactedRaysBuf 
 }
 compacted_rays;
 
+layout(set = 0, binding = 10) uniform texture3D blue_noise_tex;
+
 shared uint shared_local_count;
 shared uint shared_global_base;
 shared uint shared_slot_flags[64];
@@ -112,8 +114,8 @@ void main() {
 					b_moving = b_moving || (wp_meta.w > 0.5);
 					probe_n = ay_oct_to_unit_vec(texelFetch(sampler2D(probe_normal, point_sampler), probe_atlas_coord, 0).rg);
 
-					// Reconstruct exact same jittered ray direction as ayionphos_screen_trace.glsl
-					vec2 jitter = fract(ay_hash22(uvec2(probe_atlas_coord), 0u) + ay_hammersley8(ay_frame.frame_index));
+					// Reconstruct exact same 3D STBN jittered ray direction as ayionphos_screen_trace.glsl
+					vec2 jitter = texelFetch(sampler3D(blue_noise_tex, point_sampler), ivec3(probe_atlas_coord & 63, int(ay_frame.frame_index & 15u)), 0).rg;
 					vec2 ray_oct_uv = (vec2(texel_coord) + mix(vec2(0.15), vec2(0.85), jitter)) / float(trace_res);
 					ray_dir = ay_oct_to_unit_vec(ray_oct_uv);
 				}

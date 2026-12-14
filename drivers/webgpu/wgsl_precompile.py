@@ -798,6 +798,17 @@ SHADER_REGISTRY = [
      GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
     ("servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_integrate.glsl",
      GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
+    ("servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_glossy_trace.glsl",
+     GENERAL_DEFINES_NONE, [
+        ("screen_compact", "", [COMP]),
+        ("compact_hybrid", "\n#define MODE_COMPACT_HYBRID\n", [COMP]),
+    ]),
+    ("servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_glossy_trace.glsl",
+     "\n#define USE_RADIANCE_OCTMAP_ARRAY\n", [
+        ("screen_compact_octmap_array", "", [COMP]),
+    ]),
+    ("servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_glossy_resolve.glsl",
+     GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
     ("servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_temporal_denoise.glsl",
      GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
 

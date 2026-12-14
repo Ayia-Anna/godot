@@ -30,6 +30,8 @@
 
 #include "ayionphos_gi.h"
 
+#include "ayionphos_gi_blue_noise.h"
+
 #include "core/config/project_settings.h"
 #include "servers/rendering/renderer_rd/effects/ss_effects.h"
 #include "servers/rendering/renderer_rd/environment/gi.h"
@@ -141,10 +143,16 @@ void AyionphosGI::RenderBuffersAyionphosGI::free_data() {
 
 	_free_rid(raw_diffuse_tex);
 	_free_rid(raw_specular_tex);
+	_free_rid(glossy_trace_radiance_tex);
+	_free_rid(glossy_trace_hit_tex);
+	_free_rid(glossy_ray_dir_pdf_tex);
+	_free_rid(resolved_specular_tex);
+	_free_rid(refl_hit_dist_tex);
 
 	_free_rid(adaptive_probe_buf);
-	_free_rid(compacted_count_buf[0]);
-	_free_rid(compacted_count_buf[1]);
+	for (uint32_t i = 0; i < 4; i++) {
+		_free_rid(compacted_count_buf[i]);
+	}
 	_free_rid(compacted_rays_buf);
 	_free_rid(indirect_args_buf);
 	_free_rid(frame_ubo);
@@ -228,12 +236,20 @@ void AyionphosGI::RenderBuffersAyionphosGI::ensure_buffers(const Size2i &p_inter
 
 	raw_diffuse_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, integrate_size.x, integrate_size.y);
 	raw_specular_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, integrate_size.x, integrate_size.y);
+	glossy_trace_radiance_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, hiz_size.x, hiz_size.y);
+	glossy_trace_hit_tex = _create_tex_2d(RD::DATA_FORMAT_R32_UINT, hiz_size.x, hiz_size.y);
+	glossy_ray_dir_pdf_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, hiz_size.x, hiz_size.y);
+	resolved_specular_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, integrate_size.x, integrate_size.y);
+	refl_hit_dist_tex = _create_tex_2d(RD::DATA_FORMAT_R32_SFLOAT, integrate_size.x, integrate_size.y);
 
 	uint32_t adaptive_uints = 1u + max_adaptive_probes + num_uniform * (1u + MAX_ADAPTIVE_PER_TILE);
 	adaptive_probe_buf = RD::get_singleton()->storage_buffer_create(adaptive_uints * sizeof(uint32_t));
-	max_compacted_rays = (num_uniform + max_adaptive_probes) * probe_trace_res * probe_trace_res;
-	compacted_count_buf[0] = RD::get_singleton()->storage_buffer_create(4u * sizeof(uint32_t));
-	compacted_count_buf[1] = RD::get_singleton()->storage_buffer_create(4u * sizeof(uint32_t));
+	uint32_t probe_rays = (num_uniform + max_adaptive_probes) * probe_trace_res * probe_trace_res;
+	uint32_t glossy_rays = uint32_t(hiz_size.x) * uint32_t(hiz_size.y);
+	max_compacted_rays = MAX(probe_rays, glossy_rays);
+	for (uint32_t i = 0; i < 4; i++) {
+		compacted_count_buf[i] = RD::get_singleton()->storage_buffer_create(4u * sizeof(uint32_t));
+	}
 	// Each AyCompactedRay is 3 x vec4 = 48 bytes
 	compacted_rays_buf = RD::get_singleton()->storage_buffer_create(max_compacted_rays * 48u);
 	indirect_args_buf = RD::get_singleton()->storage_buffer_create(16u * sizeof(uint32_t), Vector<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
@@ -282,6 +298,25 @@ void AyionphosGI::_ensure_initialized() {
 	RD::SamplerState slm = sl;
 	slm.mip_filter = RD::SAMPLER_FILTER_LINEAR;
 	linear_mipmap_sampler = RD::get_singleton()->sampler_create(slm);
+
+	// 64x64x16 2-channel Spatiotemporal Blue Noise (STBN, Wolfe et al. 2022) — 128 KB VRAM
+	{
+		RD::TextureFormat tf;
+		tf.texture_type = RD::TEXTURE_TYPE_3D;
+		tf.format = RD::DATA_FORMAT_R8G8_UNORM;
+		tf.width = AyionphosGIBlueNoise::WIDTH;
+		tf.height = AyionphosGIBlueNoise::HEIGHT;
+		tf.depth = AyionphosGIBlueNoise::DEPTH;
+		tf.mipmaps = 1;
+		tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_UPDATE_BIT;
+
+		Vector<uint8_t> bn_bytes;
+		bn_bytes.resize(sizeof(AyionphosGIBlueNoise::DATA_RG8));
+		memcpy(bn_bytes.ptrw(), AyionphosGIBlueNoise::DATA_RG8, sizeof(AyionphosGIBlueNoise::DATA_RG8));
+		Vector<Vector<uint8_t>> bn_data;
+		bn_data.push_back(bn_bytes);
+		blue_noise_tex = RD::get_singleton()->texture_create(tf, RD::TextureView(), bn_data);
+	}
 
 	// 1. Hi-Z Downsample
 	{
@@ -404,6 +439,31 @@ void AyionphosGI::_ensure_initialized() {
 		shaders.integrate_pipeline = RD::get_singleton()->compute_pipeline_create(shaders.integrate.version_get_shader(shaders.integrate_version, 0));
 	}
 
+	// 7B. Glossy Reflections Trace & Hybrid Compaction
+	{
+		String defines;
+		if (sky && sky->sky_use_octmap_array) {
+			defines += "\n#define USE_RADIANCE_OCTMAP_ARRAY\n";
+		}
+		Vector<String> modes;
+		modes.push_back("");
+		modes.push_back("\n#define MODE_COMPACT_HYBRID\n");
+		shaders.glossy_trace.initialize(modes, defines);
+		shaders.glossy_trace_version = shaders.glossy_trace.version_create();
+		for (int i = 0; i < GLOSSY_TRACE_MAX; i++) {
+			shaders.glossy_trace_pipelines[i] = RD::get_singleton()->compute_pipeline_create(shaders.glossy_trace.version_get_shader(shaders.glossy_trace_version, i));
+		}
+	}
+
+	// 7C. Glossy Reflections Spatial BRDF/PDF Resolve & Combine
+	{
+		Vector<String> modes;
+		modes.push_back("");
+		shaders.glossy_resolve.initialize(modes);
+		shaders.glossy_resolve_version = shaders.glossy_resolve.version_create();
+		shaders.glossy_resolve_pipeline = RD::get_singleton()->compute_pipeline_create(shaders.glossy_resolve.version_get_shader(shaders.glossy_resolve_version, 0));
+	}
+
 	// 8. Temporal Denoise
 	{
 		Vector<String> modes;
@@ -423,6 +483,7 @@ void AyionphosGI::free() {
 	_free_rid(point_sampler);
 	_free_rid(linear_sampler);
 	_free_rid(linear_mipmap_sampler);
+	_free_rid(blue_noise_tex);
 
 	world_live.free();
 	world_baked.free();
@@ -438,6 +499,8 @@ void AyionphosGI::free() {
 	shaders.probe_filter.version_free(shaders.probe_filter_version);
 	shaders.probe_to_sh.version_free(shaders.probe_to_sh_version);
 	shaders.integrate.version_free(shaders.integrate_version);
+	shaders.glossy_trace.version_free(shaders.glossy_trace_version);
+	shaders.glossy_resolve.version_free(shaders.glossy_resolve_version);
 	shaders.temporal.version_free(shaders.temporal_version);
 }
 
@@ -705,11 +768,18 @@ void AyionphosGI::process(
 
 		RD::get_singleton()->buffer_update(rbay->frame_ubo, 0, sizeof(FrameUBO), &ubo);
 
+		const bool glossy_enabled = (quality != RSE::ENV_AYIONPHOS_GI_QUALITY_WEB_LOW) && (p_max_roughness_glossy > 0.01f);
 		if (has_any_world) {
 			uint32_t compact_init[4] = { 0u, rbay->max_compacted_rays, 0u, 0u };
 			RD::get_singleton()->buffer_update(rbay->compacted_count_buf[0], 0, sizeof(compact_init), compact_init);
 			if (has_baked_world && has_live_world) {
 				RD::get_singleton()->buffer_update(rbay->compacted_count_buf[1], 0, sizeof(compact_init), compact_init);
+			}
+			if (glossy_enabled) {
+				RD::get_singleton()->buffer_update(rbay->compacted_count_buf[2], 0, sizeof(compact_init), compact_init);
+				if (has_baked_world && has_live_world) {
+					RD::get_singleton()->buffer_update(rbay->compacted_count_buf[3], 0, sizeof(compact_init), compact_init);
+				}
 			}
 		}
 
@@ -761,6 +831,7 @@ void AyionphosGI::process(
 			_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 7, linear_sampler);
 			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 8, rbay->short_range_ao_tex);
 			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 9, rbay->short_range_gi_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 10, blue_noise_tex);
 
 			ShortRangeAOPushConstant pc;
 			pc.output_size[0] = rbay->srao_size.x;
@@ -832,7 +903,7 @@ void AyionphosGI::process(
 			RD::get_singleton()->compute_list_add_barrier(cl);
 		}
 
-		// --- Pass 2D: World Radiance Cache Pool Management, Allocation, Trace & Border Commit ---
+		// --- Pass 2D: World Radiance Cache Pool Management, Allocation, G-Buffer Offset, Trace & Border Commit ---
 		if (use_radiance_cache && v == 0) {
 			radiance_cache.update_cache(
 					cl,
@@ -840,6 +911,9 @@ void AyionphosGI::process(
 					has_live_world ? p_live_world : Ref<GI::SDFGI>(),
 					active_baked,
 					rbay->world_trace_ubo,
+					rbay->frame_ubo,
+					depth_tex,
+					normal_roughness_tex,
 					linear_sampler,
 					point_sampler);
 		}
@@ -862,6 +936,7 @@ void AyionphosGI::process(
 			_add_uniform(uniforms0, RD::UNIFORM_TYPE_IMAGE, 11, rbay->trace_radiance_tex);
 			_add_uniform(uniforms0, RD::UNIFORM_TYPE_IMAGE, 12, rbay->trace_hit_tex);
 			_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 13, normal_roughness_tex);
+			_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 14, blue_noise_tex);
 
 			LocalVector<RD::Uniform> uniforms1;
 			_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 0, sky_tex);
@@ -897,6 +972,7 @@ void AyionphosGI::process(
 					_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, rbay->adaptive_probe_buf);
 					_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, p_count_buf);
 					_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 9, rbay->compacted_rays_buf);
+					_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 10, blue_noise_tex);
 
 					RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.compact_pipelines[COMPACT_MODE_RAYS]);
 					RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
@@ -939,6 +1015,7 @@ void AyionphosGI::process(
 					_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 10, rbay->rc_state.radiance_atlas);
 					_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 11, rbay->rc_state.depth_atlas);
 					_add_uniform(uniforms0, RD::UNIFORM_TYPE_SAMPLER, 12, point_sampler);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 13, rbay->rc_state.probe_meta_buf);
 				}
 
 				LocalVector<RD::Uniform> uniforms1;
@@ -981,6 +1058,7 @@ void AyionphosGI::process(
 				_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 9, rbay->rc_state.radiance_atlas);
 				_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 10, rbay->rc_state.depth_atlas);
 				_add_uniform(uniforms0, RD::UNIFORM_TYPE_SAMPLER, 11, point_sampler);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 12, rbay->rc_state.probe_meta_buf);
 
 				uint32_t cascade_count = MIN(uint32_t(p_live_world->cascades.size()), AyionphosGIWorldLive::MAX_CASCADES);
 				LocalVector<RD::Uniform> uniforms1;
@@ -1025,7 +1103,9 @@ void AyionphosGI::process(
 				ProbeFilterPushConstant pc;
 				pc.max_radiance_hit_angle = 0.25f;
 				pc.position_weight_scale = 250.0f;
-				pc.temporal_weight = 0.65f;
+				// Match UE 5.9 LumenScreenProbeGather.cpp (GLumenScreenProbeTemporalFilterProbes = 0):
+				// keep probe filtering purely spatial so screen-edge disocclusions do not stamp temporal cliffs.
+				pc.temporal_weight = 0.0f;
 				pc.pass_index = p;
 
 				RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.probe_filter_pipeline);
@@ -1078,6 +1158,7 @@ void AyionphosGI::process(
 			_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 14, rbay->adaptive_probe_buf);
 			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 15, rbay->raw_diffuse_tex);
 			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 16, rbay->raw_specular_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 17, blue_noise_tex);
 
 			IntegratePushConstant pc;
 			pc.output_size[0] = rbay->integrate_size.x;
@@ -1092,16 +1173,208 @@ void AyionphosGI::process(
 			RD::get_singleton()->compute_list_add_barrier(cl);
 		}
 
+		// --- Pass 5A / 5B / 5C: Phase 5 Glossy & Mirror Reflections (VNDF GGX + Hi-Z Screen Trace + World Reuse + BRDF Resolve) ---
+		if (glossy_enabled) {
+			// Pass 5A: Half-res VNDF GGX Ray Gen + Hi-Z Screen Trace + Shared-Memory Miss Compaction
+			{
+				RID shader = shaders.glossy_trace.version_get_shader(shaders.glossy_trace_version, GLOSSY_TRACE_SCREEN_COMPACT);
+				LocalVector<RD::Uniform> uniforms0;
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 1, depth_tex);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 2, normal_roughness_tex);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 3, rbay->hiz_texture);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 4, prev_color_tex);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 5, rbay->prev_depth_tex[prev]);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_SAMPLER, 6, point_sampler);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_SAMPLER, 7, linear_sampler);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_IMAGE, 8, rbay->glossy_trace_radiance_tex);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_IMAGE, 9, rbay->glossy_trace_hit_tex);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_IMAGE, 10, rbay->glossy_ray_dir_pdf_tex);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 11, rbay->compacted_count_buf[2]);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 12, rbay->compacted_rays_buf);
+				_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 13, blue_noise_tex);
+
+				LocalVector<RD::Uniform> uniforms1;
+				_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 0, sky_tex);
+				_add_uniform(uniforms1, RD::UNIFORM_TYPE_SAMPLER, 1, linear_mipmap_sampler);
+
+				GlossyTracePushConstant pc;
+				pc.trace_size[0] = rbay->hiz_size.x;
+				pc.trace_size[1] = rbay->hiz_size.y;
+				pc.max_hiz_iterations = cfg.hiz_iterations;
+				pc.max_hiz_mip = rbay->hiz_mip_count - 1;
+
+				RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.glossy_trace_pipelines[GLOSSY_TRACE_SCREEN_COMPACT]);
+				RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms0), 0);
+				RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 1, uniforms1), 1);
+				RD::get_singleton()->compute_list_set_push_constant(cl, &pc, sizeof(pc));
+				RD::get_singleton()->compute_list_dispatch_threads(cl, rbay->hiz_size.x, rbay->hiz_size.y, 1);
+				RD::get_singleton()->compute_list_add_barrier(cl);
+			}
+
+			// Pass 5B: Reuse existing Tier 2 Baked / Tier 1 Live World Trace directly into glossy_trace_radiance_tex!
+			if (has_any_world) {
+				auto setup_glossy_indirect = [&](RID p_count_buf) {
+					RID shader = shaders.compact.version_get_shader(shaders.compact_version, COMPACT_MODE_SETUP_INDIRECT);
+					LocalVector<RD::Uniform> uniforms;
+					_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+					_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, p_count_buf);
+					_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, rbay->indirect_args_buf);
+
+					RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.compact_pipelines[COMPACT_MODE_SETUP_INDIRECT]);
+					RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
+					RD::get_singleton()->compute_list_dispatch(cl, 1, 1, 1);
+					RD::get_singleton()->compute_list_add_barrier(cl);
+				};
+
+				setup_glossy_indirect(rbay->compacted_count_buf[2]);
+
+				if (has_baked_world) {
+					BakedTraceMode bmode = has_live_world ? BAKED_TRACE_HYBRID_PREPASS : BAKED_TRACE_FINAL;
+					RID shader = shaders.baked_trace.version_get_shader(shaders.baked_trace_version, bmode);
+					LocalVector<RD::Uniform> uniforms0;
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 1, active_baked->volume_ubo);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, rbay->compacted_count_buf[2]);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, rbay->compacted_rays_buf);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, active_baked->indirection_buf);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_SAMPLER, 5, linear_sampler);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_IMAGE, 6, rbay->glossy_trace_radiance_tex);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_IMAGE, 7, rbay->glossy_trace_hit_tex);
+					if (bmode == BAKED_TRACE_FINAL) {
+						_add_uniform(uniforms0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 8, rbay->rc_state.ubo);
+						_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 9, rbay->rc_state.indirection_buf);
+						_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 10, rbay->rc_state.radiance_atlas);
+						_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 11, rbay->rc_state.depth_atlas);
+						_add_uniform(uniforms0, RD::UNIFORM_TYPE_SAMPLER, 12, point_sampler);
+						_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 13, rbay->rc_state.probe_meta_buf);
+					}
+
+					LocalVector<RD::Uniform> uniforms1;
+					_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 0, active_baked->coarse_sdf_tex);
+					_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 1, active_baked->sdf_atlas_tex);
+					_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 2, active_baked->light_atlas_tex);
+					_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 3, active_baked->aniso0_atlas_tex);
+					_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 4, active_baked->aniso1_atlas_tex);
+					if (bmode == BAKED_TRACE_FINAL) {
+						_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 5, sky_tex);
+						_add_uniform(uniforms1, RD::UNIFORM_TYPE_SAMPLER, 6, linear_mipmap_sampler);
+					}
+
+					RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.baked_trace_pipelines[bmode]);
+					RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms0), 0);
+					RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 1, uniforms1), 1);
+					RD::get_singleton()->compute_list_dispatch_indirect(cl, rbay->indirect_args_buf, 8u * sizeof(uint32_t));
+					RD::get_singleton()->compute_list_add_barrier(cl);
+				}
+
+				if (has_baked_world && has_live_world) {
+					RID shader = shaders.glossy_trace.version_get_shader(shaders.glossy_trace_version, GLOSSY_TRACE_COMPACT_HYBRID);
+					LocalVector<RD::Uniform> uniforms;
+					_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+					_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 1, depth_tex);
+					_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 2, normal_roughness_tex);
+					_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 3, rbay->glossy_trace_hit_tex);
+					_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 4, rbay->glossy_ray_dir_pdf_tex);
+					_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 5, point_sampler);
+					_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 6, rbay->compacted_count_buf[3]);
+					_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, rbay->compacted_rays_buf);
+
+					GlossyTracePushConstant pc;
+					pc.trace_size[0] = rbay->hiz_size.x;
+					pc.trace_size[1] = rbay->hiz_size.y;
+					pc.max_hiz_iterations = cfg.hiz_iterations;
+					pc.max_hiz_mip = rbay->hiz_mip_count - 1;
+
+					RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.glossy_trace_pipelines[GLOSSY_TRACE_COMPACT_HYBRID]);
+					RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
+					RD::get_singleton()->compute_list_set_push_constant(cl, &pc, sizeof(pc));
+					RD::get_singleton()->compute_list_dispatch_threads(cl, rbay->hiz_size.x, rbay->hiz_size.y, 1);
+					RD::get_singleton()->compute_list_add_barrier(cl);
+
+					setup_glossy_indirect(rbay->compacted_count_buf[3]);
+				}
+
+				if (has_live_world) {
+					RID count_buf = has_baked_world ? rbay->compacted_count_buf[3] : rbay->compacted_count_buf[2];
+					RID shader = shaders.world_trace.version_get_shader(shaders.world_trace_version, 0);
+					LocalVector<RD::Uniform> uniforms0;
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 1, rbay->world_trace_ubo);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, count_buf);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, rbay->compacted_rays_buf);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_SAMPLER, 4, linear_sampler);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_IMAGE, 5, rbay->glossy_trace_radiance_tex);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_IMAGE, 6, rbay->glossy_trace_hit_tex);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 7, rbay->rc_state.ubo);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, rbay->rc_state.indirection_buf);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 9, rbay->rc_state.radiance_atlas);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 10, rbay->rc_state.depth_atlas);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_SAMPLER, 11, point_sampler);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 12, rbay->rc_state.probe_meta_buf);
+
+					uint32_t cascade_count = MIN(uint32_t(p_live_world->cascades.size()), AyionphosGIWorldLive::MAX_CASCADES);
+					LocalVector<RD::Uniform> uniforms1;
+					for (uint32_t c = 0; c < AyionphosGIWorldLive::MAX_CASCADES; c++) {
+						uint32_t src = MIN(c, cascade_count - 1);
+						_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, c, p_live_world->cascades[src].sdf_tex);
+						_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 3u + c, p_live_world->cascades[src].light_tex);
+						_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 6u + c, p_live_world->cascades[src].light_aniso_0_tex);
+						_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 9u + c, p_live_world->cascades[src].light_aniso_1_tex);
+					}
+					_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 12, sky_tex);
+					_add_uniform(uniforms1, RD::UNIFORM_TYPE_SAMPLER, 13, linear_mipmap_sampler);
+
+					RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.world_trace_pipeline);
+					RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms0), 0);
+					RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 1, uniforms1), 1);
+					RD::get_singleton()->compute_list_dispatch_indirect(cl, rbay->indirect_args_buf, 8u * sizeof(uint32_t));
+					RD::get_singleton()->compute_list_add_barrier(cl);
+				}
+			}
+
+			// Pass 5C: Full-Res BRDF/PDF Spatial Reconstruction + Combine with Rough Screen Probe Specular
+			{
+				RID shader = shaders.glossy_resolve.version_get_shader(shaders.glossy_resolve_version, 0);
+				LocalVector<RD::Uniform> uniforms;
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 1, depth_tex);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 2, normal_roughness_tex);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 3, rbay->glossy_trace_radiance_tex);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 4, rbay->glossy_trace_hit_tex);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 5, rbay->glossy_ray_dir_pdf_tex);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 6, rbay->raw_specular_tex);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 7, point_sampler);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 8, linear_sampler);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 9, rbay->resolved_specular_tex);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 10, rbay->refl_hit_dist_tex);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 11, blue_noise_tex);
+
+				GlossyResolvePushConstant pc;
+				pc.output_size[0] = rbay->integrate_size.x;
+				pc.output_size[1] = rbay->integrate_size.y;
+				pc.trace_size[0] = rbay->hiz_size.x;
+				pc.trace_size[1] = rbay->hiz_size.y;
+
+				RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.glossy_resolve_pipeline);
+				RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
+				RD::get_singleton()->compute_list_set_push_constant(cl, &pc, sizeof(pc));
+				RD::get_singleton()->compute_list_dispatch_threads(cl, rbay->integrate_size.x, rbay->integrate_size.y, 1);
+				RD::get_singleton()->compute_list_add_barrier(cl);
+			}
+		}
+
 		// --- Pass 4D: Temporal Reprojection Denoise & Output to ambient/reflection buffers ---
 		{
 			RID shader = shaders.temporal.version_get_shader(shaders.temporal_version, 0);
+			RID default_black = RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
 			LocalVector<RD::Uniform> uniforms;
 			_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
 			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 1, depth_tex);
 			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 2, normal_roughness_tex);
 			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 3, rbay->prev_depth_tex[prev]);
 			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 4, rbay->raw_diffuse_tex);
-			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 5, rbay->raw_specular_tex);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 5, glossy_enabled ? rbay->resolved_specular_tex : rbay->raw_specular_tex);
 			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 6, rbay->diffuse_history_tex[prev]);
 			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 7, rbay->specular_history_tex[prev]);
 			_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 8, point_sampler);
@@ -1111,6 +1384,7 @@ void AyionphosGI::process(
 			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 12, ambient_out);
 			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 13, reflection_out);
 			_add_uniform(uniforms, RD::UNIFORM_TYPE_IMAGE, 14, rbay->prev_depth_tex[curr]);
+			_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 15, glossy_enabled ? rbay->refl_hit_dist_tex : default_black);
 
 			TemporalPushConstant pc;
 			pc.output_size[0] = internal_size.x;

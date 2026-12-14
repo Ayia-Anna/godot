@@ -75,6 +75,7 @@ public:
 	struct ProbeMetaGPU {
 		int32_t world_cell_clip[4];
 		uint32_t state[4];
+		float world_offset[4];
 	};
 
 	struct State {
@@ -121,6 +122,9 @@ public:
 			Ref<GI::SDFGI> p_live_world,
 			const AyionphosGIWorldBaked::BakedVolume *p_baked_vol,
 			RID p_world_trace_ubo,
+			RID p_frame_ubo,
+			RID p_depth_tex,
+			RID p_normal_roughness_tex,
 			RID p_linear_sampler,
 			RID p_point_sampler);
 };
