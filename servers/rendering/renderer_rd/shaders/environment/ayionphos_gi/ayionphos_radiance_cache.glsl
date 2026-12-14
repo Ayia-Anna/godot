@@ -699,27 +699,27 @@ layout(set = 1, binding = 2) uniform texture3D baked_light_atlas;
 layout(set = 1, binding = 3) uniform texture3D baked_aniso0_atlas;
 layout(set = 1, binding = 4) uniform texture3D baked_aniso1_atlas;
 
+#include "ayionphos_baked_gradient_inc.glsl"
+
 vec3 sample_baked_rc_radiance(uint p_bid, vec3 p_gpos, ivec3 p_bcell, vec3 p_local_dir) {
 	vec3 uvw = ay_baked_voxel_to_atlas_uvw(vol, p_bid, p_gpos, p_bcell);
-	vec3 eps = vol.inv_atlas_texels.xyz * 0.75;
-	vec3 grad = vec3(
-			textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw + vec3(eps.x, 0.0, 0.0), 0.0).r -
-					textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw - vec3(eps.x, 0.0, 0.0), 0.0).r,
-			textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw + vec3(0.0, eps.y, 0.0), 0.0).r -
-					textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw - vec3(0.0, eps.y, 0.0), 0.0).r,
-			textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw + vec3(0.0, 0.0, eps.z), 0.0).r -
-					textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw - vec3(0.0, 0.0, eps.z), 0.0).r);
+	vec3 grad = ay_baked_sdf_gradient(p_gpos, 0.75);
 	float glen = length(grad);
 	vec3 hit_n = (glen > 1e-4) ? (grad / glen) : (-p_local_dir);
-	vec3 eval_n = normalize(mix(hit_n, -p_local_dir, 0.50));
+	if (dot(hit_n, -p_local_dir) < 0.0) {
+		hit_n = -hit_n;
+	}
+	vec3 eval_n = normalize(hit_n - p_local_dir);
 
-	vec3 hit_l = textureLod(sampler3D(baked_light_atlas, linear_sampler), uvw, 0.0).rgb;
+	vec4 hit_l = textureLod(sampler3D(baked_light_atlas, linear_sampler), uvw, 0.0);
 	vec4 aniso0 = textureLod(sampler3D(baked_aniso0_atlas, linear_sampler), uvw, 0.0);
 	vec2 aniso1 = textureLod(sampler3D(baked_aniso1_atlas, linear_sampler), uvw, 0.0).rg;
 
 	vec3 pos_w = max(eval_n, vec3(0.0));
 	vec3 neg_w = max(-eval_n, vec3(0.0));
-	return hit_l * (dot(pos_w, aniso0.rgb) + dot(neg_w, vec3(aniso0.a, aniso1.rg)));
+	float inv_cov = 1.0 / max(hit_l.a, 1e-4);
+	float aniso_w = clamp((dot(pos_w, aniso0.rgb) + dot(neg_w, vec3(aniso0.a, aniso1.rg))) * inv_cov, 0.0, 1.0);
+	return hit_l.rgb * inv_cov * aniso_w;
 }
 
 vec3 push_probe_out_of_baked_wall(vec3 p_local_pos, float p_max_push) {
@@ -729,7 +729,7 @@ vec3 push_probe_out_of_baked_wall(vec3 p_local_pos, float p_max_push) {
 	if (any(lessThan(gpos, vec3(1.0))) || any(greaterThanEqual(gpos, grid_f - vec3(1.0)))) {
 		return p_local_pos;
 	}
-	ivec3 bcell = clamp(ivec3(floor(gpos * 0.25)), ivec3(0), vol.brick_grid_size.xyz - ivec3(1));
+	ivec3 bcell = ay_baked_grid_to_brick_cell(vol, gpos);
 	uint bid = brick_indirection.brick_ids[ay_baked_brick_linear_index(vol, bcell)];
 	if (bid == AY_BAKED_INVALID_BRICK) {
 		return p_local_pos;
@@ -737,14 +737,7 @@ vec3 push_probe_out_of_baked_wall(vec3 p_local_pos, float p_max_push) {
 	vec3 uvw = ay_baked_voxel_to_atlas_uvw(vol, bid, gpos, bcell);
 	float d = ay_baked_decode_sdf(textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw, 0.0).r);
 	if (d < 0.6) {
-		vec3 eps = vol.inv_atlas_texels.xyz * 1.25;
-		vec3 grad = vec3(
-				textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw + vec3(eps.x, 0.0, 0.0), 0.0).r -
-						textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw - vec3(eps.x, 0.0, 0.0), 0.0).r,
-				textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw + vec3(0.0, eps.y, 0.0), 0.0).r -
-						textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw - vec3(0.0, eps.y, 0.0), 0.0).r,
-				textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw + vec3(0.0, 0.0, eps.z), 0.0).r -
-						textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw - vec3(0.0, 0.0, eps.z), 0.0).r);
+		vec3 grad = ay_baked_sdf_gradient(gpos, 1.25);
 		float glen = length(grad);
 		if (glen > 1e-4) {
 			float push = min((0.75 - d) * vox_size, p_max_push);
@@ -924,7 +917,7 @@ void main() {
 			if (any(lessThan(gpos, vec3(0.0))) || any(greaterThanEqual(gpos, grid_f))) {
 				break;
 			}
-			ivec3 bcell = clamp(ivec3(floor(gpos * 0.25)), ivec3(0), vol.brick_grid_size.xyz - ivec3(1));
+			ivec3 bcell = ay_baked_grid_to_brick_cell(vol, gpos);
 			uint bid = brick_indirection.brick_ids[ay_baked_brick_linear_index(vol, bcell)];
 			steps++;
 

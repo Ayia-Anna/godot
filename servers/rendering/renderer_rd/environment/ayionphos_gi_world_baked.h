@@ -41,7 +41,7 @@ namespace RendererRD {
 
 // Tier 2 Semi-Baked World Scene Backend (Sparse 4x4x4 / 5x5x5-bordered 6-Face Aniso-Brick + Exact Narrow-Band SDF).
 // Zero lighting is baked: static 6-face albedo, emission, and exact Euclidean SDF are uploaded from AyionphosGIData,
-// while direct lighting (CSM Shadow Map + Omni/Spot) and World Radiance Cache multi-bounce run 100% in real time.
+// while direct lighting, SDF shadows, and World Radiance Cache multi-bounce run in real time.
 class AyionphosGIWorldBaked {
 public:
 	static constexpr uint32_t BRICK_DIM = 4;
@@ -61,20 +61,25 @@ public:
 	};
 
 	struct BakedLightUBO {
+		struct DirectionalLight {
+			float dir_energy[4];
+			float color_shadow[4];
+		};
+
 		BakedVolumeUBO vol;
 		float sky_color_energy[4];
 
 		uint32_t directional_count;
 		uint32_t positional_count;
 		uint32_t process_offset;
-		uint32_t process_increment;
+		uint32_t process_count;
 
 		float bounce_feedback;
-		uint32_t frame_index;
+		float exposure_normalization;
 		uint32_t has_sky_radiance;
 		uint32_t pad0;
 
-		AyionphosGIWorldLive::DirectionalLightGPU dir_lights[MAX_DIR_LIGHTS];
+		DirectionalLight dir_lights[MAX_DIR_LIGHTS];
 	};
 
 	struct BakedVolume {
@@ -85,6 +90,7 @@ public:
 		Vector3i atlas_bricks;
 		float voxel_size = 0.08f;
 		uint32_t surface_voxel_count = 0;
+		uint32_t first_phase_count = 0;
 		bool enabled = false;
 		bool has_data = false;
 		bool lights_dirty = true;
@@ -92,6 +98,7 @@ public:
 		RID volume_ubo;
 		RID indirection_buf;
 		RID surface_voxels_buf;
+		RID bounce_history_buf; // Persistent per-voxel 6-face indirect history (2 x uvec4 per surface voxel).
 		RID coarse_sdf_tex;
 		RID sdf_atlas_tex;
 		RID light_atlas_tex;
@@ -143,18 +150,18 @@ public:
 	// Selects the enabled baked volume containing p_cam_pos (or closest active volume). Returns nullptr if none ready.
 	BakedVolume *select_active_volume(const Vector3 &p_cam_pos);
 
-	// Updates volume UBO + real-time direct lighting (CSM + Omni/Spot + RC multi-bounce) on active baked volume.
+	// Updates the active baked volume's direct lighting and indirect history.
 	void update_direct_light(
 			BakedVolume *p_vol,
 			const RenderDataRD *p_render_data,
 			RID p_rc_ubo,
 			RID p_rc_indirection_buf,
+			RID p_rc_probe_meta_buf,
 			RID p_rc_radiance_atlas,
 			RID p_sky_tex,
 			bool p_has_sky_radiance,
 			RID p_linear_sampler,
 			RID p_linear_mipmap_sampler,
-			RID p_point_sampler,
 			const Color &p_fallback_sky_color,
 			float p_sky_energy,
 			float p_exposure_norm,

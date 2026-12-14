@@ -30,16 +30,19 @@
 
 #include "ayionphos_gi_world_baked.h"
 
-#include <cfloat>
-
+#include "core/io/marshalls.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
-#include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_server_globals.h"
 
+#include <cfloat>
+
 using namespace RendererRD;
+
+static constexpr uint32_t BAKED_SURFACE_VOXEL_BYTES = 48;
+static constexpr uint32_t BAKED_BOUNCE_HISTORY_BYTES = 8 * sizeof(uint32_t);
 
 static _FORCE_INLINE_ void _wb_free_rid(RID &r_rid) {
 	if (r_rid.is_valid()) {
@@ -60,6 +63,7 @@ void AyionphosGIWorldBaked::BakedVolume::free_gpu_data() {
 	_wb_free_rid(volume_ubo);
 	_wb_free_rid(indirection_buf);
 	_wb_free_rid(surface_voxels_buf);
+	_wb_free_rid(bounce_history_buf);
 	_wb_free_rid(coarse_sdf_tex);
 	_wb_free_rid(sdf_atlas_tex);
 	_wb_free_rid(light_atlas_tex);
@@ -148,18 +152,42 @@ void AyionphosGIWorldBaked::volume_allocate_data(
 	uint32_t expected_sdf = atlas_w * atlas_h * atlas_d;
 	ERR_FAIL_COND(uint32_t(p_coarse_sdf_data.size()) < expected_coarse);
 	ERR_FAIL_COND(uint32_t(p_sdf_atlas_data.size()) < expected_sdf);
-	ERR_FAIL_COND(p_surface_voxels_data.size() < 48);
+	ERR_FAIL_COND(p_surface_voxels_data.size() < BAKED_SURFACE_VOXEL_BYTES);
 
 	vol->local_bounds = p_local_bounds;
 	vol->grid_size = p_grid_size;
 	vol->brick_grid_size = p_brick_grid_size;
 	vol->atlas_bricks = p_atlas_bricks;
 	vol->voxel_size = MAX(p_voxel_size, 0.01f);
-	vol->surface_voxel_count = uint32_t(p_surface_voxels_data.size()) / 48u;
+	vol->surface_voxel_count = uint32_t(p_surface_voxels_data.size()) / BAKED_SURFACE_VOXEL_BYTES;
 
-	vol->volume_ubo = RD::get_singleton()->uniform_buffer_create(sizeof(BakedVolumeUBO));
-	vol->indirection_buf = RD::get_singleton()->storage_buffer_create(p_indirection_data.size(), p_indirection_data);
-	vol->surface_voxels_buf = RD::get_singleton()->storage_buffer_create(p_surface_voxels_data.size(), p_surface_voxels_data);
+	// Shared brick borders duplicate surface records. Put every copy of a grid voxel in the same
+	// update phase so both bricks write identical lighting and accumulate the same history.
+	PackedByteArray surface_voxels;
+	surface_voxels.resize(vol->surface_voxel_count * BAKED_SURFACE_VOXEL_BYTES);
+	const uint8_t *source = p_surface_voxels_data.ptr();
+	uint8_t *dest = surface_voxels.ptrw();
+	uint32_t first = 0;
+	uint32_t last = vol->surface_voxel_count;
+	for (uint32_t i = 0; i < vol->surface_voxel_count; i++) {
+		const uint8_t *voxel = source + i * BAKED_SURFACE_VOXEL_BYTES;
+		uint32_t grid_xyz = decode_uint32(voxel);
+		uint32_t phase = (grid_xyz ^ (grid_xyz >> 10u) ^ (grid_xyz >> 20u)) & 1u;
+		uint32_t dst_index = phase == 0 ? first++ : --last;
+		memcpy(dest + dst_index * BAKED_SURFACE_VOXEL_BYTES, voxel, BAKED_SURFACE_VOXEL_BYTES);
+	}
+	vol->first_phase_count = first;
+
+	RD *rd = RD::get_singleton();
+	vol->volume_ubo = rd->uniform_buffer_create(sizeof(BakedVolumeUBO));
+	vol->indirection_buf = rd->storage_buffer_create(p_indirection_data.size(), p_indirection_data);
+	vol->surface_voxels_buf = rd->storage_buffer_create(surface_voxels.size(), surface_voxels);
+	uint32_t history_bytes = vol->surface_voxel_count * BAKED_BOUNCE_HISTORY_BYTES;
+	vol->bounce_history_buf = rd->storage_buffer_create(history_bytes);
+	if (vol->bounce_history_buf.is_null() || rd->buffer_clear(vol->bounce_history_buf, 0, history_bytes) != OK) {
+		vol->free_gpu_data();
+		ERR_FAIL_MSG("Failed to initialize baked AyionphosGI surface lighting history.");
+	}
 
 	// Coarse Brick-Grid SDF (R8_UNORM 3D texture)
 	{
@@ -221,6 +249,12 @@ void AyionphosGIWorldBaked::volume_allocate_data(
 void AyionphosGIWorldBaked::volume_set_transform(RID p_volume, const Transform3D &p_transform) {
 	BakedVolume *vol = volume_owner.get_or_null(p_volume);
 	ERR_FAIL_NULL(vol);
+	if (vol->transform == p_transform) {
+		return;
+	}
+	if (vol->bounce_history_buf.is_valid()) {
+		RD::get_singleton()->buffer_clear(vol->bounce_history_buf, 0, vol->surface_voxel_count * BAKED_BOUNCE_HISTORY_BYTES);
+	}
 	vol->transform = p_transform;
 	vol->lights_dirty = true;
 }
@@ -310,12 +344,12 @@ void AyionphosGIWorldBaked::update_direct_light(
 		const RenderDataRD *p_render_data,
 		RID p_rc_ubo,
 		RID p_rc_indirection_buf,
+		RID p_rc_probe_meta_buf,
 		RID p_rc_radiance_atlas,
 		RID p_sky_tex,
 		bool p_has_sky_radiance,
 		RID p_linear_sampler,
 		RID p_linear_mipmap_sampler,
-		RID p_point_sampler,
 		const Color &p_fallback_sky_color,
 		float p_sky_energy,
 		float p_exposure_norm,
@@ -329,7 +363,6 @@ void AyionphosGIWorldBaked::update_direct_light(
 	RD::get_singleton()->draw_command_begin_label("AyionphosGI WorldBaked DirectLight");
 
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
-	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 	UniformSetCacheRD *usc = UniformSetCacheRD::get_singleton();
 	bool physical_units = RendererSceneRenderRD::get_singleton()->is_using_physical_light_units();
 
@@ -342,18 +375,11 @@ void AyionphosGIWorldBaked::update_direct_light(
 	ubo.sky_color_energy[2] = p_fallback_sky_color.b;
 	ubo.sky_color_energy[3] = p_sky_energy * p_exposure_norm;
 	ubo.bounce_feedback = CLAMP(p_bounce_feedback, 0.0f, 0.88f);
-	ubo.frame_index = p_frame_index;
+	ubo.exposure_normalization = p_exposure_norm;
 	ubo.has_sky_radiance = p_has_sky_radiance ? 1u : 0u;
 
 	uint32_t dir_count = 0;
 	LocalVector<AyionphosGIWorldLive::PositionalLightGPU> pos_lights;
-
-	RID dir_shadow_tex = light_storage->directional_shadow_get_texture();
-	float dir_shadow_texel = (light_storage->directional_shadow_get_size() > 0) ? (1.0f / float(light_storage->directional_shadow_get_size())) : (1.0f / 2048.0f);
-	bool has_valid_dir_shadow_tex = dir_shadow_tex.is_valid();
-	if (!has_valid_dir_shadow_tex) {
-		dir_shadow_tex = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
-	}
 
 	auto process_light_instance = [&](RID p_li) {
 		if (!light_storage->owns_light_instance(p_li)) {
@@ -386,7 +412,7 @@ void AyionphosGIWorldBaked::update_direct_light(
 			if (dir_count >= MAX_DIR_LIGHTS) {
 				return;
 			}
-			AyionphosGIWorldLive::DirectionalLightGPU &dl = ubo.dir_lights[dir_count++];
+			BakedLightUBO::DirectionalLight &dl = ubo.dir_lights[dir_count++];
 			Vector3 shine_dir = (-lxf.basis.get_column(2)).normalized();
 			dl.dir_energy[0] = shine_dir.x;
 			dl.dir_energy[1] = shine_dir.y;
@@ -396,43 +422,7 @@ void AyionphosGIWorldBaked::update_direct_light(
 			dl.color_shadow[0] = col.r;
 			dl.color_shadow[1] = col.g;
 			dl.color_shadow[2] = col.b;
-			bool has_shadow = RSG::light_storage->light_has_shadow(base) && has_valid_dir_shadow_tex;
-			dl.color_shadow[3] = has_shadow ? 1.0f : 0.0f;
-
-			if (has_shadow) {
-				RSE::LightDirectionalShadowMode smode = light_storage->light_directional_get_shadow_mode(base);
-				int split_count = (smode == RSE::LIGHT_DIRECTIONAL_SHADOW_ORTHOGONAL) ? 1 : ((smode == RSE::LIGHT_DIRECTIONAL_SHADOW_PARALLEL_2_SPLITS) ? 2 : 4);
-				float opacity = RSG::light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_OPACITY);
-				dl.split_info[0] = float(split_count);
-				dl.split_info[1] = opacity;
-				dl.split_info[2] = dir_shadow_texel;
-				dl.split_info[3] = 0.0f;
-
-				float base_bias = RSG::light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_BIAS) / 100.0f;
-				for (int s = 0; s < split_count; s++) {
-					Rect2 atlas_rect = light_storage->light_instance_get_directional_shadow_atlas_rect(p_li, s);
-					Projection shadow_cam = light_storage->light_instance_get_shadow_camera(p_li, s);
-					Transform3D shadow_xf = light_storage->light_instance_get_shadow_transform(p_li, s);
-
-					Projection correction;
-					correction.set_depth_correction(false, true, false);
-					Projection bias_mtx;
-					bias_mtx.set_light_bias();
-					Projection rect_mtx;
-					rect_mtx.set_light_atlas_rect(atlas_rect);
-
-					Projection world_to_shadow = rect_mtx * bias_mtx * (correction * shadow_cam) * Projection(shadow_xf.affine_inverse());
-					MaterialStorage::store_camera(world_to_shadow, dl.world_to_shadow[s]);
-
-					dl.atlas_rect[s][0] = atlas_rect.position.x;
-					dl.atlas_rect[s][1] = atlas_rect.position.y;
-					dl.atlas_rect[s][2] = atlas_rect.size.x;
-					dl.atlas_rect[s][3] = atlas_rect.size.y;
-
-					float bscale = light_storage->light_instance_get_shadow_bias_scale(p_li, s);
-					dl.shadow_biases[s] = MAX(base_bias * bscale, 0.0008f);
-				}
-			}
+			dl.color_shadow[3] = RSG::light_storage->light_has_shadow(base) ? RSG::light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_OPACITY) : 0.0f;
 		} else if (ltype == RSE::LIGHT_OMNI || ltype == RSE::LIGHT_SPOT) {
 			if (pos_lights.size() >= MAX_POS_LIGHTS) {
 				return;
@@ -481,20 +471,21 @@ void AyionphosGIWorldBaked::update_direct_light(
 		RD::get_singleton()->buffer_update(pos_lights_ssbo, 0, pos_lights.size() * sizeof(AyionphosGIWorldLive::PositionalLightGPU), pos_lights.ptr());
 	}
 
-	// Full update on dirty/initial frames, 2-frame interleaved amortization thereafter
-	if (p_vol->lights_dirty || p_frame_index < 6u) {
-		ubo.process_offset = 0;
-		ubo.process_increment = 1;
-	} else {
-		ubo.process_offset = p_frame_index & 1u;
-		ubo.process_increment = 2u;
+	// Full update on dirty/initial frames, then alternate the two grid-voxel phases.
+	ubo.process_count = p_vol->surface_voxel_count;
+	if (!p_vol->lights_dirty && p_frame_index >= 6u) {
+		if ((p_frame_index & 1u) == 0) {
+			ubo.process_count = p_vol->first_phase_count;
+		} else {
+			ubo.process_offset = p_vol->first_phase_count;
+			ubo.process_count -= ubo.process_offset;
+		}
 	}
 	p_vol->lights_dirty = false;
 
 	RD::get_singleton()->buffer_update(baked_light_ubo, 0, sizeof(BakedLightUBO), &ubo);
 
-	uint32_t work_voxels = (p_vol->surface_voxel_count + ubo.process_increment - 1u) / ubo.process_increment;
-	uint32_t groups = (work_voxels + 63u) / 64u;
+	uint32_t groups = (ubo.process_count + 63u) / 64u;
 	if (groups > 0) {
 		RID shader = direct_light_shader.version_get_shader(direct_light_version, 0);
 		LocalVector<RD::Uniform> u;
@@ -506,15 +497,15 @@ void AyionphosGIWorldBaked::update_direct_light(
 		_wb_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 5, p_rc_indirection_buf);
 		_wb_add_uniform(u, RD::UNIFORM_TYPE_TEXTURE, 6, p_vol->coarse_sdf_tex);
 		_wb_add_uniform(u, RD::UNIFORM_TYPE_TEXTURE, 7, p_vol->sdf_atlas_tex);
-		_wb_add_uniform(u, RD::UNIFORM_TYPE_TEXTURE, 8, dir_shadow_tex);
+		_wb_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, p_rc_probe_meta_buf);
 		_wb_add_uniform(u, RD::UNIFORM_TYPE_TEXTURE, 9, p_rc_radiance_atlas);
 		_wb_add_uniform(u, RD::UNIFORM_TYPE_TEXTURE, 10, p_sky_tex);
 		_wb_add_uniform(u, RD::UNIFORM_TYPE_SAMPLER, 11, p_linear_sampler);
 		_wb_add_uniform(u, RD::UNIFORM_TYPE_SAMPLER, 12, p_linear_mipmap_sampler);
-		_wb_add_uniform(u, RD::UNIFORM_TYPE_SAMPLER, 13, p_point_sampler);
 		_wb_add_uniform(u, RD::UNIFORM_TYPE_IMAGE, 14, p_vol->light_atlas_tex);
 		_wb_add_uniform(u, RD::UNIFORM_TYPE_IMAGE, 15, p_vol->aniso0_atlas_tex);
 		_wb_add_uniform(u, RD::UNIFORM_TYPE_IMAGE, 16, p_vol->aniso1_atlas_tex);
+		_wb_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 17, p_vol->bounce_history_buf);
 
 		RD::ComputeListID cl = RD::get_singleton()->compute_list_begin();
 		RD::get_singleton()->compute_list_bind_compute_pipeline(cl, direct_light_pipeline);

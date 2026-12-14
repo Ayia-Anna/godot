@@ -93,18 +93,12 @@ vec3 sample_sky_fallback(vec3 p_dir, float p_mip) {
 }
 #endif
 
+#include "ayionphos_baked_gradient_inc.glsl"
+
 vec3 sample_baked_aniso_radiance(uint p_bid, vec3 p_grid_pos, ivec3 p_bcell, vec3 p_local_ray_dir) {
 	vec3 uvw = ay_baked_voxel_to_atlas_uvw(vol, p_bid, p_grid_pos, p_bcell);
 
-	// Sub-voxel SDF gradient for accurate surface normal
-	vec3 eps = vol.inv_atlas_texels.xyz * 0.75;
-	vec3 grad = vec3(
-			textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw + vec3(eps.x, 0.0, 0.0), 0.0).r -
-					textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw - vec3(eps.x, 0.0, 0.0), 0.0).r,
-			textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw + vec3(0.0, eps.y, 0.0), 0.0).r -
-					textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw - vec3(0.0, eps.y, 0.0), 0.0).r,
-			textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw + vec3(0.0, 0.0, eps.z), 0.0).r -
-					textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw - vec3(0.0, 0.0, eps.z), 0.0).r);
+	vec3 grad = ay_baked_sdf_gradient(p_grid_pos, 0.75);
 	float glen = length(grad);
 	vec3 hit_normal = (glen > 1e-4) ? (grad / glen) : (-p_local_ray_dir);
 	// Unsigned narrow-band SDF flips gradient sign if a hit lands across d=0; keep normal in incoming hemisphere
@@ -123,7 +117,7 @@ vec3 sample_baked_aniso_radiance(uint p_bid, vec3 p_grid_pos, ivec3 p_bcell, vec
 	// If the front-side hit landed slightly outside the 1-voxel dilation shell, step 0.5 voxels inward toward the surface
 	if (hit_light.a < 0.05) {
 		vec3 nudge_gpos = clamp(p_grid_pos + p_local_ray_dir * 0.5, vec3(0.0), vec3(vol.grid_size.xyz) - vec3(1e-3));
-		ivec3 nudge_bcell = clamp(ivec3(floor(nudge_gpos * 0.25)), ivec3(0), vol.brick_grid_size.xyz - ivec3(1));
+		ivec3 nudge_bcell = ay_baked_grid_to_brick_cell(vol, nudge_gpos);
 		uint nudge_bid = brick_indirection.brick_ids[ay_baked_brick_linear_index(vol, nudge_bcell)];
 		if (nudge_bid != AY_BAKED_INVALID_BRICK) {
 			vec3 nudge_uvw = ay_baked_voxel_to_atlas_uvw(vol, nudge_bid, nudge_gpos, nudge_bcell);
@@ -252,7 +246,7 @@ void main() {
 				break;
 			}
 
-			ivec3 bcell = clamp(ivec3(floor(gpos * 0.25)), ivec3(0), vol.brick_grid_size.xyz - ivec3(1));
+			ivec3 bcell = ay_baked_grid_to_brick_cell(vol, gpos);
 			uint bid = brick_indirection.brick_ids[ay_baked_brick_linear_index(vol, bcell)];
 			steps++;
 
@@ -290,7 +284,7 @@ void main() {
 						float mid_t = 0.5 * (lo_t + hi_t);
 						vec3 mid_g = (local_origin + local_dir * mid_t - vol.local_min_voxel.xyz) * inv_vox;
 						if (all(greaterThanEqual(mid_g, vec3(0.0))) && all(lessThan(mid_g, grid_f))) {
-							ivec3 mid_bc = clamp(ivec3(floor(mid_g * 0.25)), ivec3(0), vol.brick_grid_size.xyz - ivec3(1));
+							ivec3 mid_bc = ay_baked_grid_to_brick_cell(vol, mid_g);
 							uint mid_bid = brick_indirection.brick_ids[ay_baked_brick_linear_index(vol, mid_bc)];
 							if (mid_bid != AY_BAKED_INVALID_BRICK) {
 								float mid_d = ay_baked_decode_sdf(textureLod(sampler3D(baked_sdf_atlas, linear_sampler), ay_baked_voxel_to_atlas_uvw(vol, mid_bid, mid_g, mid_bc), 0.0).r);
@@ -306,7 +300,7 @@ void main() {
 					}
 					hit_t = max(hi_t, 0.0);
 					hit_gpos = clamp((local_origin + local_dir * hit_t - vol.local_min_voxel.xyz) * inv_vox, vec3(0.0), grid_f - vec3(1e-3));
-					hit_bcell = clamp(ivec3(floor(hit_gpos * 0.25)), ivec3(0), vol.brick_grid_size.xyz - ivec3(1));
+					hit_bcell = ay_baked_grid_to_brick_cell(vol, hit_gpos);
 					uint ref_bid = brick_indirection.brick_ids[ay_baked_brick_linear_index(vol, hit_bcell)];
 					if (ref_bid != AY_BAKED_INVALID_BRICK) {
 						hit_bid = ref_bid;
@@ -408,7 +402,7 @@ void main() {
 					vec3 grid_f = vec3(vol.grid_size.xyz);
 					vec3 gp = (mix(seg_l0, seg_l1, 0.50) - vol.local_min_voxel.xyz) * inv_vox;
 					if (all(greaterThanEqual(gp, vec3(0.0))) && all(lessThan(gp, grid_f))) {
-						ivec3 bc = clamp(ivec3(floor(gp * 0.25)), ivec3(0), vol.brick_grid_size.xyz - ivec3(1));
+						ivec3 bc = ay_baked_grid_to_brick_cell(vol, gp);
 						uint b_id = brick_indirection.brick_ids[ay_baked_brick_linear_index(vol, bc)];
 						if (b_id != AY_BAKED_INVALID_BRICK) {
 							float sd = ay_baked_decode_sdf(textureLod(sampler3D(baked_sdf_atlas, linear_sampler), ay_baked_voxel_to_atlas_uvw(vol, b_id, gp, bc), 0.0).r);

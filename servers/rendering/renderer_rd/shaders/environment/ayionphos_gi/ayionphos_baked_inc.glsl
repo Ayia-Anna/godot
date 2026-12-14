@@ -60,12 +60,33 @@ ivec3 ay_baked_brick_id_to_coord(AyBakedVolumeData p_vol, uint p_brick_id) {
 	return ivec3(int(bx), int(by), int(bz));
 }
 
+// Voxel vx stores its sample at grid position (vx + 0.5) (voxel center) in brick texel (vx - brick*4).
+// Brick b therefore covers grid positions [b*4 + 0.5, b*4 + 4.5] with its 5 texels (4 interior + shared border).
+ivec3 ay_baked_grid_to_brick_cell(AyBakedVolumeData p_vol, vec3 p_grid_pos) {
+	return clamp(ivec3(floor((p_grid_pos - vec3(0.5)) / float(AY_BAKED_BRICK_DIM))), ivec3(0), p_vol.brick_grid_size.xyz - ivec3(1));
+}
+
 // Convert fine voxel position (float in [0, grid_size]) + brick_id -> normalized 3D UV in 5x5x5 bordered atlas
 vec3 ay_baked_voxel_to_atlas_uvw(AyBakedVolumeData p_vol, uint p_brick_id, vec3 p_grid_pos, ivec3 p_brick_cell) {
 	ivec3 brick_coord = ay_baked_brick_id_to_coord(p_vol, p_brick_id);
-	vec3 local_pos = clamp(p_grid_pos - vec3(p_brick_cell * int(AY_BAKED_BRICK_DIM)), vec3(0.0), vec3(float(AY_BAKED_BRICK_DIM)));
+	vec3 local_pos = clamp(p_grid_pos - vec3(0.5) - vec3(p_brick_cell * int(AY_BAKED_BRICK_DIM)), vec3(0.0), vec3(float(AY_BAKED_BRICK_DIM)));
 	vec3 atlas_texel = vec3(brick_coord * int(AY_BAKED_BRICK_STRIDE)) + vec3(0.5) + local_pos;
 	return atlas_texel * p_vol.inv_atlas_texels.xyz;
+}
+
+uint ay_baked_encode_rgbe9995(vec3 p_rgb) {
+	vec3 c = clamp(p_rgb, vec3(0.0), vec3(65408.0));
+	float c_max = max(c.r, max(c.g, c.b));
+	if (c_max <= 1e-7) {
+		return 0u;
+	}
+	float expp = max(-16.0, floor(log2(c_max))) + 16.0;
+	float s_max = floor(c_max / exp2(expp - 24.0) + 0.5);
+	if (s_max >= 512.0) {
+		expp += 1.0;
+	}
+	vec3 s = floor(c / exp2(expp - 24.0) + 0.5);
+	return (uint(s.r) & 0x1FFu) | ((uint(s.g) & 0x1FFu) << 9u) | ((uint(s.b) & 0x1FFu) << 18u) | ((uint(expp) & 0x1Fu) << 27u);
 }
 
 uint ay_baked_brick_linear_index(AyBakedVolumeData p_vol, ivec3 p_brick_cell) {

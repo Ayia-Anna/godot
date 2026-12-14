@@ -611,13 +611,16 @@ void AyionphosGI::process(
 	bool has_sky_radiance = sky_ptr && sky_ptr->radiance.is_valid();
 	RID sky_tex = has_sky_radiance ? sky_ptr->radiance : RendererRD::TextureStorage::get_singleton()->texture_rd_get_default((sky && sky->sky_use_octmap_array) ? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK : RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
 
-	// Detect camera teleport or large angle jump to reset history cleanly
+	// Detect camera teleport or large angle jump for screen-space history. World probes are
+	// indexed by position, so rotating in place does not invalidate their lighting.
 	bool reset_history = !rbay->history_valid;
+	bool reset_world_cache = reset_history;
 	if (!reset_history) {
 		float cam_move = p_cam_transform.origin.distance_to(rbay->prev_cam_transform.origin);
 		Vector3 curr_fwd = -p_cam_transform.basis.get_column(2).normalized();
 		Vector3 prev_fwd = -rbay->prev_cam_transform.basis.get_column(2).normalized();
-		if (cam_move > 5.0f || curr_fwd.dot(prev_fwd) < 0.25f) {
+		reset_world_cache = cam_move > 5.0f;
+		if (reset_world_cache || curr_fwd.dot(prev_fwd) < 0.25f) {
 			reset_history = true;
 		}
 	}
@@ -628,10 +631,11 @@ void AyionphosGI::process(
 	bool has_live_world = p_live_world.is_valid() && !p_live_world->cascades.is_empty() && (p_mode == RSE::ENV_AYIONPHOS_GI_MODE_LIVE || p_mode == RSE::ENV_AYIONPHOS_GI_MODE_HYBRID);
 	bool has_any_world = has_live_world || has_baked_world;
 	bool use_radiance_cache = has_any_world && p_use_radiance_cache;
-	float prev_exp_ratio = (rbay->prev_exposure_normalization > 1e-6f && !reset_history) ? CLAMP(p_exposure_normalization / rbay->prev_exposure_normalization, 0.1f, 10.0f) : 1.0f;
+	reset_world_cache |= !has_baked_world && reset_history;
+	float prev_exp_ratio = (rbay->prev_exposure_normalization > 1e-6f) ? CLAMP(p_exposure_normalization / rbay->prev_exposure_normalization, 0.1f, 10.0f) : 1.0f;
 
 	uint32_t rc_budget = (reset_history || rbay->rc_state.rc_frame_index < 4u) ? AyionphosGIRadianceCache::MAX_UPDATES_PER_FRAME : cfg.rc_max_updates;
-	radiance_cache.prepare_frame(rbay->rc_state, p_cam_transform.origin, use_radiance_cache, reset_history, prev_exp_ratio, rc_budget);
+	radiance_cache.prepare_frame(rbay->rc_state, p_cam_transform.origin, use_radiance_cache, reset_world_cache, reset_world_cache ? 1.0f : prev_exp_ratio, rc_budget);
 
 	if (has_baked_world) {
 		world_baked.update_direct_light(
@@ -639,12 +643,12 @@ void AyionphosGI::process(
 				p_render_data,
 				rbay->rc_state.ubo,
 				rbay->rc_state.indirection_buf,
+				rbay->rc_state.probe_meta_buf,
 				rbay->rc_state.radiance_atlas,
 				sky_tex,
 				has_sky_radiance,
 				linear_sampler,
 				linear_mipmap_sampler,
-				point_sampler,
 				p_fallback_sky_color,
 				p_sky_energy,
 				p_exposure_normalization,
@@ -729,7 +733,7 @@ void AyionphosGI::process(
 		ubo.prev_camera_position[0] = rbay->prev_cam_transform.origin.x;
 		ubo.prev_camera_position[1] = rbay->prev_cam_transform.origin.y;
 		ubo.prev_camera_position[2] = rbay->prev_cam_transform.origin.z;
-		ubo.prev_camera_position[3] = prev_exp_ratio;
+		ubo.prev_camera_position[3] = reset_history ? 1.0f : prev_exp_ratio;
 
 		ubo.sky_color_energy[0] = p_fallback_sky_color.r;
 		ubo.sky_color_energy[1] = p_fallback_sky_color.g;

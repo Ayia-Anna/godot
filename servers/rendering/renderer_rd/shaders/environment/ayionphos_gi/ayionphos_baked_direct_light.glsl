@@ -9,9 +9,7 @@
 #include "ayionphos_rc_inc.glsl"
 #include "ayionphos_baked_inc.glsl"
 
-// Real-time direct lighting (CSM Directional Shadow Map + Omni/Spot + Exact Baked SDF Shadows)
-// + O(1) World Radiance Cache infinite multi-bounce injection for Tier 2 Baked Bricks.
-// Strictly WebGPU Core compliant: 5 sampled textures (<= 16), 3 storage textures (<= 4), 0 image atomics.
+// Real-time direct lighting with baked SDF shadows and persistent Radiance Cache bounce lighting.
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 #define AY_MAX_DIR_LIGHTS 2
@@ -20,11 +18,7 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 struct AyDirectionalLight {
 	vec4 dir_energy; // xyz = direction light points toward (normalized), w = energy * exposure
-	vec4 color_shadow; // rgb = linear color, w = has_shadow (>0.5)
-	vec4 split_info; // x = split_count, y = shadow_opacity, z = shadow_texel_size, w = pad
-	vec4 shadow_biases;
-	vec4 atlas_rect[4];
-	mat4 world_to_shadow[4];
+	vec4 color_shadow; // rgb = linear color, w = shadow opacity
 };
 
 struct AyPositionalLight {
@@ -41,10 +35,10 @@ layout(set = 0, binding = 0, std140) uniform AyionphosBakedLightUBO {
 	uint directional_count;
 	uint positional_count;
 	uint process_offset;
-	uint process_increment;
+	uint process_count;
 
 	float bounce_feedback;
-	uint frame_index;
+	float exposure_normalization;
 	uint has_sky_radiance;
 	uint pad0;
 
@@ -76,10 +70,13 @@ layout(set = 0, binding = 5, std430) restrict readonly buffer RCIndirectionBuf {
 }
 rc_indirection;
 
-// 5 sampled textures total (<= 16 WebGPU Core minimum)
+layout(set = 0, binding = 8, std430) restrict readonly buffer RCMetaBuf {
+	AyRCProbeMeta meta[];
+}
+rc_meta;
+
 layout(set = 0, binding = 6) uniform texture3D baked_coarse_sdf;
 layout(set = 0, binding = 7) uniform texture3D baked_sdf_atlas;
-layout(set = 0, binding = 8) uniform texture2D directional_shadow_depth;
 layout(set = 0, binding = 9) uniform texture2D rc_radiance_atlas;
 #ifdef USE_RADIANCE_OCTMAP_ARRAY
 layout(set = 0, binding = 10) uniform texture2DArray sky_irradiance;
@@ -89,11 +86,18 @@ layout(set = 0, binding = 10) uniform texture2D sky_irradiance;
 
 layout(set = 0, binding = 11) uniform sampler linear_sampler;
 layout(set = 0, binding = 12) uniform sampler linear_mipmap_sampler;
-layout(set = 0, binding = 13) uniform sampler point_sampler;
 
 layout(rgba16f, set = 0, binding = 14) uniform restrict writeonly image3D dst_light_atlas;
 layout(rgba8, set = 0, binding = 15) uniform restrict writeonly image3D dst_aniso0_atlas;
 layout(rg8, set = 0, binding = 16) uniform restrict writeonly image3D dst_aniso1_atlas;
+
+// Persistent per-voxel 6-face indirect (bounce) history, analogous to UE 5.9's Lumen Radiosity atlas which
+// lives in the surface cache across camera motion. 2 x uvec4 per voxel:
+// [0] = faces 0..3 RGB9E5, [1].xy = faces 4..5 RGB9E5, [1].z = six 3-bit accumulation counts.
+layout(set = 0, binding = 17, std430) restrict buffer BakedBounceHistoryBuf {
+	uvec4 data[];
+}
+bounce_history;
 
 float get_omni_attenuation(float p_dist, float p_inv_range, float p_decay) {
 	float nd = p_dist * p_inv_range;
@@ -117,44 +121,7 @@ vec3 sample_world_sky(vec3 p_dir) {
 	return bdata.sky_color_energy.rgb * bdata.sky_color_energy.a;
 }
 
-bool sample_csm_shadow(uint p_light_idx, vec3 p_world_pos, out float o_visibility) {
-	o_visibility = 1.0;
-	int split_count = int(bdata.dir_lights[p_light_idx].split_info.x + 0.5);
-	float texel = bdata.dir_lights[p_light_idx].split_info.z;
-
-	for (int s = 0; s < 4; s++) {
-		if (s >= split_count) {
-			break;
-		}
-		vec4 sc = bdata.dir_lights[p_light_idx].world_to_shadow[s] * vec4(p_world_pos, 1.0);
-		if (abs(sc.w) < 1e-6) {
-			continue;
-		}
-		vec3 pssm = sc.xyz / sc.w;
-		vec4 rect = bdata.dir_lights[p_light_idx].atlas_rect[s];
-		vec2 margin = vec2(texel * 2.0);
-		if (all(greaterThanEqual(pssm.xy, rect.xy + margin)) &&
-				all(lessThanEqual(pssm.xy, rect.xy + rect.zw - margin)) &&
-				pssm.z > 0.0005 && pssm.z < 0.9995) {
-			float bias = bdata.dir_lights[p_light_idx].shadow_biases[s];
-			float ref_z = pssm.z + bias;
-
-			vec2 ofs = vec2(texel * 1.25);
-			float lit = 0.0;
-			lit += (ref_z > textureLod(sampler2D(directional_shadow_depth, point_sampler), pssm.xy + vec2(-ofs.x, -ofs.y), 0.0).r) ? 1.0 : 0.0;
-			lit += (ref_z > textureLod(sampler2D(directional_shadow_depth, point_sampler), pssm.xy + vec2(ofs.x, -ofs.y), 0.0).r) ? 1.0 : 0.0;
-			lit += (ref_z > textureLod(sampler2D(directional_shadow_depth, point_sampler), pssm.xy + vec2(-ofs.x, ofs.y), 0.0).r) ? 1.0 : 0.0;
-			lit += (ref_z > textureLod(sampler2D(directional_shadow_depth, point_sampler), pssm.xy + vec2(ofs.x, ofs.y), 0.0).r) ? 1.0 : 0.0;
-			float raw_vis = lit * 0.25;
-			float opacity = bdata.dir_lights[p_light_idx].split_info.y;
-			o_visibility = mix(1.0, raw_vis, opacity);
-			return true;
-		}
-	}
-	return false;
-}
-
-// Fast exact-SDF shadow march inside the Tier 2 sparse brick volume (used for Omni/Spot & out-of-CSM fallback)
+// March through static geometry in volume space, independently of camera shadow cascades.
 float trace_baked_sdf_shadow(vec3 p_local_origin, vec3 p_local_dir, float p_max_dist_m) {
 	float inv_vox = bdata.vol.local_max_inv_voxel.w;
 	vec3 gpos = (p_local_origin - bdata.vol.local_min_voxel.xyz) * inv_vox;
@@ -169,7 +136,7 @@ float trace_baked_sdf_shadow(vec3 p_local_origin, vec3 p_local_dir, float p_max_
 		if (any(lessThan(cur, vec3(0.0))) || any(greaterThanEqual(cur, grid_f))) {
 			return min_vis;
 		}
-		ivec3 bcell = clamp(ivec3(floor(cur * 0.25)), ivec3(0), bdata.vol.brick_grid_size.xyz - ivec3(1));
+		ivec3 bcell = ay_baked_grid_to_brick_cell(bdata.vol, cur);
 		uint bid = brick_indirection.brick_ids[ay_baked_brick_linear_index(bdata.vol, bcell)];
 		if (bid == AY_BAKED_INVALID_BRICK) {
 			vec3 coarse_uvw = (cur * 0.25) * inv_brick_grid;
@@ -206,14 +173,19 @@ vec3 sample_rc_hemisphere_bounce(uint p_pool_idx, vec3 p_normal) {
 		vec4 rc_val = textureLod(sampler2D(rc_radiance_atlas, linear_sampler), uv, 0.0);
 		float sky_vis = clamp(rc_val.a, 0.0, 1.0);
 		vec3 sky_contrib = (sky_vis > 0.001) ? (sample_world_sky(dirs[s]) * sky_vis) : vec3(0.0);
-		irr += (rc_val.rgb + sky_contrib) * weights[s];
+		irr += (rc_val.rgb * rc.prev_exposure_to_current + sky_contrib) * weights[s];
 	}
 	return ay_clamp_firefly(irr, 16.0);
 }
 
-vec3 sample_rc_trilinear_bounce(vec3 p_world_pos, vec3 p_face_normal) {
+// Prefer well-covered fine clipmaps, keeping partial front-side coverage as a low-confidence fallback.
+float sample_rc_trilinear_bounce(vec3 p_world_pos, vec3 p_face_normal, float p_query_offset, out vec3 o_irradiance) {
+	o_irradiance = vec3(0.0);
+	const float full_coverage = 0.15;
+	float best_coverage = 0.015;
+	vec3 query_pos = p_world_pos + p_face_normal * p_query_offset;
 	for (uint c = 0u; c < AY_RC_CLIPMAPS; c++) {
-		vec3 fcell = p_world_pos * rc.clipmap_spacing[c].y - vec3(rc.clipmap_origin_cell[c].xyz) - vec3(0.5);
+		vec3 fcell = query_pos * rc.clipmap_spacing[c].y - vec3(rc.clipmap_origin_cell[c].xyz) - vec3(0.5);
 		if (any(lessThan(fcell, vec3(0.0))) || any(greaterThanEqual(fcell, vec3(float(AY_RC_GRID_DIM) - 1.0)))) {
 			continue;
 		}
@@ -223,8 +195,6 @@ vec3 sample_rc_trilinear_bounce(vec3 p_world_pos, vec3 p_face_normal) {
 
 		vec3 irr_sum = vec3(0.0);
 		float w_sum = 0.0;
-		vec3 fb_sum = vec3(0.0);
-		float fb_w_sum = 0.0;
 		float sp = rc.clipmap_spacing[c].x;
 
 		for (int dz = 0; dz < 2; dz++) {
@@ -243,37 +213,38 @@ vec3 sample_rc_trilinear_bounce(vec3 p_world_pos, vec3 p_face_normal) {
 							((dz == 0) ? (1.0 - frac.z) : frac.z);
 					tw = max(tw, 1e-4);
 
-					vec3 d = ay_rc_cell_world_pos(rc, c, wc) - p_world_pos;
+					// Direct lighting runs before cache maintenance. Reject a slot owned by the previous clipmap origin.
+					AyRCProbeMeta probe = rc_meta.meta[raw];
+					if (probe.clipmap != int(c) || any(notEqual(ivec3(probe.cell_x, probe.cell_y, probe.cell_z), wc))) {
+						continue;
+					}
+					vec3 probe_pos = ay_rc_cell_world_pos(rc, c, wc) + probe.world_offset.xyz;
+					vec3 d = probe_pos - p_world_pos;
 					float side_w = smoothstep(-0.02, sp * 0.20, dot(d, p_face_normal));
-					vec3 b = sample_rc_hemisphere_bounce(raw, p_face_normal);
 					if (side_w > 1e-3) {
-						irr_sum += b * (tw * side_w);
+						irr_sum += sample_rc_hemisphere_bounce(raw, p_face_normal) * (tw * side_w);
 						w_sum += tw * side_w;
 					}
-					fb_sum += b * tw;
-					fb_w_sum += tw;
 				}
 			}
 		}
-		// Require solid trilinear coverage in Clipmap 0; otherwise fall through smoothly to the 360-deg Clipmap 1 cage!
-		if (w_sum > 0.15) {
-			return irr_sum / w_sum;
-		}
-		if (c >= 1u && fb_w_sum > 1e-4) {
-			return fb_sum / fb_w_sum;
+		if (w_sum > best_coverage) {
+			o_irradiance = irr_sum / w_sum;
+			best_coverage = w_sum;
+			if (w_sum >= full_coverage) {
+				return 1.0;
+			}
 		}
 	}
-	return vec3(0.0);
+	return best_coverage > 0.015 ? best_coverage / full_coverage : 0.0;
 }
 
 void main() {
-	uint vidx = gl_GlobalInvocationID.x;
-	if (bdata.process_increment > 1u) {
-		vidx = vidx * bdata.process_increment + bdata.process_offset;
-	}
-	if (vidx >= uint(bdata.vol.grid_size.w)) {
+	uint work_index = gl_GlobalInvocationID.x;
+	if (work_index >= bdata.process_count) {
 		return;
 	}
+	uint vidx = bdata.process_offset + work_index;
 
 	AyBakedSurfaceVoxel sv = surface_voxels.voxels[vidx];
 	ivec3 grid_xyz = ay_baked_unpack_xyz10(sv.grid_atlas_meta.x);
@@ -321,13 +292,13 @@ void main() {
 		}
 	}
 
-	// 2. Real-Time Directional Lights with CSM Shadow Map (4-tap PCF) + Baked SDF Fallback
+	// 2. Directional lights and their static geometry shadows
 	for (uint d = 0u; d < bdata.directional_count; d++) {
 		vec3 to_light_w = -bdata.dir_lights[d].dir_energy.xyz;
 		vec3 to_light_l = normalize(world_to_vol_rot * to_light_w);
 		float energy = bdata.dir_lights[d].dir_energy.w;
 		vec3 lcol = bdata.dir_lights[d].color_shadow.rgb * energy;
-		bool has_shadow = bdata.dir_lights[d].color_shadow.w > 0.5;
+		float shadow_opacity = bdata.dir_lights[d].color_shadow.w;
 
 		for (uint k = 0u; k < 6u; k++) {
 			if ((valid_aniso & (1u << k)) == 0u) {
@@ -339,12 +310,9 @@ void main() {
 			}
 
 			float vis = 1.0;
-			if (has_shadow) {
-				vec3 face_world = world_pos + world_aniso_dir[k] * (vox_size * 0.70) + to_light_w * (vox_size * 0.35);
-				if (!sample_csm_shadow(d, face_world, vis)) {
-					vec3 ray_start_l = local_pos + local_aniso_dir[k] * (vox_size * 0.85) + to_light_l * (vox_size * 0.55);
-					vis = trace_baked_sdf_shadow(ray_start_l, to_light_l, 128.0);
-				}
+			if (shadow_opacity > 0.0) {
+				vec3 ray_start_l = local_pos + local_aniso_dir[k] * (vox_size * 0.85) + to_light_l * (vox_size * 0.55);
+				vis = mix(1.0, trace_baked_sdf_shadow(ray_start_l, to_light_l, 128.0), shadow_opacity);
 			}
 			light_accum[k] += face_albedo[k] * lcol * (ndotl * vis);
 		}
@@ -404,15 +372,35 @@ void main() {
 		}
 	}
 
-	// 4. Infinite Multi-Bounce Injection via Trilinear World Radiance Cache (360-deg coverage)
+	// Accumulate indirect lighting per surface face, as Lumen Radiosity does per surface-cache tile.
+	// Probe eviction or insufficient front-side coverage leaves the last valid lighting in place.
 	if (rc.enabled != 0u && bdata.bounce_feedback > 0.001) {
-		float fb = min(bdata.bounce_feedback, 0.88);
+		float exposure = max(bdata.exposure_normalization, 1e-6);
+		uvec4 h0 = bounce_history.data[vidx * 2u];
+		uvec4 h1 = bounce_history.data[vidx * 2u + 1u];
+		uint packed[6] = uint[](h0.x, h0.y, h0.z, h0.w, h1.x, h1.y);
+		uint face_counts = h1.z;
 		for (uint k = 0u; k < 6u; k++) {
 			if ((valid_aniso & (1u << k)) == 0u) {
 				continue;
 			}
-			vec3 face_query_pos = world_pos + world_aniso_dir[k] * (vox_size * 0.85);
-			light_accum[k] += face_albedo[k] * fb * sample_rc_trilinear_bounce(face_query_pos, world_aniso_dir[k]);
+			uint shift = k * 3u;
+			uint count = (face_counts >> shift) & 7u;
+			vec3 history = ay_baked_decode_rgbe9995(packed[k]);
+			vec3 current;
+			float confidence = sample_rc_trilinear_bounce(world_pos, world_aniso_dir[k], vox_size * 0.85, current);
+			if (confidence > 0.0) {
+				float alpha = count == 0u ? 1.0 : confidence / float(min(count + 1u, 4u));
+				count = min(count + 1u, 4u);
+				history = mix(history, current / exposure, alpha);
+				packed[k] = ay_baked_encode_rgbe9995(history);
+				face_counts = (face_counts & ~(7u << shift)) | (count << shift);
+			}
+			light_accum[k] += face_albedo[k] * (bdata.bounce_feedback * exposure) * history;
+		}
+		if (face_counts != 0u) {
+			bounce_history.data[vidx * 2u] = uvec4(packed[0], packed[1], packed[2], packed[3]);
+			bounce_history.data[vidx * 2u + 1u] = uvec4(packed[4], packed[5], face_counts, 0u);
 		}
 	}
 
