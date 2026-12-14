@@ -309,7 +309,7 @@ void trace_hiz_glossy(
 	vec3 dir_view = mat3(ay_frame.world_to_view) * p_ray_dir_world;
 	float max_t = p_max_world_dist;
 	if (dir_view.z > 1e-4) {
-		float t_near = max((-0.05 - origin_view.z) / dir_view.z, 0.0);
+		float t_near = max((-0.15 - origin_view.z) / dir_view.z, 0.0);
 		max_t = min(max_t, t_near);
 	}
 	if (max_t <= 1e-4) {
@@ -377,7 +377,7 @@ void trace_hiz_glossy(
 			skipped_tile = false;
 		}
 		if (skipped_tile) {
-			last_above_t = next_t;
+			last_above_t = min(next_t, 1.0);
 		}
 
 		cur_t = above_surface ? max(next_t, cur_t + 1e-5) : cur_t;
@@ -425,7 +425,7 @@ void trace_hiz_glossy(
 	}
 
 	o_hit_screen_uvz = vec3(cur_hiz.xy / ay_frame.hiz_uv_scale, cur_hiz.z);
-	vec3 last_vis = ray_start_hiz + last_above_t * ray_dir_hiz;
+	vec3 last_vis = ray_start_hiz + clamp(last_above_t, 0.0, 1.0) * ray_dir_hiz;
 	o_last_visible_uvz = vec3(last_vis.xy / ay_frame.hiz_uv_scale, last_vis.z);
 }
 

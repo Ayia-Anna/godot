@@ -184,7 +184,7 @@ void trace_hiz_screen(
 		}
 
 		if (skipped_tile) {
-			last_above_t = next_t;
+			last_above_t = min(next_t, 1.0);
 		}
 
 		cur_t = above_surface ? max(next_t, cur_t + 1e-5) : cur_t;
@@ -232,7 +232,7 @@ void trace_hiz_screen(
 	}
 
 	o_hit_screen_uvz = vec3(cur_hiz.xy / ay_frame.hiz_uv_scale, cur_hiz.z);
-	vec3 last_vis = ray_start_hiz + last_above_t * ray_dir_hiz;
+	vec3 last_vis = ray_start_hiz + clamp(last_above_t, 0.0, 1.0) * ray_dir_hiz;
 	o_last_visible_uvz = vec3(last_vis.xy / ay_frame.hiz_uv_scale, last_vis.z);
 }
 

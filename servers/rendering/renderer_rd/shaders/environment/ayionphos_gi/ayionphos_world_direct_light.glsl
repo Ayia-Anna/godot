@@ -291,7 +291,7 @@ vec3 sample_rc_trilinear_bounce(vec3 p_world_pos, vec3 p_face_normal) {
 
 					vec3 rc_pos = ay_rc_cell_world_pos(rc, c, wc);
 					vec3 d = rc_pos - p_world_pos;
-					float side_w = smoothstep(-sp * 0.25, sp * 0.15, dot(d, p_face_normal));
+					float side_w = smoothstep(-0.02, sp * 0.20, dot(d, p_face_normal));
 					float vis_w = 1.0;
 					vec3 mid_p = mix(p_world_pos, rc_pos, 0.5);
 					vec3 mid_g = (vec3(mid_p.x, mid_p.y * wdata.y_mult, mid_p.z) - wdata.cascade_offset_tocell[0].xyz) * wdata.cascade_offset_tocell[0].w;

@@ -244,7 +244,7 @@ vec3 sample_rc_trilinear_bounce(vec3 p_world_pos, vec3 p_face_normal) {
 					tw = max(tw, 1e-4);
 
 					vec3 d = ay_rc_cell_world_pos(rc, c, wc) - p_world_pos;
-					float side_w = smoothstep(-sp * 0.25, sp * 0.15, dot(d, p_face_normal));
+					float side_w = smoothstep(-0.02, sp * 0.20, dot(d, p_face_normal));
 					vec3 b = sample_rc_hemisphere_bounce(raw, p_face_normal);
 					if (side_w > 1e-3) {
 						irr_sum += b * (tw * side_w);
