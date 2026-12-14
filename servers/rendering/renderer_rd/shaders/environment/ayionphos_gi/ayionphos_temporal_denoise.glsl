@@ -156,7 +156,45 @@ void main() {
 	vec3 resolved_spec = curr_spec;
 	float accum_frames = 1.0;
 
+	// Disocclusion spatial fallback (first 1..3 frames when camera pans across new regions):
+	// Applies a wide depth-aware 3x3 bilateral blur ONLY while history is young, then turns off at steady state!
+	bool needs_disocc_blur = (!history_valid || (hist_diff_acc.a * 24.0 < 3.0)) && (ay_frame.debug_mode == AY_DEBUG_NONE);
+	if (needs_disocc_blur) {
+		vec3 blur_sum = curr_diff;
+		float blur_w = 1.0;
+		const ivec2 offs[8] = ivec2[](
+				ivec2(-4, 0), ivec2(4, 0), ivec2(0, -4), ivec2(0, 4),
+				ivec2(-3, -3), ivec2(3, -3), ivec2(-3, 3), ivec2(3, 3));
+		for (int i = 0; i < 8; i++) {
+			ivec2 sp = clamp(full_pos + offs[i], ivec2(0), ay_frame.screen_size - ivec2(1));
+			float sz = texelFetch(sampler2D(depth_buffer, point_sampler), sp, 0).r;
+			if (sz > 0.0) {
+				float rel_z = abs(sz - dev_z) / max(dev_z, 0.01);
+				if (rel_z < 0.04) {
+					vec4 snr = texelFetch(sampler2D(normal_roughness_buffer, point_sampler), sp, 0);
+					vec3 sn;
+					float sr;
+					bool sdyn;
+					ay_decode_normal_roughness(snr, sn, sr, sdyn);
+					float nw = pow(max(dot(world_normal, sn), 0.0), 8.0);
+					float w = nw * exp2(-80.0 * rel_z * rel_z);
+					if (w > 0.02) {
+						vec2 suv = (vec2(sp) + 0.5) * ay_frame.inv_screen_size;
+						blur_sum += textureLod(sampler2D(raw_diffuse, linear_sampler), suv, 0.0).rgb * w;
+						blur_w += w;
+					}
+				}
+			}
+		}
+		float young_blend = history_valid ? clamp(1.0 - (hist_diff_acc.a * 24.0) / 3.0, 0.0, 1.0) : 1.0;
+		curr_diff = mix(curr_diff, blur_sum / blur_w, young_blend);
+		resolved_diff = curr_diff;
+	}
+
 	if (history_valid && ay_frame.debug_mode == AY_DEBUG_NONE) {
+		// UE 5.9 FastUpdateModeAmount carryover: rapidly clears trailing shadows/lighting after a dynamic object leaves
+		moving_factor = max(moving_factor, clamp(hist_spec_acc.a * 0.72, 0.0, 1.0));
+
 		float prev_frames = clamp(hist_diff_acc.a * 24.0, 0.0, 24.0);
 		accum_frames = min(prev_frames + 1.0, 24.0);
 

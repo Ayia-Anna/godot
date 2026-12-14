@@ -7,6 +7,7 @@
 #define AY_NO_FRAME_UBO
 #include "ayionphos_common_inc.glsl"
 #include "ayionphos_rc_inc.glsl"
+#include "ayionphos_baked_inc.glsl"
 
 // ============================================================================
 // Mode 0: MODE_MANAGE_POOL — Evict scrolled-out or stale (>24 frames) probes
@@ -362,6 +363,7 @@ void main() {
 	float max_remain = 64.0;
 	float traveled = start_t;
 	bool b_hit = false;
+	float max_sdf_seen = 0.0;
 	uint hit_cascade = 0u;
 	vec3 hit_uvw = vec3(0.0);
 	uint last_cascade = 0u;
@@ -395,11 +397,16 @@ void main() {
 			last_dist = dist;
 
 			float cur_traveled = traveled + advance / to_cell;
-			if (dist < 0.22 && cur_traveled >= cell0 * 0.75) {
+			max_sdf_seen = max(max_sdf_seen, dist);
+			const float expand_dist = 0.25;
+			float expand_time = max(max_sdf_seen, max(cur_traveled * to_cell - 0.75, 0.0));
+			float expand_amount = expand_dist * clamp(expand_time / (2.0 * expand_dist), 0.0, 1.0);
+			bool cleared_start = (max_sdf_seen >= 0.15) || (cur_traveled >= cell0 * 1.25);
+			if (dist < expand_amount && cur_traveled >= cell0 * 0.65 && cleared_start) {
 				b_hit = true;
 				hit_cascade = c;
 				hit_uvw = uvw;
-				traveled = cur_traveled;
+				traveled = max(cur_traveled + (dist - expand_amount) / to_cell, 0.0);
 				break;
 			}
 			float min_step = (cur_traveled < 2.0) ? 0.22 : 0.45;
@@ -498,5 +505,255 @@ void main() {
 		ivec2 wrapped = ay_oct_wrap_border(bc, int(AY_RC_PROBE_RES));
 		imageStore(dst_radiance_atlas, dst_base + bc, shared_octa[wrapped.y][wrapped.x]);
 	}
+}
+#endif
+
+// ============================================================================
+// Mode 5/6: MODE_TRACE_BAKED / MODE_TRACE_BAKED_HYBRID
+// Trace 8x8 rays per scheduled world probe against Tier 2 Sparse Baked Bricks.
+// Only 6 sampled textures total (<= 16 WebGPU Core minimum).
+// ============================================================================
+#if defined(MODE_TRACE_BAKED) || defined(MODE_TRACE_BAKED_HYBRID)
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std140) uniform RadianceCacheUBO {
+	AyRCUniformData rc;
+};
+
+layout(set = 0, binding = 1, std140) uniform BakedVolumeUBO {
+	AyBakedVolumeData vol;
+};
+
+layout(set = 0, binding = 2, std430) restrict buffer RCProbeMetaBuf {
+	AyRCProbeMeta meta[];
+}
+rc_meta;
+
+layout(set = 0, binding = 3, std430) restrict readonly buffer RCUpdateQueueBuf {
+	uint data[];
+}
+rc_queue;
+
+layout(set = 0, binding = 4) uniform texture2D rc_radiance_atlas_prev;
+layout(set = 0, binding = 5) uniform sampler linear_sampler;
+layout(rgba16f, set = 0, binding = 6) uniform restrict writeonly image2D dst_scratch_radiance;
+layout(r32f, set = 0, binding = 7) uniform restrict writeonly image2D dst_depth_atlas;
+layout(set = 0, binding = 8, std430) restrict buffer RCIndirectionBuf {
+	uint pool_idx[];
+}
+rc_indirection;
+layout(set = 0, binding = 9, std430) restrict readonly buffer BakedIndirectionBuf {
+	uint brick_ids[];
+}
+brick_indirection;
+
+layout(set = 1, binding = 0) uniform texture3D baked_coarse_sdf;
+layout(set = 1, binding = 1) uniform texture3D baked_sdf_atlas;
+layout(set = 1, binding = 2) uniform texture3D baked_light_atlas;
+layout(set = 1, binding = 3) uniform texture3D baked_aniso0_atlas;
+layout(set = 1, binding = 4) uniform texture3D baked_aniso1_atlas;
+
+vec3 sample_baked_rc_radiance(uint p_bid, vec3 p_gpos, ivec3 p_bcell, vec3 p_local_dir) {
+	vec3 uvw = ay_baked_voxel_to_atlas_uvw(vol, p_bid, p_gpos, p_bcell);
+	vec3 eps = vol.inv_atlas_texels.xyz * 0.75;
+	vec3 grad = vec3(
+			textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw + vec3(eps.x, 0.0, 0.0), 0.0).r -
+					textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw - vec3(eps.x, 0.0, 0.0), 0.0).r,
+			textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw + vec3(0.0, eps.y, 0.0), 0.0).r -
+					textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw - vec3(0.0, eps.y, 0.0), 0.0).r,
+			textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw + vec3(0.0, 0.0, eps.z), 0.0).r -
+					textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw - vec3(0.0, 0.0, eps.z), 0.0).r);
+	float glen = length(grad);
+	vec3 hit_n = (glen > 1e-4) ? (grad / glen) : (-p_local_dir);
+	vec3 eval_n = normalize(mix(hit_n, -p_local_dir, 0.50));
+
+	vec3 hit_l = textureLod(sampler3D(baked_light_atlas, linear_sampler), uvw, 0.0).rgb;
+	vec4 aniso0 = textureLod(sampler3D(baked_aniso0_atlas, linear_sampler), uvw, 0.0);
+	vec2 aniso1 = textureLod(sampler3D(baked_aniso1_atlas, linear_sampler), uvw, 0.0).rg;
+
+	vec3 pos_w = max(eval_n, vec3(0.0));
+	vec3 neg_w = max(-eval_n, vec3(0.0));
+	return hit_l * (dot(pos_w, aniso0.rgb) + dot(neg_w, vec3(aniso0.a, aniso1.rg)));
+}
+
+vec3 push_probe_out_of_baked_wall(vec3 p_local_pos, float p_max_push) {
+	float vox_size = vol.local_min_voxel.w;
+	vec3 gpos = (p_local_pos - vol.local_min_voxel.xyz) * vol.local_max_inv_voxel.w;
+	vec3 grid_f = vec3(vol.grid_size.xyz);
+	if (any(lessThan(gpos, vec3(1.0))) || any(greaterThanEqual(gpos, grid_f - vec3(1.0)))) {
+		return p_local_pos;
+	}
+	ivec3 bcell = clamp(ivec3(floor(gpos * 0.25)), ivec3(0), vol.brick_grid_size.xyz - ivec3(1));
+	uint bid = brick_indirection.brick_ids[ay_baked_brick_linear_index(vol, bcell)];
+	if (bid == AY_BAKED_INVALID_BRICK) {
+		return p_local_pos;
+	}
+	vec3 uvw = ay_baked_voxel_to_atlas_uvw(vol, bid, gpos, bcell);
+	float d = ay_baked_decode_sdf(textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw, 0.0).r);
+	if (d < 0.6) {
+		vec3 eps = vol.inv_atlas_texels.xyz * 1.25;
+		vec3 grad = vec3(
+				textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw + vec3(eps.x, 0.0, 0.0), 0.0).r -
+						textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw - vec3(eps.x, 0.0, 0.0), 0.0).r,
+				textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw + vec3(0.0, eps.y, 0.0), 0.0).r -
+						textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw - vec3(0.0, eps.y, 0.0), 0.0).r,
+				textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw + vec3(0.0, 0.0, eps.z), 0.0).r -
+						textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw - vec3(0.0, 0.0, eps.z), 0.0).r);
+		float glen = length(grad);
+		if (glen > 1e-4) {
+			float push = min((0.75 - d) * vox_size, p_max_push);
+			return p_local_pos + (grad / glen) * max(push, 0.0);
+		}
+	}
+	return p_local_pos;
+}
+
+void main() {
+	uint queue_idx = gl_WorkGroupID.x;
+	uint update_count = min(rc_queue.data[0], rc.max_updates);
+	if (queue_idx >= update_count) {
+		return;
+	}
+
+	ivec2 tid = ivec2(gl_LocalInvocationID.xy);
+	uint pool_idx = rc_queue.data[4u + queue_idx];
+	int clip = rc_meta.meta[pool_idx].clipmap;
+	if (clip < 0 || vol.brick_grid_size.w == 0) {
+		return;
+	}
+
+	uint clipmap = uint(clip);
+	ivec3 world_cell = ivec3(rc_meta.meta[pool_idx].cell_x, rc_meta.meta[pool_idx].cell_y, rc_meta.meta[pool_idx].cell_z);
+	float spacing = rc.clipmap_spacing[clipmap].x;
+	uint trace_count = rc_meta.meta[pool_idx].state.z;
+#ifdef MODE_TRACE_BAKED_HYBRID
+	// In hybrid mode, MODE_TRACE_AND_FILTER already incremented trace_count by 1 for this update
+	uint prev_trace_count = (trace_count > 0u) ? (trace_count - 1u) : 0u;
+#else
+	uint prev_trace_count = trace_count;
+#endif
+
+	vec3 probe_world_pos = ay_rc_cell_world_pos(rc, clipmap, world_cell);
+	vec3 local_origin = (vol.world_to_volume * vec4(probe_world_pos, 1.0)).xyz;
+	local_origin = push_probe_out_of_baked_wall(local_origin, spacing * 0.45);
+
+	vec2 oct_uv = (vec2(tid) + 0.5) / float(AY_RC_PROBE_RES);
+	vec3 ray_dir = ay_oct_to_unit_vec(oct_uv);
+	vec3 local_dir = normalize(mat3(vol.world_to_volume) * ray_dir);
+	vec3 inv_local_dir = vec3(
+			abs(local_dir.x) > 1e-6 ? 1.0 / local_dir.x : 1e6,
+			abs(local_dir.y) > 1e-6 ? 1.0 / local_dir.y : 1e6,
+			abs(local_dir.z) > 1e-6 ? 1.0 / local_dir.z : 1e6);
+
+	float vox_size = vol.local_min_voxel.w;
+	float inv_vox = vol.local_max_inv_voxel.w;
+	float t_enter = 0.0;
+	float t_exit = 0.0;
+	bool b_hit = false;
+	float hit_t = 64.0;
+	uint hit_bid = AY_BAKED_INVALID_BRICK;
+	vec3 hit_gpos = vec3(0.0);
+	ivec3 hit_bcell = ivec3(0);
+
+	if (ay_baked_intersect_aabb(local_origin, inv_local_dir, vol.local_min_voxel.xyz, vol.local_max_inv_voxel.xyz, t_enter, t_exit)) {
+		float t_cur = max(t_enter, vox_size * 0.65);
+		float t_end = min(t_exit, 64.0);
+		vec3 grid_f = vec3(vol.grid_size.xyz);
+		vec3 inv_brick_grid = 1.0 / vec3(vol.brick_grid_size.xyz);
+
+		int steps = 0;
+		const int max_steps = 72;
+		float max_sdf_seen = 0.0;
+		float last_d = 10.0;
+		uint last_bid = AY_BAKED_INVALID_BRICK;
+		vec3 last_gpos = vec3(0.0);
+		ivec3 last_bcell = ivec3(0);
+
+		while (t_cur < t_end && steps < max_steps) {
+			vec3 lpos = local_origin + local_dir * t_cur;
+			vec3 gpos = (lpos - vol.local_min_voxel.xyz) * inv_vox;
+			if (any(lessThan(gpos, vec3(0.0))) || any(greaterThanEqual(gpos, grid_f))) {
+				break;
+			}
+			ivec3 bcell = clamp(ivec3(floor(gpos * 0.25)), ivec3(0), vol.brick_grid_size.xyz - ivec3(1));
+			uint bid = brick_indirection.brick_ids[ay_baked_brick_linear_index(vol, bcell)];
+			steps++;
+
+			if (bid == AY_BAKED_INVALID_BRICK) {
+				vec3 coarse_uvw = (gpos * 0.25) * inv_brick_grid;
+				float coarse_vox = textureLod(sampler3D(baked_coarse_sdf, linear_sampler), coarse_uvw, 0.0).r * 32.0 * float(AY_BAKED_BRICK_DIM);
+				max_sdf_seen = max(max_sdf_seen, 2.0);
+				t_cur += max(coarse_vox * 0.72, 1.25) * vox_size;
+			} else {
+				vec3 uvw = ay_baked_voxel_to_atlas_uvw(vol, bid, gpos, bcell);
+				float d = ay_baked_decode_sdf(textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw, 0.0).r);
+				last_d = d;
+				last_bid = bid;
+				last_gpos = gpos;
+				last_bcell = bcell;
+
+				max_sdf_seen = max(max_sdf_seen, d);
+				const float expand_dist = 0.25;
+				float expand_time = max(max_sdf_seen, max(t_cur * inv_vox - 0.75, 0.0));
+				float expand_amount = expand_dist * clamp(expand_time / (2.0 * expand_dist), 0.0, 1.0);
+				bool cleared_start = (max_sdf_seen >= 0.15) || (t_cur >= vox_size * 1.25);
+				if (d < expand_amount && t_cur >= vox_size * 0.65 && cleared_start) {
+					b_hit = true;
+					hit_t = max(t_cur + (d - expand_amount) * vox_size, 0.0);
+					hit_bid = bid;
+					hit_gpos = gpos;
+					hit_bcell = bcell;
+					break;
+				}
+				float min_step = (t_cur < 2.0) ? 0.22 : 0.45;
+				t_cur += max(d * 0.90, min_step) * vox_size;
+			}
+		}
+
+		if (!b_hit && steps >= max_steps && last_bid != AY_BAKED_INVALID_BRICK && last_d < 1.25) {
+			b_hit = true;
+			hit_t = t_cur;
+			hit_bid = last_bid;
+			hit_gpos = last_gpos;
+			hit_bcell = last_bcell;
+		}
+	}
+
+#ifdef MODE_TRACE_BAKED_HYBRID
+	// Only override Tier 1 scratch result when Tier 2 Baked Bricks got a crisp interior hit!
+	if (!b_hit) {
+		return;
+	}
+#endif
+
+	vec3 new_rad = b_hit ? ay_clamp_firefly(sample_baked_rc_radiance(hit_bid, hit_gpos, hit_bcell, local_dir), 24.0) : vec3(0.0);
+	float new_sky_vis = b_hit ? 0.0 : 1.0;
+	float hit_dist = b_hit ? clamp(hit_t, spacing * 0.25, 64.0) : 64.0;
+
+	vec4 out_val = vec4(new_rad, new_sky_vis);
+	if (prev_trace_count > 0u) {
+		ivec2 probe_xy = ay_rc_pool_to_atlas_xy(pool_idx);
+		vec2 prev_uv = (vec2(probe_xy * int(AY_RC_BORDER_RES) + ivec2(1) + tid) + 0.5) * (1.0 / float(AY_RC_ATLAS_GRID * AY_RC_BORDER_RES));
+		vec4 prev_val = textureLod(sampler2D(rc_radiance_atlas_prev, linear_sampler), prev_uv, 0.0);
+		prev_val.rgb *= rc.prev_exposure_to_current;
+		float alpha = (prev_trace_count < 4u) ? (1.0 / float(prev_trace_count + 1u)) : 0.20;
+		out_val = mix(prev_val, out_val, alpha);
+	}
+
+	ivec2 scratch_probe = ivec2(int(queue_idx & 63u), int(queue_idx >> 6u));
+	imageStore(dst_scratch_radiance, scratch_probe * int(AY_RC_PROBE_RES) + tid, out_val);
+
+	ivec2 depth_probe = ay_rc_pool_to_atlas_xy(pool_idx);
+	imageStore(dst_depth_atlas, depth_probe * int(AY_RC_PROBE_RES) + tid, vec4(hit_dist, 0.0, 0.0, 0.0));
+
+#ifndef MODE_TRACE_BAKED_HYBRID
+	if (tid.x == 0 && tid.y == 0) {
+		rc_meta.meta[pool_idx].state.y = rc.frame_index;
+		rc_meta.meta[pool_idx].state.z = min(trace_count + 1u, 1024u);
+		rc_meta.meta[pool_idx].state.w = 1u;
+		uint cell_idx = ay_rc_toroidal_cell_index(clipmap, world_cell);
+		atomicCompSwap(rc_indirection.pool_idx[cell_idx], pool_idx | AY_RC_PENDING_BIT, pool_idx);
+	}
+#endif
 }
 #endif

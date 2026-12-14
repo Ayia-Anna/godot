@@ -89,6 +89,8 @@ void AyionphosGIRadianceCache::_ensure_initialized() {
 	modes.push_back("\n#define MODE_SETUP_INDIRECT\n");
 	modes.push_back("\n#define MODE_TRACE_AND_FILTER\n");
 	modes.push_back("\n#define MODE_COMMIT_BORDER\n");
+	modes.push_back("\n#define MODE_TRACE_BAKED\n");
+	modes.push_back("\n#define MODE_TRACE_BAKED_HYBRID\n");
 	shader.initialize(modes);
 	shader_version = shader.version_create();
 	for (int i = 0; i < MODE_MAX; i++) {
@@ -207,10 +209,13 @@ void AyionphosGIRadianceCache::update_cache(
 		RD::ComputeListID p_cl,
 		State &r_state,
 		Ref<GI::SDFGI> p_live_world,
+		const AyionphosGIWorldBaked::BakedVolume *p_baked_vol,
 		RID p_world_trace_ubo,
 		RID p_linear_sampler,
 		RID p_point_sampler) {
-	if (!r_state.initialized || p_live_world.is_null() || p_live_world->cascades.is_empty()) {
+	bool has_live = p_live_world.is_valid() && !p_live_world->cascades.is_empty();
+	bool has_baked = (p_baked_vol != nullptr) && p_baked_vol->has_data;
+	if (!r_state.initialized || (!has_live && !has_baked)) {
 		return;
 	}
 	_ensure_initialized();
@@ -263,8 +268,8 @@ void AyionphosGIRadianceCache::update_cache(
 		RD::get_singleton()->compute_list_add_barrier(p_cl);
 	}
 
-	// Stage 4: Trace 8x8 Rays per Scheduled Probe into Scratch Atlas & Depth Atlas (DispatchIndirect)
-	{
+	// Stage 4A: Trace 8x8 Rays against Tier 1 Live Clipmap (LIVE or HYBRID)
+	if (has_live) {
 		RID s = shader.version_get_shader(shader_version, MODE_TRACE_AND_FILTER);
 		LocalVector<RD::Uniform> u0;
 		_rc_add_uniform(u0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, r_state.ubo);
@@ -288,6 +293,36 @@ void AyionphosGIRadianceCache::update_cache(
 		}
 
 		RD::get_singleton()->compute_list_bind_compute_pipeline(p_cl, pipelines[MODE_TRACE_AND_FILTER]);
+		RD::get_singleton()->compute_list_bind_uniform_set(p_cl, usc->get_cache_vec(s, 0, u0), 0);
+		RD::get_singleton()->compute_list_bind_uniform_set(p_cl, usc->get_cache_vec(s, 1, u1), 1);
+		RD::get_singleton()->compute_list_dispatch_indirect(p_cl, r_state.indirect_buf, 0);
+		RD::get_singleton()->compute_list_add_barrier(p_cl);
+	}
+
+	// Stage 4B: Trace 8x8 Rays against Tier 2 Sparse Baked Bricks (SEMI_BAKED full pass, or HYBRID interior hit override)
+	if (has_baked) {
+		Mode trace_mode = has_live ? MODE_TRACE_BAKED_HYBRID : MODE_TRACE_BAKED;
+		RID s = shader.version_get_shader(shader_version, trace_mode);
+		LocalVector<RD::Uniform> u0;
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, r_state.ubo);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 1, p_baked_vol->volume_ubo);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, r_state.probe_meta_buf);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, r_state.update_queue_buf);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_TEXTURE, 4, r_state.radiance_atlas);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_SAMPLER, 5, p_linear_sampler);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_IMAGE, 6, r_state.trace_scratch_tex);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_IMAGE, 7, r_state.depth_atlas);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, r_state.indirection_buf);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 9, p_baked_vol->indirection_buf);
+
+		LocalVector<RD::Uniform> u1;
+		_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 0, p_baked_vol->coarse_sdf_tex);
+		_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 1, p_baked_vol->sdf_atlas_tex);
+		_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 2, p_baked_vol->light_atlas_tex);
+		_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 3, p_baked_vol->aniso0_atlas_tex);
+		_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 4, p_baked_vol->aniso1_atlas_tex);
+
+		RD::get_singleton()->compute_list_bind_compute_pipeline(p_cl, pipelines[trace_mode]);
 		RD::get_singleton()->compute_list_bind_uniform_set(p_cl, usc->get_cache_vec(s, 0, u0), 0);
 		RD::get_singleton()->compute_list_bind_uniform_set(p_cl, usc->get_cache_vec(s, 1, u1), 1);
 		RD::get_singleton()->compute_list_dispatch_indirect(p_cl, r_state.indirect_buf, 0);

@@ -63,7 +63,8 @@ void accumulate_probe(
 	vec3 p_world = texelFetch(sampler2D(probe_world_pos, point_sampler), p_atlas_coord, 0).xyz;
 	vec3 p_normal = ay_oct_to_unit_vec(texelFetch(sampler2D(probe_normal, point_sampler), p_atlas_coord, 0).rg);
 
-	float plane_dist = abs(dot(p_world - p_world_pos, p_world_normal));
+	// Symmetric dual-plane distance (UE 5.9 plane weighting + probe-plane guard for 90-deg creases)
+	float plane_dist = max(abs(dot(p_world - p_world_pos, p_world_normal)), abs(dot(p_world_pos - p_world, p_normal)) * 0.75);
 	float rel_diff = plane_dist / max(p_linear_depth, 0.01);
 	float plane_w = exp2(-350.0 * rel_diff * rel_diff);
 	float fb_plane_w = exp2(-25.0 * rel_diff * rel_diff);
@@ -196,12 +197,15 @@ void main() {
 		return;
 	}
 
-	// Screen probe bilinear tile lookup with 8-frame cyclic dithering to hide tile grid without boiling
-	vec2 dither = (fract(ay_hash22(uvec2(out_pos), 3u) + ay_hammersley8(ay_frame.frame_index)) - 0.5) * float(ay_frame.probe_downsample_factor) * 0.10;
+	// Screen probe bilinear tile lookup with UE 5.9 BilinearExpand=1 (prevents 0-weight seams on tile edges)
+	// + 8-frame cyclic dithering to hide tile grid without temporal boiling
+	float down_f = float(ay_frame.probe_downsample_factor);
+	vec2 dither = (fract(ay_hash22(uvec2(out_pos), 3u) + ay_hammersley8(ay_frame.frame_index)) - 0.5) * down_f * 0.10;
 	ivec2 jitter = ay_screen_tile_jitter(ay_frame.frame_index, ay_frame.probe_downsample_factor);
-	vec2 tile_pos_f = (vec2(full_pos - jitter) + dither) / float(ay_frame.probe_downsample_factor);
+	vec2 tile_pos_f = (vec2(full_pos - jitter) + dither) / down_f;
 	ivec2 tile00 = clamp(ivec2(floor(tile_pos_f)), ivec2(0), max(ay_frame.probe_grid_size - ivec2(2), ivec2(0)));
-	vec2 bil = clamp(tile_pos_f - vec2(tile00), vec2(0.0), vec2(1.0));
+	vec2 raw_bil = clamp(tile_pos_f - vec2(tile00), vec2(0.0), vec2(1.0));
+	vec2 bil = (raw_bil * down_f + 1.0) / (down_f + 2.0);
 
 	int border_res = int(ay_frame.probe_trace_res) + 2;
 	vec2 oct_atlas_inv_size = 1.0 / vec2(ay_frame.probe_atlas_size * border_res);

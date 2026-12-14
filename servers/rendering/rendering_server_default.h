@@ -902,6 +902,12 @@ public:
 	FUNC1(environment_set_ayionphos_gi_quality, RSE::EnvironmentAyionphosGIQuality)
 	FUNC1(environment_set_ayionphos_gi_debug_mode, RSE::EnvironmentAyionphosGIDebugMode)
 
+	FUNC0R(RID, ayionphos_gi_volume_create)
+	FUNC10(ayionphos_gi_volume_allocate_data, RID, const AABB &, const Vector3i &, const Vector3i &, const Vector3i &, float, const PackedByteArray &, const PackedByteArray &, const PackedByteArray &, const PackedByteArray &)
+	FUNC2(ayionphos_gi_volume_set_transform, RID, const Transform3D &)
+	FUNC2(ayionphos_gi_volume_set_enabled, RID, bool)
+	FUNC1(ayionphos_gi_volume_free, RID)
+
 	FUNC3R(Ref<Image>, environment_bake_panorama, RID, bool, const Size2i &)
 
 	FUNC3(screen_space_roughness_limiter_set_active, bool, float, float)

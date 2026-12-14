@@ -1,0 +1,89 @@
+// AyionphosGI Tier 2 Semi-Baked Sparse 4x4x4 (5x5x5 bordered) 6-Face Aniso-Brick shared definitions.
+// Strictly WebGPU Core compliant: SSBO indirection (0 texture slots), 5x5x5 seamless trilinear bricks,
+// narrow-band exact Euclidean SDF ([-2, +6] voxels in R8_UNORM), zero image atomics, zero subgroups.
+
+#define AY_BAKED_BRICK_DIM 4u
+#define AY_BAKED_BRICK_STRIDE 5u // 4 interior + 1 shared +X/+Y/+Z border for seamless hardware trilinear
+#define AY_BAKED_INVALID_BRICK 0xFFFFFFFFu
+
+// std140 UBO matching C++ AyionphosGIWorldBaked::BakedVolumeUBO
+struct AyBakedVolumeData {
+	mat4 world_to_volume; // world pos -> volume local pos (centered at 0, inside [-half_ext, +half_ext])
+	mat4 volume_to_world; // volume local pos -> world pos
+	vec4 local_min_voxel; // xyz = local AABB min, w = voxel_size (meters)
+	vec4 local_max_inv_voxel; // xyz = local AABB max, w = 1.0 / voxel_size
+	ivec4 grid_size; // xyz = fine voxel grid dimensions (multiple of 4), w = total surface voxels
+	ivec4 brick_grid_size; // xyz = grid_size / 4, w = enabled (1 or 0)
+	ivec4 atlas_bricks; // xyz = brick atlas count along X/Y/Z, w = total allocated bricks
+	vec4 inv_atlas_texels; // xyz = 1.0 / (atlas_bricks * 5), w = inv_coarse_max_dist
+};
+
+// Compact 48-byte (3 x uvec4) static geometry surface voxel (ZERO lighting baked!)
+struct AyBakedSurfaceVoxel {
+	uvec4 grid_atlas_meta; // x = packed grid_xyz (10|10|10), y = packed atlas_xyz (10|10|10), z = valid_aniso (0..5) | emission_mask (8..13), w = flags
+	uvec4 albedo_0123; // x = +X RGB8, y = +Y RGB8, z = +Z RGB8, w = -X RGB8
+	uvec4 albedo_45_em; // x = -Y RGB8, y = -Z RGB8, z = emission RGB9E5, w = pad
+};
+
+vec3 ay_baked_unpack_rgb8(uint p_packed) {
+	return vec3(
+			float(p_packed & 0xFFu),
+			float((p_packed >> 8u) & 0xFFu),
+			float((p_packed >> 16u) & 0xFFu)) *
+			(1.0 / 255.0);
+}
+
+vec3 ay_baked_decode_rgbe9995(uint p_rgbe) {
+	int e = int((p_rgbe >> 27u) & 0x1Fu) - 15 - 9;
+	float scale = exp2(float(e));
+	return vec3(
+			float(p_rgbe & 0x1FFu),
+			float((p_rgbe >> 9u) & 0x1FFu),
+			float((p_rgbe >> 18u) & 0x1FFu)) *
+			scale;
+}
+
+ivec3 ay_baked_unpack_xyz10(uint p_packed) {
+	return ivec3(
+			int(p_packed & 0x3FFu),
+			int((p_packed >> 10u) & 0x3FFu),
+			int((p_packed >> 20u) & 0x3FFu));
+}
+
+// Convert brick_id -> 3D brick coord inside the atlas
+ivec3 ay_baked_brick_id_to_coord(AyBakedVolumeData p_vol, uint p_brick_id) {
+	uint ax = uint(max(p_vol.atlas_bricks.x, 1));
+	uint ay = uint(max(p_vol.atlas_bricks.y, 1));
+	uint bx = p_brick_id % ax;
+	uint by = (p_brick_id / ax) % ay;
+	uint bz = p_brick_id / (ax * ay);
+	return ivec3(int(bx), int(by), int(bz));
+}
+
+// Convert fine voxel position (float in [0, grid_size]) + brick_id -> normalized 3D UV in 5x5x5 bordered atlas
+vec3 ay_baked_voxel_to_atlas_uvw(AyBakedVolumeData p_vol, uint p_brick_id, vec3 p_grid_pos, ivec3 p_brick_cell) {
+	ivec3 brick_coord = ay_baked_brick_id_to_coord(p_vol, p_brick_id);
+	vec3 local_pos = clamp(p_grid_pos - vec3(p_brick_cell * int(AY_BAKED_BRICK_DIM)), vec3(0.0), vec3(float(AY_BAKED_BRICK_DIM)));
+	vec3 atlas_texel = vec3(brick_coord * int(AY_BAKED_BRICK_STRIDE)) + vec3(0.5) + local_pos;
+	return atlas_texel * p_vol.inv_atlas_texels.xyz;
+}
+
+uint ay_baked_brick_linear_index(AyBakedVolumeData p_vol, ivec3 p_brick_cell) {
+	return uint((p_brick_cell.z * p_vol.brick_grid_size.y + p_brick_cell.y) * p_vol.brick_grid_size.x + p_brick_cell.x);
+}
+
+// Decode narrow-band SDF stored as R8_UNORM over [-2.0, +6.0] voxels
+float ay_baked_decode_sdf(float p_unorm) {
+	return p_unorm * 8.0 - 2.0;
+}
+
+// Ray-AABB intersection in local volume coordinates. Returns true if ray overlaps [bmin, bmax] for t > 0.
+bool ay_baked_intersect_aabb(vec3 p_origin, vec3 p_inv_dir, vec3 p_bmin, vec3 p_bmax, out float o_tmin, out float o_tmax) {
+	vec3 t0 = (p_bmin - p_origin) * p_inv_dir;
+	vec3 t1 = (p_bmax - p_origin) * p_inv_dir;
+	vec3 tmin_v = min(t0, t1);
+	vec3 tmax_v = max(t0, t1);
+	o_tmin = max(max(tmin_v.x, tmin_v.y), tmin_v.z);
+	o_tmax = min(min(tmax_v.x, tmax_v.y), tmax_v.z);
+	return o_tmax >= max(o_tmin, 0.0);
+}

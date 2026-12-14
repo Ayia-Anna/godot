@@ -31,9 +31,11 @@
 #pragma once
 
 #include "servers/rendering/renderer_rd/environment/ayionphos_gi_radiance_cache.h"
+#include "servers/rendering/renderer_rd/environment/ayionphos_gi_world_baked.h"
 #include "servers/rendering/renderer_rd/environment/ayionphos_gi_world_live.h"
 #include "servers/rendering/renderer_rd/environment/gi.h"
 #include "servers/rendering/renderer_rd/environment/sky.h"
+#include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_baked_trace.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_compact_traces.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_hiz_downsample.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_integrate.glsl.gen.h"
@@ -82,6 +84,12 @@ public:
 		COMPACT_MODE_RAYS,
 		COMPACT_MODE_SETUP_INDIRECT,
 		COMPACT_MODE_MAX,
+	};
+
+	enum BakedTraceMode {
+		BAKED_TRACE_FINAL,
+		BAKED_TRACE_HYBRID_PREPASS,
+		BAKED_TRACE_MAX,
 	};
 
 	struct WorldTraceUBO {
@@ -247,7 +255,7 @@ public:
 
 		// GPU-driven buffers
 		RID adaptive_probe_buf;
-		RID compacted_count_buf;
+		RID compacted_count_buf[2];
 		RID compacted_rays_buf;
 		uint32_t max_compacted_rays = 0;
 		RID indirect_args_buf;
@@ -300,6 +308,10 @@ private:
 		RID world_trace_version;
 		RID world_trace_pipeline;
 
+		AyionphosBakedTraceShaderRD baked_trace;
+		RID baked_trace_version;
+		RID baked_trace_pipelines[BAKED_TRACE_MAX];
+
 		AyionphosProbeFilterShaderRD probe_filter;
 		RID probe_filter_version;
 		RID probe_filter_pipeline;
@@ -318,6 +330,7 @@ private:
 	} shaders;
 
 	AyionphosGIWorldLive world_live;
+	AyionphosGIWorldBaked world_baked;
 	AyionphosGIRadianceCache radiance_cache;
 
 	static QualityConfig _get_quality_config(RSE::EnvironmentAyionphosGIQuality p_quality);
@@ -332,6 +345,28 @@ public:
 
 	void set_debug_mode(RSE::EnvironmentAyionphosGIDebugMode p_mode);
 	RSE::EnvironmentAyionphosGIDebugMode get_debug_mode() const { return debug_mode; }
+
+	// Tier 2 Semi-Baked Volume management
+	RID volume_create() { return world_baked.volume_create(); }
+	void volume_allocate_data(
+			RID p_volume,
+			const AABB &p_local_bounds,
+			const Vector3i &p_grid_size,
+			const Vector3i &p_brick_grid_size,
+			const Vector3i &p_atlas_bricks,
+			float p_voxel_size,
+			const PackedByteArray &p_indirection_data,
+			const PackedByteArray &p_coarse_sdf_data,
+			const PackedByteArray &p_sdf_atlas_data,
+			const PackedByteArray &p_surface_voxels_data) {
+		world_baked.volume_allocate_data(
+				p_volume, p_local_bounds, p_grid_size, p_brick_grid_size, p_atlas_bricks, p_voxel_size,
+				p_indirection_data, p_coarse_sdf_data, p_sdf_atlas_data, p_surface_voxels_data);
+	}
+	void volume_set_transform(RID p_volume, const Transform3D &p_transform) { world_baked.volume_set_transform(p_volume, p_transform); }
+	void volume_set_enabled(RID p_volume, bool p_enabled) { world_baked.volume_set_enabled(p_volume, p_enabled); }
+	void volume_free(RID p_volume) { world_baked.volume_free(p_volume); }
+	bool owns_volume(RID p_volume) const { return world_baked.owns_volume(p_volume); }
 
 	void process(
 			Ref<RenderSceneBuffersRD> p_render_buffers,

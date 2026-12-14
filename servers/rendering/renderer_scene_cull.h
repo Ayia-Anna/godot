@@ -1382,6 +1382,12 @@ public:
 	PASS1(environment_set_ayionphos_gi_quality, RSE::EnvironmentAyionphosGIQuality)
 	PASS1(environment_set_ayionphos_gi_debug_mode, RSE::EnvironmentAyionphosGIDebugMode)
 
+	PASS0R(RID, ayionphos_gi_volume_create)
+	PASS10(ayionphos_gi_volume_allocate_data, RID, const AABB &, const Vector3i &, const Vector3i &, const Vector3i &, float, const PackedByteArray &, const PackedByteArray &, const PackedByteArray &, const PackedByteArray &)
+	PASS2(ayionphos_gi_volume_set_transform, RID, const Transform3D &)
+	PASS2(ayionphos_gi_volume_set_enabled, RID, bool)
+	PASS1(ayionphos_gi_volume_free, RID)
+
 	// Adjustment
 	PASS7(environment_set_adjustment, RID, bool, float, float, float, bool, RID)
 

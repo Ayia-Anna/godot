@@ -136,32 +136,11 @@ void main() {
 	vec2 ray_oct_uv = (vec2(texel_coord) + 0.5) / float(trace_res);
 	vec3 ray_dir = ay_oct_to_unit_vec(ray_oct_uv);
 
-	bool relax_angle = my_moving || is_dynamic || ((ay_frame.flags & AY_FLAG_RESET_HISTORY) != 0u);
-
-	vec3 total_rad = self_rad.rgb;
-	float total_w = 1.0;
-
-	// Full 3x3 spatial filter with contact-shadow angle clamping to eliminate probe blotches cleanly
-	gather_neighbor_ray(screen_tile_coord + ivec2(-1, 0), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, relax_angle, total_rad, total_w);
-	gather_neighbor_ray(screen_tile_coord + ivec2(1, 0), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, relax_angle, total_rad, total_w);
-	gather_neighbor_ray(screen_tile_coord + ivec2(0, -1), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, relax_angle, total_rad, total_w);
-	gather_neighbor_ray(screen_tile_coord + ivec2(0, 1), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, relax_angle, total_rad, total_w);
-	gather_neighbor_ray(screen_tile_coord + ivec2(-1, -1), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, relax_angle, total_rad, total_w);
-	gather_neighbor_ray(screen_tile_coord + ivec2(1, -1), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, relax_angle, total_rad, total_w);
-	gather_neighbor_ray(screen_tile_coord + ivec2(-1, 1), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, relax_angle, total_rad, total_w);
-	gather_neighbor_ray(screen_tile_coord + ivec2(1, 1), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, relax_angle, total_rad, total_w);
-
-	// Expand to outer cross when moving or history reset
-	if (relax_angle) {
-		gather_neighbor_ray(screen_tile_coord + ivec2(-2, 0), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, true, total_rad, total_w);
-		gather_neighbor_ray(screen_tile_coord + ivec2(2, 0), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, true, total_rad, total_w);
-		gather_neighbor_ray(screen_tile_coord + ivec2(0, -2), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, true, total_rad, total_w);
-		gather_neighbor_ray(screen_tile_coord + ivec2(0, 2), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, true, total_rad, total_w);
-	}
-
-	vec3 filtered = total_rad / max(total_w, 1e-4);
-
-	// 2x2 depth-validated bilinear temporal accumulation at probe level (pass 0 only, UE 5.9 Lumen pattern)
+	// Check previous-frame probe history FIRST so newly disoccluded probes (camera rotation at screen edge!)
+	// immediately trigger UE 5.9-style strong 12-neighbor spatial filtering instead of showing transient blotches.
+	vec3 hist_rad_sum = vec3(0.0);
+	float hist_w_sum = 0.0;
+	bool has_valid_history = false;
 	if (params.pass_index == 0u && params.temporal_weight > 0.001 && !is_dynamic && (ay_frame.flags & AY_FLAG_RESET_HISTORY) == 0u) {
 		vec4 prev_clip = ay_frame.prev_world_to_clip * vec4(world_pos, 1.0);
 		if (prev_clip.w > 1e-5) {
@@ -172,8 +151,6 @@ void main() {
 				ivec2 prev_tile00 = clamp(ivec2(floor(prev_tile_f)), ivec2(0), max(ay_frame.probe_grid_size - ivec2(2), ivec2(0)));
 				vec2 bil = clamp(prev_tile_f - vec2(prev_tile00), vec2(0.0), vec2(1.0));
 
-				vec3 hist_rad_sum = vec3(0.0);
-				float hist_w_sum = 0.0;
 				for (int dy = 0; dy < 2; dy++) {
 					for (int dx = 0; dx < 2; dx++) {
 						ivec2 pt = clamp(prev_tile00 + ivec2(dx, dy), ivec2(0), ay_frame.probe_grid_size - ivec2(1));
@@ -194,13 +171,45 @@ void main() {
 						}
 					}
 				}
-				if (hist_w_sum > 1e-4) {
-					vec3 prev_col = hist_rad_sum / hist_w_sum;
-					float tw = my_moving ? (params.temporal_weight * 0.30) : params.temporal_weight;
-					filtered = mix(filtered, prev_col, tw);
-				}
+				has_valid_history = (hist_w_sum > 1e-4);
 			}
 		}
+	}
+
+	bool b_disoccluded = (params.pass_index == 0u) && !has_valid_history;
+	bool relax_angle = my_moving || is_dynamic || b_disoccluded || ((ay_frame.flags & AY_FLAG_RESET_HISTORY) != 0u);
+
+	vec3 total_rad = self_rad.rgb;
+	float total_w = 1.0;
+
+	// Full 3x3 spatial filter with contact-shadow angle clamping to eliminate probe blotches cleanly
+	gather_neighbor_ray(screen_tile_coord + ivec2(-1, 0), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, relax_angle, total_rad, total_w);
+	gather_neighbor_ray(screen_tile_coord + ivec2(1, 0), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, relax_angle, total_rad, total_w);
+	gather_neighbor_ray(screen_tile_coord + ivec2(0, -1), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, relax_angle, total_rad, total_w);
+	gather_neighbor_ray(screen_tile_coord + ivec2(0, 1), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, relax_angle, total_rad, total_w);
+	gather_neighbor_ray(screen_tile_coord + ivec2(-1, -1), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, relax_angle, total_rad, total_w);
+	gather_neighbor_ray(screen_tile_coord + ivec2(1, -1), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, relax_angle, total_rad, total_w);
+	gather_neighbor_ray(screen_tile_coord + ivec2(-1, 1), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, relax_angle, total_rad, total_w);
+	gather_neighbor_ray(screen_tile_coord + ivec2(1, 1), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, relax_angle, total_rad, total_w);
+
+	// Expand to outer cross + 2-ring diagonals when disoccluded, moving, or history reset
+	if (relax_angle) {
+		gather_neighbor_ray(screen_tile_coord + ivec2(-2, 0), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, true, total_rad, total_w);
+		gather_neighbor_ray(screen_tile_coord + ivec2(2, 0), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, true, total_rad, total_w);
+		gather_neighbor_ray(screen_tile_coord + ivec2(0, -2), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, true, total_rad, total_w);
+		gather_neighbor_ray(screen_tile_coord + ivec2(0, 2), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, true, total_rad, total_w);
+		gather_neighbor_ray(screen_tile_coord + ivec2(-2, -1), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, true, total_rad, total_w);
+		gather_neighbor_ray(screen_tile_coord + ivec2(2, 1), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, true, total_rad, total_w);
+		gather_neighbor_ray(screen_tile_coord + ivec2(-1, 2), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, true, total_rad, total_w);
+		gather_neighbor_ray(screen_tile_coord + ivec2(1, -2), texel_coord, world_pos, ray_dir, scene_depth, my_hit_dist, true, total_rad, total_w);
+	}
+
+	vec3 filtered = total_rad / max(total_w, 1e-4);
+
+	if (has_valid_history) {
+		vec3 prev_col = hist_rad_sum / hist_w_sum;
+		float tw = my_moving ? (params.temporal_weight * 0.30) : params.temporal_weight;
+		filtered = mix(filtered, prev_col, tw);
 	}
 
 	imageStore(dst_filtered_radiance, global_coord, vec4(filtered, my_moving ? 1.0 : 0.75));

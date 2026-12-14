@@ -111,6 +111,26 @@ void RendererSceneRenderRD::environment_set_ayionphos_gi_debug_mode(RSE::Environ
 	ayionphos_gi.set_debug_mode(p_debug_mode);
 }
 
+RID RendererSceneRenderRD::ayionphos_gi_volume_create() {
+	return ayionphos_gi.volume_create();
+}
+
+void RendererSceneRenderRD::ayionphos_gi_volume_allocate_data(RID p_volume, const AABB &p_local_bounds, const Vector3i &p_grid_size, const Vector3i &p_brick_grid_size, const Vector3i &p_atlas_bricks, float p_voxel_size, const PackedByteArray &p_indirection_data, const PackedByteArray &p_coarse_sdf_data, const PackedByteArray &p_sdf_atlas_data, const PackedByteArray &p_surface_voxels_data) {
+	ayionphos_gi.volume_allocate_data(p_volume, p_local_bounds, p_grid_size, p_brick_grid_size, p_atlas_bricks, p_voxel_size, p_indirection_data, p_coarse_sdf_data, p_sdf_atlas_data, p_surface_voxels_data);
+}
+
+void RendererSceneRenderRD::ayionphos_gi_volume_set_transform(RID p_volume, const Transform3D &p_transform) {
+	ayionphos_gi.volume_set_transform(p_volume, p_transform);
+}
+
+void RendererSceneRenderRD::ayionphos_gi_volume_set_enabled(RID p_volume, bool p_enabled) {
+	ayionphos_gi.volume_set_enabled(p_volume, p_enabled);
+}
+
+void RendererSceneRenderRD::ayionphos_gi_volume_free(RID p_volume) {
+	ayionphos_gi.volume_free(p_volume);
+}
+
 Ref<Image> RendererSceneRenderRD::environment_bake_panorama(RID p_env, bool p_bake_irradiance, const Size2i &p_size) {
 	ERR_FAIL_COND_V(p_env.is_null(), Ref<Image>());
 

@@ -269,6 +269,12 @@ public:
 	virtual void environment_set_ayionphos_gi_quality(RSE::EnvironmentAyionphosGIQuality p_quality) = 0;
 	virtual void environment_set_ayionphos_gi_debug_mode(RSE::EnvironmentAyionphosGIDebugMode p_debug_mode) = 0;
 
+	virtual RID ayionphos_gi_volume_create() = 0;
+	virtual void ayionphos_gi_volume_allocate_data(RID p_volume, const AABB &p_local_bounds, const Vector3i &p_grid_size, const Vector3i &p_brick_grid_size, const Vector3i &p_atlas_bricks, float p_voxel_size, const PackedByteArray &p_indirection_data, const PackedByteArray &p_coarse_sdf_data, const PackedByteArray &p_sdf_atlas_data, const PackedByteArray &p_surface_voxels_data) = 0;
+	virtual void ayionphos_gi_volume_set_transform(RID p_volume, const Transform3D &p_transform) = 0;
+	virtual void ayionphos_gi_volume_set_enabled(RID p_volume, bool p_enabled) = 0;
+	virtual void ayionphos_gi_volume_free(RID p_volume) = 0;
+
 	// Adjustment
 	void environment_set_adjustment(RID p_env, bool p_enable, float p_brightness, float p_contrast, float p_saturation, bool p_use_1d_color_correction, RID p_color_correction);
 	bool environment_get_adjustments_enabled(RID p_env) const;

@@ -79,3 +79,24 @@ ivec2 ay_rc_probe_depth_texel(uint p_pool_idx, vec3 p_dir) {
 	ivec2 local = clamp(ivec2(floor(oct_uv * float(AY_RC_PROBE_RES))), ivec2(0), ivec2(int(AY_RC_PROBE_RES) - 1));
 	return probe_xy * int(AY_RC_PROBE_RES) + local;
 }
+
+// UE 5.9 LumenRadianceCacheInterpolation.ush (L359-366) analytical sphere parallax + solid-angle energy correction.
+// Eliminates 8x8 depth-texel parallax aliasing and cancels grid-like brightness modulation across RC probes.
+void ay_rc_sphere_parallax(
+		vec3 p_query_pos,
+		vec3 p_ray_dir,
+		vec3 p_rc_pos,
+		float p_reproj_radius,
+		out vec3 o_sample_dir,
+		out float o_correction_factor) {
+	vec3 oc = p_query_pos - p_rc_pos;
+	float b = dot(oc, p_ray_dir);
+	float c = dot(oc, oc) - p_reproj_radius * p_reproj_radius;
+	float disc = max(b * b - c, 0.0);
+	float t = max(-b + sqrt(disc), p_reproj_radius * 0.25);
+	vec3 reproj_vec = (p_query_pos + p_ray_dir * t) - p_rc_pos;
+	float rlen = length(reproj_vec);
+	o_sample_dir = (rlen > 1e-4) ? (reproj_vec / rlen) : p_ray_dir;
+	float denom = p_reproj_radius * dot(reproj_vec, p_ray_dir);
+	o_correction_factor = (denom > 1e-4) ? clamp((t * t) / denom, 0.5, 2.0) : 1.0;
+}

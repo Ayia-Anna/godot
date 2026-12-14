@@ -152,10 +152,8 @@ void main() {
 	float inv_grid = 1.0 / world_trace.grid_size;
 	float cell0 = 1.0 / max(world_trace.cascade_offset_tocell[0].w, 1e-4);
 
-	// Pullback start: keep normal + ray bias compact (~8-10cm) so rays at beam/roof junctions
-	// never punch straight through thin slanted roofs into outdoor sky.
-	float start_t = max(cell0 * 0.25, last_vis_dist - cell0 * 0.65);
-	vec3 origin_world = probe_world_pos + probe_normal * (cell0 * 0.45) + ray_dir * start_t;
+	float start_t = max(cell0 * 0.30, last_vis_dist - cell0 * 0.65);
+	vec3 origin_world = probe_world_pos + probe_normal * (cell0 * 0.65) + ray_dir * start_t;
 
 	vec3 ray_pos = vec3(origin_world.x, origin_world.y * world_trace.y_mult, origin_world.z);
 	vec3 ray_dir_scaled = normalize(vec3(ray_dir.x, ray_dir.y * world_trace.y_mult, ray_dir.z));
@@ -193,6 +191,9 @@ void main() {
 	float max_remain = max(trace_cutoff - start_t, 0.0);
 	float traveled = start_t;
 	bool b_hit = false;
+	// UE 5.9 GlobalDistanceFieldUtils.ush (L166-176): track MaxDistance along the ray so surface expansion
+	// ramps smoothly from 0 at the starting surface up to 0.25 voxels in open air (zero slanted-roof self-hit!).
+	float max_sdf_seen = (start_t >= cell0 * 0.85) ? 1.0 : 0.0;
 	uint hit_cascade = 0u;
 	vec3 hit_uvw = vec3(0.0);
 	uint last_cascade = 0u;
@@ -226,14 +227,21 @@ void main() {
 			last_uvw = uvw;
 			last_dist = dist;
 
-			// 0.22 threshold + tight 0.18 min step within 2m prevents tunneling through thin slanted roofs;
-			// relax min step beyond 2m so long interior rays never exhaust max_steps and leak sky.
 			float cur_traveled = traveled + advance / to_cell;
-			if (dist < 0.22 && cur_traveled >= cell0 * 0.55) {
+			max_sdf_seen = max(max_sdf_seen, dist);
+			// Continuous UE 5.9 ExpandSurfaceAmount: 0 near starting surface, smoothly reaches 0.25 voxels in open air.
+			// Also require clearing the starting voxel staircase (max_sdf_seen >= 0.15) or traveling > 1.25 voxels so
+			// 45-deg slanted roofs never self-intersect their own voxel corners.
+			const float expand_dist = 0.25;
+			float expand_time = max(max_sdf_seen, max(cur_traveled * to_cell - 0.75, 0.0));
+			float expand_amount = expand_dist * clamp(expand_time / (2.0 * expand_dist), 0.0, 1.0);
+			bool cleared_start = (max_sdf_seen >= 0.15) || (cur_traveled >= cell0 * 1.25);
+
+			if (dist < expand_amount && cur_traveled >= cell0 * 0.40 && cleared_start) {
 				b_hit = true;
 				hit_cascade = c;
 				hit_uvw = uvw;
-				traveled = cur_traveled;
+				traveled = max(cur_traveled + (dist - expand_amount) / to_cell, 0.0);
 				break;
 			}
 			float min_step = (cur_traveled < 2.0) ? 0.18 : 0.45;
@@ -292,20 +300,48 @@ void main() {
 					tw = max(tw, 1e-4);
 
 					vec3 rc_pos = ay_rc_cell_world_pos(rc, rc_clip, wc);
-					ivec2 depth_px = ay_rc_probe_depth_texel(raw, ray_dir);
-					float approx_hit_dist = max(texelFetch(sampler2D(rc_depth_atlas, point_sampler), depth_px, 0).r, rc_spacing * 0.5);
-					vec3 hit_pt_est = probe_world_pos + ray_dir * approx_hit_dist;
-					vec3 parallax_vec = hit_pt_est - rc_pos;
-					float plen = length(parallax_vec);
-					vec3 sample_dir = (plen > 1e-3) ? (parallax_vec / plen) : ray_dir;
+					// UE 5.9 analytical sphere parallax + solid-angle correction (smooth, zero 8x8 depth-texel aliasing)
+					float reproj_radius = max(rc.clipmap_spacing[rc_clip].z * 1.5, rc_spacing * 2.5);
+					vec3 sample_dir;
+					float solid_angle_corr;
+					ay_rc_sphere_parallax(probe_world_pos, ray_dir, rc_pos, reproj_radius, sample_dir, solid_angle_corr);
 
 					vec2 rc_uv = ay_rc_probe_oct_border_uv(raw, sample_dir);
 					vec4 rc_val = textureLod(sampler2D(rc_radiance_atlas, linear_sampler), rc_uv, 0.0);
+					rc_val.rgb *= solid_angle_corr;
+					float approx_hit_dist = max(texelFetch(sampler2D(rc_depth_atlas, point_sampler), ay_rc_probe_depth_texel(raw, sample_dir), 0).r, rc_spacing * 0.5);
 
-					// Strictly reject probes sitting behind the surface plane (e.g. outside an enclosed wall) to prevent sky/light leaking
+					// Reject probes behind our surface plane OR separated by a perpendicular corner wall!
 					float plane_bias = dot(rc_pos - probe_world_pos, probe_normal);
 					float normal_w = max(smoothstep(-0.02, 0.12, plane_bias), 0.0001);
-					float w = tw * normal_w;
+
+					// 1) Direct 2-tap SDF segment occlusion check along [probe -> rc_pos] (catches 90-deg concave corners!)
+					float vis_w = 1.0;
+					vec3 seg_start = probe_world_pos + probe_normal * (cell0 * 0.65);
+					vec3 c0_off = world_trace.cascade_offset_tocell[0].xyz;
+					float c0_to_cell = world_trace.cascade_offset_tocell[0].w;
+					for (int s = 0; s < 2; s++) {
+						vec3 sp = mix(seg_start, rc_pos, (s == 0) ? 0.35 : 0.68);
+						vec3 sp_scaled = vec3(sp.x, sp.y * world_trace.y_mult, sp.z);
+						vec3 gpos = (sp_scaled - c0_off) * c0_to_cell;
+						if (all(greaterThanEqual(gpos, vec3(0.5))) && all(lessThan(gpos, vec3(world_trace.grid_size - 0.5)))) {
+							float sd = sample_sdf(0u, gpos * inv_grid) * 255.0 - 1.0;
+							if (sd < 0.25) {
+								vis_w = 0.0001;
+							}
+						}
+					}
+
+					// 2) UE 5.9-style probe depth mutual visibility check (catches walls outside Cascade 0 too)
+					vec3 rc_to_probe = seg_start - rc_pos;
+					float d_rc_probe = length(rc_to_probe);
+					if (d_rc_probe > 0.15 && vis_w > 0.01) {
+						vec3 dir_to_probe = rc_to_probe / d_rc_probe;
+						float probe_vis = texelFetch(sampler2D(rc_depth_atlas, point_sampler), ay_rc_probe_depth_texel(raw, dir_to_probe), 0).r;
+						vis_w *= max(smoothstep(d_rc_probe * 0.55, d_rc_probe * 0.90, probe_vis), 0.001);
+					}
+
+					float w = tw * normal_w * vis_w;
 
 					rc_accum += rc_val * w;
 					dist_accum += approx_hit_dist * w;

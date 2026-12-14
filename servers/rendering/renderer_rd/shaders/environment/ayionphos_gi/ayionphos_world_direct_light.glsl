@@ -251,9 +251,19 @@ uint find_nearest_rc_probe(vec3 p_world_pos, vec3 p_face_normal) {
 					}
 					uint raw = rc_indirection.pool_idx[ay_rc_toroidal_cell_index(c, wc)];
 					if (ay_rc_is_probe_ready(raw)) {
-						vec3 d = ay_rc_cell_world_pos(rc, c, wc) - p_world_pos;
+						vec3 rc_pos = ay_rc_cell_world_pos(rc, c, wc);
+						vec3 d = rc_pos - p_world_pos;
 						float side = dot(d, p_face_normal);
 						float score = dot(d, d) + ((side < -0.05) ? 64.0 : 0.0);
+						// Also penalize RC probes separated by a perpendicular 90-degree wall in Cascade 0 SDF
+						vec3 mid_p = mix(p_world_pos, rc_pos, 0.5);
+						vec3 mid_g = (vec3(mid_p.x, mid_p.y * wdata.y_mult, mid_p.z) - wdata.cascade_offset_tocell[0].xyz) * wdata.cascade_offset_tocell[0].w;
+						if (all(greaterThanEqual(mid_g, vec3(0.5))) && all(lessThan(mid_g, vec3(wdata.grid_size - 0.5)))) {
+							float sd = sample_sdf_cascade(0u, mid_g / wdata.grid_size) * 255.0 - 1.0;
+							if (sd < 0.25) {
+								score += 128.0;
+							}
+						}
 						if (score < best_score) {
 							best_score = score;
 							best_pidx = raw;

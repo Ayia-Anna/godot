@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "servers/rendering/renderer_rd/environment/ayionphos_gi_world_baked.h"
 #include "servers/rendering/renderer_rd/environment/gi.h"
 #include "servers/rendering/renderer_rd/shaders/environment/ayionphos_gi/ayionphos_radiance_cache.glsl.gen.h"
 
@@ -57,6 +58,8 @@ public:
 		MODE_SETUP_INDIRECT,
 		MODE_TRACE_AND_FILTER,
 		MODE_COMMIT_BORDER,
+		MODE_TRACE_BAKED,
+		MODE_TRACE_BAKED_HYBRID,
 		MODE_MAX,
 	};
 
@@ -116,6 +119,7 @@ public:
 			RD::ComputeListID p_cl,
 			State &r_state,
 			Ref<GI::SDFGI> p_live_world,
+			const AyionphosGIWorldBaked::BakedVolume *p_baked_vol,
 			RID p_world_trace_ubo,
 			RID p_linear_sampler,
 			RID p_point_sampler);

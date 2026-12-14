@@ -377,7 +377,9 @@ void main() {
 	if (!b_hit) {
 		if ((ay_frame.flags & AY_FLAG_HAS_WORLD_SCENE) != 0u) {
 			float last_vis_dist = 0.0;
-			if (!rejected_at_edge && last_vis_uvz.z > 0.0) {
+			// Match UE 5.9 LumenScreenProbeTracing.usf (bWriteDepthOnMiss = !bUncertain):
+			// Do not advance start distance past thin uncertain screen geometry so World Trace can still hit it.
+			if (!rejected_at_edge && !b_uncertain && last_vis_uvz.z > 0.0) {
 				vec3 last_vis_world = ay_reconstruct_world_pos(last_vis_uvz.xy, last_vis_uvz.z);
 				last_vis_dist = clamp(length(last_vis_world - probe_world_pos), 0.0, ay_frame.max_screen_trace_dist);
 			}
