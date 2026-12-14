@@ -91,7 +91,7 @@ private:
 
 	AyionphosWorldDirectLightShaderRD direct_light_shader;
 	RID direct_light_version;
-	RID direct_light_pipeline;
+	RID direct_light_pipelines[2];
 
 	RID world_light_ubo;
 	RID pos_lights_ssbo;
@@ -100,6 +100,7 @@ private:
 
 public:
 	void init(bool p_use_octmap_array);
+	void ensure_initialized() { _ensure_initialized(); }
 	void free();
 
 	// Updates direct lighting (real CSM shadows + Omni/Spot) and Radiance Cache infinite multi-bounce across all live cascades.

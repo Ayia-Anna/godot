@@ -120,6 +120,7 @@ private:
 
 public:
 	void init(bool p_use_octmap_array);
+	void ensure_initialized() { _ensure_initialized(); }
 	void free();
 
 	RID volume_create();

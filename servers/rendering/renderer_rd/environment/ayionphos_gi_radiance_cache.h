@@ -105,6 +105,7 @@ private:
 
 public:
 	void init();
+	void ensure_initialized() { _ensure_initialized(); }
 	void free();
 
 	void ensure_state(State &r_state);

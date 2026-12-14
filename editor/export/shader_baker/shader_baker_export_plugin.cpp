@@ -607,6 +607,9 @@ struct ShaderBakerAdvancedMarker {
 
 static const ShaderBakerAdvancedMarker shader_baker_advanced_markers[] = {
 	{ "sdfgi_enabled", "SDFGI (Environment.sdfgi_enabled)" },
+	{ "ayionphos_gi_enabled", "AyionphosGI (Environment.ayionphos_gi_enabled)" },
+	{ "AyionphosGIVolume", "AyionphosGIVolume" },
+	{ "environment_set_ayionphos_gi", "AyionphosGI (RenderingServer.environment_set_ayionphos_gi())" },
 	{ "use_taa", "TAA (use_taa)" },
 	{ "FSR2", "FSR 2 upscaling" },
 	{ "METALFX_TEMPORAL", "MetalFX temporal upscaling" },

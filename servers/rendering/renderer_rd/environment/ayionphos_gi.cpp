@@ -273,6 +273,14 @@ void AyionphosGI::init(SkyRD *p_sky) {
 	radiance_cache.init();
 	quality = RSE::EnvironmentAyionphosGIQuality(CLAMP(int(GLOBAL_GET("rendering/global_illumination/ayionphos_gi/quality")), 0, RSE::ENV_AYIONPHOS_GI_QUALITY_MAX - 1));
 	debug_mode = RSE::EnvironmentAyionphosGIDebugMode(CLAMP(int(GLOBAL_GET("rendering/global_illumination/ayionphos_gi/debug_mode")), 0, RSE::ENV_AYIONPHOS_GI_DEBUG_MAX - 1));
+	// Register all embedded ShaderRD versions upfront so ShaderBakerExportPlugin bakes 100% of AyionphosGI
+	// variants even during headless CLI exports (WebGPU still defers pipeline compilation until first use).
+	if (RD::get_singleton() != nullptr) {
+		_ensure_initialized();
+		world_live.ensure_initialized();
+		world_baked.ensure_initialized();
+		radiance_cache.ensure_initialized();
+	}
 }
 
 void AyionphosGI::_ensure_initialized() {

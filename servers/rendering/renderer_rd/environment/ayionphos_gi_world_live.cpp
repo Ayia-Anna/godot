@@ -60,16 +60,16 @@ void AyionphosGIWorldLive::_ensure_initialized() {
 
 	Vector<String> modes;
 	modes.push_back("");
+	modes.push_back("\n#define AY_NATIVE_LIGHT_STORAGE\n");
 	String defines;
-	if (native_light_storage) {
-		defines += "\n#define AY_NATIVE_LIGHT_STORAGE\n";
-	}
 	if (use_octmap_array) {
 		defines += "\n#define USE_RADIANCE_OCTMAP_ARRAY\n";
 	}
 	direct_light_shader.initialize(modes, defines);
 	direct_light_version = direct_light_shader.version_create();
-	direct_light_pipeline = RD::get_singleton()->compute_pipeline_create(direct_light_shader.version_get_shader(direct_light_version, 0));
+	for (int i = 0; i < 2; i++) {
+		direct_light_pipelines[i] = RD::get_singleton()->compute_pipeline_create(direct_light_shader.version_get_shader(direct_light_version, i));
+	}
 
 	world_light_ubo = RD::get_singleton()->uniform_buffer_create(sizeof(WorldLightUBO));
 	pos_lights_ssbo = RD::get_singleton()->storage_buffer_create(MAX_POS_LIGHTS * sizeof(PositionalLightGPU));
@@ -287,7 +287,8 @@ void AyionphosGIWorldLive::update_direct_light(
 		RD::get_singleton()->buffer_copy(p_sdfgi->cascades[c].solid_cell_dispatch_buffer_storage, p_sdfgi->cascades[c].solid_cell_dispatch_buffer_call, 0, 0, sizeof(uint32_t) * 4);
 	}
 
-	RID shader = direct_light_shader.version_get_shader(direct_light_version, 0);
+	uint32_t mode = native_light_storage ? 1u : 0u;
+	RID shader = direct_light_shader.version_get_shader(direct_light_version, mode);
 	RID sdf_ids[MAX_CASCADES];
 	for (uint32_t c = 0; c < MAX_CASCADES; c++) {
 		sdf_ids[c] = p_sdfgi->cascades[MIN(c, cascade_count - 1)].sdf_tex;
@@ -330,7 +331,7 @@ void AyionphosGIWorldLive::update_direct_light(
 		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 17, p_linear_mipmap_sampler);
 
 		RD::ComputeListID cl = RD::get_singleton()->compute_list_begin();
-		RD::get_singleton()->compute_list_bind_compute_pipeline(cl, direct_light_pipeline);
+		RD::get_singleton()->compute_list_bind_compute_pipeline(cl, direct_light_pipelines[mode]);
 		RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
 		RD::get_singleton()->compute_list_dispatch_indirect(cl, cas.solid_cell_dispatch_buffer_call, 0);
 		RD::get_singleton()->compute_list_end();
