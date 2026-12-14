@@ -111,8 +111,14 @@ vec3 sample_aniso_radiance(uint p_c, vec3 p_uvw, vec3 p_ray_dir) {
 			sample_sdf(p_c, p_uvw + vec3(0.0, 0.0, eps)) - sample_sdf(p_c, p_uvw - vec3(0.0, 0.0, eps)));
 	float glen = length(grad);
 	vec3 hit_normal = (glen > 1e-4) ? (grad / glen) : (-p_ray_dir);
+	// Keep unsigned SDF gradient in incoming ray hemisphere so mix(hit_normal, -ray_dir) never cancels to 0/NaN
+	if (dot(hit_normal, -p_ray_dir) < 0.0) {
+		hit_normal = -hit_normal;
+	}
 	// Strongly bias evaluation normal toward -ray_dir so thin slanted roofs/walls always sample their interior face
-	vec3 eval_n = normalize(mix(hit_normal, -p_ray_dir, 0.55));
+	vec3 eval_sum = mix(hit_normal, -p_ray_dir, 0.55);
+	float eval_len = length(eval_sum);
+	vec3 eval_n = (eval_len > 1e-4) ? (eval_sum / eval_len) : (-p_ray_dir);
 
 	vec3 hit_light;
 	vec4 aniso0;
@@ -225,7 +231,17 @@ void main() {
 		vec3 tmax = max(t0, t1);
 		float max_advance = min(max_remain * to_cell, min(tmax.x, min(tmax.y, tmax.z)));
 
+		// UE 5.9 LumenReflectionTracing.usf (L747): dither SDF step factor on near-mirror rays to break up stepping bands
+		float step_factor = 0.90;
+		if (b_skip_rc) {
+			vec2 nc = vec2(trace_buf_coord) + float(ay_frame.frame_index & 7u) * vec2(5.588238, 5.588238);
+			float ign = fract(52.9829189 * fract(dot(nc, vec2(0.06711056, 0.00583715))));
+			step_factor = 0.88 * mix(0.92, 1.0 / 0.92, ign);
+		}
+
 		float advance = 0.0;
+		float prev_advance = 0.0;
+		bool has_prev_adv = false;
 		while (advance < max_advance && total_steps < max_steps) {
 			vec3 cur = pos + ray_dir_scaled * advance;
 			vec3 uvw = cur * inv_grid;
@@ -248,12 +264,26 @@ void main() {
 			if (dist < expand_amount && cur_traveled >= cell0 * 0.40 && cleared_start) {
 				b_hit = true;
 				hit_cascade = c;
-				hit_uvw = uvw;
-				traveled = max(cur_traveled + (dist - expand_amount) / to_cell, 0.0);
+				float lo_a = has_prev_adv ? prev_advance : max(advance - 0.5, 0.0);
+				float hi_a = advance;
+				for (int ref_i = 0; ref_i < 2; ref_i++) {
+					float mid_a = 0.5 * (lo_a + hi_a);
+					vec3 mid_uvw = (pos + ray_dir_scaled * mid_a) * inv_grid;
+					float mid_d = sample_sdf(c, mid_uvw) * 255.0 - 1.0;
+					if (mid_d < expand_amount) {
+						hi_a = mid_a;
+					} else {
+						lo_a = mid_a;
+					}
+				}
+				hit_uvw = (pos + ray_dir_scaled * hi_a) * inv_grid;
+				traveled = max(traveled + hi_a / to_cell, 0.0);
 				break;
 			}
-			float min_step = (cur_traveled < 2.0) ? 0.18 : 0.45;
-			advance += max(dist * 0.90, min_step);
+			prev_advance = advance;
+			has_prev_adv = true;
+			float min_step = b_skip_rc ? 0.20 : ((cur_traveled < 2.0) ? 0.18 : 0.42);
+			advance += max(dist * step_factor, min_step);
 		}
 
 		if (!b_hit) {

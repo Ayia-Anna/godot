@@ -107,16 +107,45 @@ vec3 sample_baked_aniso_radiance(uint p_bid, vec3 p_grid_pos, ivec3 p_bcell, vec
 					textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw - vec3(0.0, 0.0, eps.z), 0.0).r);
 	float glen = length(grad);
 	vec3 hit_normal = (glen > 1e-4) ? (grad / glen) : (-p_local_ray_dir);
-	vec3 eval_n = normalize(mix(hit_normal, -p_local_ray_dir, 0.50));
+	// Unsigned narrow-band SDF flips gradient sign if a hit lands across d=0; keep normal in incoming hemisphere
+	// so mix(hit_normal, -ray_dir, 0.5) never cancels to zero/NaN and creates concentric black bands.
+	if (dot(hit_normal, -p_local_ray_dir) < 0.0) {
+		hit_normal = -hit_normal;
+	}
+	vec3 eval_sum = mix(hit_normal, -p_local_ray_dir, 0.50);
+	float eval_len = length(eval_sum);
+	vec3 eval_n = (eval_len > 1e-4) ? (eval_sum / eval_len) : (-p_local_ray_dir);
 
-	vec3 hit_light = textureLod(sampler3D(baked_light_atlas, linear_sampler), uvw, 0.0).rgb;
+	vec4 hit_light = textureLod(sampler3D(baked_light_atlas, linear_sampler), uvw, 0.0);
 	vec4 aniso0 = textureLod(sampler3D(baked_aniso0_atlas, linear_sampler), uvw, 0.0);
 	vec2 aniso1 = textureLod(sampler3D(baked_aniso1_atlas, linear_sampler), uvw, 0.0).rg;
 
+	// If the front-side hit landed slightly outside the 1-voxel dilation shell, step 0.5 voxels inward toward the surface
+	if (hit_light.a < 0.05) {
+		vec3 nudge_gpos = clamp(p_grid_pos + p_local_ray_dir * 0.5, vec3(0.0), vec3(vol.grid_size.xyz) - vec3(1e-3));
+		ivec3 nudge_bcell = clamp(ivec3(floor(nudge_gpos * 0.25)), ivec3(0), vol.brick_grid_size.xyz - ivec3(1));
+		uint nudge_bid = brick_indirection.brick_ids[ay_baked_brick_linear_index(vol, nudge_bcell)];
+		if (nudge_bid != AY_BAKED_INVALID_BRICK) {
+			vec3 nudge_uvw = ay_baked_voxel_to_atlas_uvw(vol, nudge_bid, nudge_gpos, nudge_bcell);
+			vec4 nl = textureLod(sampler3D(baked_light_atlas, linear_sampler), nudge_uvw, 0.0);
+			if (nl.a > hit_light.a) {
+				hit_light = nl;
+				aniso0 = textureLod(sampler3D(baked_aniso0_atlas, linear_sampler), nudge_uvw, 0.0);
+				aniso1 = textureLod(sampler3D(baked_aniso1_atlas, linear_sampler), nudge_uvw, 0.0).rg;
+			}
+		}
+	}
+
+	// Normalize both light and directional weights by trilinear surface coverage (alpha) to prevent cov^2 air-bleed darkening
+	float cov = hit_light.a;
+	if (cov <= 1e-4) {
+		return vec3(0.0);
+	}
+	float inv_cov = 1.0 / cov;
 	vec3 pos_w = max(eval_n, vec3(0.0));
 	vec3 neg_w = max(-eval_n, vec3(0.0));
-	float aniso_w = dot(pos_w, aniso0.rgb) + dot(neg_w, vec3(aniso0.a, aniso1.rg));
-	return hit_light * aniso_w;
+	float aniso_w = clamp((dot(pos_w, aniso0.rgb) + dot(neg_w, vec3(aniso0.a, aniso1.rg))) * inv_cov, 0.0, 1.0);
+	return (hit_light.rgb * inv_cov) * aniso_w;
 }
 
 void main() {
@@ -200,10 +229,20 @@ void main() {
 		int steps = 0;
 		const int max_steps = 72;
 		float max_sdf_seen = (t_cur >= vox_size * 0.85) ? 1.0 : 0.0;
+		float prev_t = t_cur;
+		bool has_prev = false;
 		float last_d = 10.0;
 		uint last_bid = AY_BAKED_INVALID_BRICK;
 		vec3 last_gpos = vec3(0.0);
 		ivec3 last_bcell = ivec3(0);
+
+		// UE 5.9 LumenReflectionTracing.usf (L747): dither SDF step factor on near-mirror rays to break up stepping bands
+		float step_factor = 0.88;
+		if (b_skip_rc) {
+			vec2 nc = vec2(trace_buf_coord) + float(ay_frame.frame_index & 7u) * vec2(5.588238, 5.588238);
+			float ign = fract(52.9829189 * fract(dot(nc, vec2(0.06711056, 0.00583715))));
+			step_factor = 0.85 * mix(0.92, 1.0 / 0.92, ign);
+		}
 
 		while (t_cur < t_end && steps < max_steps) {
 			vec3 lpos = local_origin + local_dir * t_cur;
@@ -221,6 +260,8 @@ void main() {
 				vec3 coarse_uvw = (gpos * 0.25) * inv_brick_grid;
 				float coarse_vox = textureLod(sampler3D(baked_coarse_sdf, linear_sampler), coarse_uvw, 0.0).r * 32.0 * float(AY_BAKED_BRICK_DIM);
 				max_sdf_seen = max(max_sdf_seen, 2.0);
+				prev_t = t_cur;
+				has_prev = true;
 				t_cur += max(coarse_vox * 0.72, 1.25) * vox_size;
 			} else {
 				vec3 uvw = ay_baked_voxel_to_atlas_uvw(vol, bid, gpos, bcell);
@@ -238,14 +279,44 @@ void main() {
 
 				if (d < expand_amount && t_cur >= vox_size * 0.45 && cleared_start) {
 					b_hit = true;
-					hit_t = max(t_cur + (d - expand_amount) * vox_size, 0.0);
-					hit_bid = bid;
-					hit_gpos = gpos;
-					hit_bcell = bcell;
+					// Refine hit back to the first front-side crossing so we never evaluate behind a 1-voxel surface shell
+					float lo_t = has_prev ? prev_t : max(t_cur - vox_size * 0.5, 0.0);
+					float hi_t = t_cur;
+					for (int ref_i = 0; ref_i < 2; ref_i++) {
+						float mid_t = 0.5 * (lo_t + hi_t);
+						vec3 mid_g = (local_origin + local_dir * mid_t - vol.local_min_voxel.xyz) * inv_vox;
+						if (all(greaterThanEqual(mid_g, vec3(0.0))) && all(lessThan(mid_g, grid_f))) {
+							ivec3 mid_bc = clamp(ivec3(floor(mid_g * 0.25)), ivec3(0), vol.brick_grid_size.xyz - ivec3(1));
+							uint mid_bid = brick_indirection.brick_ids[ay_baked_brick_linear_index(vol, mid_bc)];
+							if (mid_bid != AY_BAKED_INVALID_BRICK) {
+								float mid_d = ay_baked_decode_sdf(textureLod(sampler3D(baked_sdf_atlas, linear_sampler), ay_baked_voxel_to_atlas_uvw(vol, mid_bid, mid_g, mid_bc), 0.0).r);
+								if (mid_d < expand_amount) {
+									hi_t = mid_t;
+								} else {
+									lo_t = mid_t;
+								}
+							} else {
+								lo_t = mid_t;
+							}
+						}
+					}
+					hit_t = max(hi_t, 0.0);
+					hit_gpos = clamp((local_origin + local_dir * hit_t - vol.local_min_voxel.xyz) * inv_vox, vec3(0.0), grid_f - vec3(1e-3));
+					hit_bcell = clamp(ivec3(floor(hit_gpos * 0.25)), ivec3(0), vol.brick_grid_size.xyz - ivec3(1));
+					uint ref_bid = brick_indirection.brick_ids[ay_baked_brick_linear_index(vol, hit_bcell)];
+					if (ref_bid != AY_BAKED_INVALID_BRICK) {
+						hit_bid = ref_bid;
+					} else {
+						hit_bid = bid;
+						hit_gpos = gpos;
+						hit_bcell = bcell;
+					}
 					break;
 				}
-				float min_step = (t_cur < 2.0) ? 0.22 : 0.45;
-				t_cur += max(d * 0.88, min_step) * vox_size;
+				prev_t = t_cur;
+				has_prev = true;
+				float min_step = b_skip_rc ? 0.22 : ((t_cur < 2.0) ? 0.22 : 0.42);
+				t_cur += max(d * step_factor, min_step) * vox_size;
 			}
 		}
 
