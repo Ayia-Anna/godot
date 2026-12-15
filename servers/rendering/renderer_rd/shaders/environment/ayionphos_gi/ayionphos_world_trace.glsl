@@ -180,10 +180,12 @@ void main() {
 	float inv_grid = 1.0 / world_trace.grid_size;
 	float cell0 = 1.0 / max(world_trace.cascade_offset_tocell[0].w, 1e-4);
 
-	// UE 5.9 LumenReflectionTracing.usf (L726, L740): bias ray origin out of starting surface's voxel staircase
-	// and pull back 4 voxels from screen-trace handoff so SDF always starts outside surfaces.
+	// At grazing angles the ray barely moves away from its own surface. At normal
+	// incidence let the forward step supply part of the bias to avoid skipping thin walls.
+	float incidence = clamp(dot(probe_normal, ray_dir), 0.0, 1.0);
+	float normal_bias = b_skip_rc ? 1.15 : 0.75 - 0.30 * incidence;
 	float start_t = max(cell0 * (b_skip_rc ? 0.50 : 0.30), last_vis_dist - cell0 * 4.0);
-	vec3 origin_world = probe_world_pos + probe_normal * (cell0 * (b_skip_rc ? 1.15 : 0.75));
+	vec3 origin_world = probe_world_pos + probe_normal * (cell0 * normal_bias);
 	vec3 start_pos = origin_world + ray_dir * start_t;
 
 	vec3 ray_pos = vec3(start_pos.x, start_pos.y * world_trace.y_mult, start_pos.z);
@@ -207,8 +209,8 @@ void main() {
 	float max_remain = max(ay_frame.max_world_trace_dist - start_t, 0.0);
 	float traveled = start_t;
 	bool b_hit = false;
-	// UE 5.9 GlobalDistanceFieldUtils.ush (L166-176): track MaxDistance along the ray so surface expansion
-	// ramps smoothly from 0 at the starting surface up to 0.25 voxels in open air (zero slanted-roof self-hit!).
+	bool incomplete_trace = false;
+	// Like UE's GlobalDistanceFieldUtils.ush, track clearance to limit expansion near the receiver.
 	float max_sdf_seen = (start_t >= cell0 * 0.85) ? 1.0 : 0.0;
 	uint hit_cascade = 0u;
 	vec3 hit_uvw = vec3(0.0);
@@ -257,10 +259,11 @@ void main() {
 			max_sdf_seen = max(max_sdf_seen, dist);
 			// UE 5.9 LumenReflectionTracing.usf (L743): bExpandSurfaceUsingRayTimeInsteadOfMaxDistance = false.
 			// Require escaping the starting surface's voxel staircase into open air before triggering a hit.
-			const float expand_dist = 0.25;
+			// Ramp up to half a voxel for diffuse rays after leaving the receiver.
+			float expand_dist = b_skip_rc ? 0.25 : mix(0.25, 0.50, smoothstep(0.5, 2.0, cur_traveled * to_cell));
 			float expand_time = b_skip_rc ? max_sdf_seen : max(max_sdf_seen, max(cur_traveled * to_cell - 1.5, 0.0));
 			float expand_amount = expand_dist * clamp(expand_time / (2.0 * expand_dist), 0.0, 1.0);
-			bool cleared_start = (max_sdf_seen >= 0.45) || (cur_traveled >= cell0 * 3.0);
+			bool cleared_start = max_sdf_seen >= 0.45 || cur_traveled >= cell0 * (b_skip_rc ? 3.0 : 1.5);
 
 			if (dist < expand_amount && cur_traveled >= cell0 * 0.40 && cleared_start) {
 				b_hit = true;
@@ -294,6 +297,12 @@ void main() {
 			advance += max(dist * step_factor, min_step);
 		}
 
+		if (!b_skip_rc && !b_hit && !b_reached_rc && total_steps >= max_steps && advance < max_advance) {
+			// The untested part of this cascade cannot establish sky visibility.
+			incomplete_trace = true;
+			traveled += prev_advance / (to_cell * ray_scale);
+			break;
+		}
 		if (!b_hit && !b_reached_rc) {
 			float step_world = max_advance / (to_cell * ray_scale);
 			pos += ray_dir_scaled * max_advance;
@@ -304,7 +313,7 @@ void main() {
 	}
 
 	// Never falsely treat a grazing step-limit timeout inside an enclosed room as outdoor sky!
-	if (!b_hit && total_steps >= max_steps && last_dist < 1.5) {
+	if (!b_hit && !b_reached_rc && (incomplete_trace || (b_skip_rc && total_steps >= max_steps)) && last_dist < 1.5) {
 		b_hit = true;
 		hit_cascade = last_cascade;
 		hit_uvw = last_uvw;
@@ -332,7 +341,8 @@ void main() {
 		hit_dist = rc_distance;
 		b_hit = rc_sky_vis < 0.5;
 	} else {
-		radiance = sample_sky_fallback(ray_dir, sky_mip);
+		float visibility = incomplete_trace ? smoothstep(1.5, 4.0, last_dist) : 1.0;
+		radiance = sample_sky_fallback(ray_dir, sky_mip) * visibility;
 		hit_dist = ay_frame.max_world_trace_dist;
 	}
 
