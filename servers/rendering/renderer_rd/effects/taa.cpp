@@ -33,6 +33,10 @@
 #include "servers/rendering/renderer_rd/effects/copy_effects.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#if defined(DEBUG_ENABLED) && defined(WEB_ENABLED)
+#include "servers/rendering/rendering_server_globals.h"
+#include "servers/rendering/storage/utilities.h"
+#endif
 
 using namespace RendererRD;
 
@@ -118,14 +122,29 @@ void TAA::process(Ref<RenderSceneBuffersRD> p_render_buffers, RD::DataFormat p_f
 		if (!just_allocated) {
 			RID depth_texture = p_render_buffers->get_depth_texture(v);
 			RID taa_temp = p_render_buffers->get_texture_slice(SNAME("taa"), SNAME("temp"), v, 0);
+#if defined(DEBUG_ENABLED) && defined(WEB_ENABLED)
+			RENDER_TIMESTAMP("TAA resolve");
+#endif
 			resolve(internal_texture, taa_temp, depth_texture, velocity_buffer, taa_prev_velocity, taa_history, Size2(internal_size.x, internal_size.y), p_z_near, p_z_far);
+#if defined(DEBUG_ENABLED) && defined(WEB_ENABLED)
+			RENDER_TIMESTAMP("TAA copy result");
+#endif
 			copy_effects->copy_to_rect(taa_temp, internal_texture, Rect2(0, 0, internal_size.x, internal_size.y));
 		}
 
+#if defined(DEBUG_ENABLED) && defined(WEB_ENABLED)
+		RENDER_TIMESTAMP("TAA copy history");
+#endif
 		copy_effects->copy_to_rect(internal_texture, taa_history, Rect2(0, 0, internal_size.x, internal_size.y));
 		// RG16F destination: WebGPU storage texture bindings require exact format match.
+#if defined(DEBUG_ENABLED) && defined(WEB_ENABLED)
+		RENDER_TIMESTAMP("TAA copy velocity");
+#endif
 		copy_effects->copy_to_rect(velocity_buffer, taa_prev_velocity, Rect2(0, 0, target_size.x, target_size.y), false, false, false, false, false, false, true);
 	}
 
+#if defined(DEBUG_ENABLED) && defined(WEB_ENABLED)
+	RENDER_TIMESTAMP("TAA end");
+#endif
 	RD::get_singleton()->draw_command_end_label();
 }

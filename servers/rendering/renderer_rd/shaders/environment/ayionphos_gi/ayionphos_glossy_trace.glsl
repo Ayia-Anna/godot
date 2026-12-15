@@ -13,6 +13,17 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 #include "ayionphos_common_inc.glsl"
 
+#ifdef AY_RAY_STATS
+layout(set = 2, binding = 0, std430) restrict buffer AyRayStats { uint values[]; } ay_stats;
+bool ay_stats_capture() { return (ay_frame.flags & 0x80000000u) != 0u; }
+uint ay_stats_capacity() {
+    uint p = uint(ay_frame.probe_atlas_size.x * ay_frame.probe_atlas_size.y) * ay_frame.probe_trace_res * ay_frame.probe_trace_res;
+    uint g = uint(ay_frame.hiz_size.x * ay_frame.hiz_size.y);
+    return max(p, g);
+}
+#endif
+
+
 struct AyCompactedRay {
 	vec4 origin_dist; // xyz = world_pos, w = last_visible_dist
 	vec4 dir_packed; // xyz = ray_dir, w = uintBitsToFloat((dst_x & 0xFFFF) | ((dst_y & 0xFFFF) << 16))
@@ -631,6 +642,12 @@ void main() {
 				}
 			}
 
+#ifdef AY_RAY_STATS
+			if (ay_stats_capture()) {
+				uint stats_index = uint(trace_coord.y * ay_frame.hiz_size.x + trace_coord.x);
+				ay_stats.values[stats_index] = 1u | (b_hit ? 2u : 0u);
+			}
+#endif
 			imageStore(dst_glossy_radiance, trace_coord, vec4(radiance, 1.0));
 			imageStore(dst_glossy_hit, trace_coord, uvec4(ay_encode_probe_ray_hit(hit_dist, b_hit, b_moving, false), 0u, 0u, 0u));
 		}

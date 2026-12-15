@@ -166,6 +166,10 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 
 	if (print_gpu_profile) {
 		GodotProfileZoneGrouped(_profile_zone, "gpu_profile");
+#if defined(DEBUG_ENABLED) && defined(WEB_ENABLED)
+		// Includes prior queued GPU work and callback scheduling, not just GPU execution.
+		const uint64_t submit_to_done_usec = RD::get_singleton() ? RD::get_singleton()->get_submit_to_done_latency_usec() : 0;
+#endif
 		if (print_frame_profile_ticks_from == 0) {
 			print_frame_profile_ticks_from = OS::get_singleton()->get_ticks_usec();
 		}
@@ -194,6 +198,9 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 		print_frame_profile_frame_count++;
 		if (ticks_elapsed > 1000000) {
 			print_line("GPU PROFILE (total " + rtos(total_time) + "ms): ");
+#if defined(DEBUG_ENABLED) && defined(WEB_ENABLED)
+			print_line("\t-WebGPU submit-to-done EWMA: " + rtos(double(submit_to_done_usec) / 1000.0) + "ms (includes queue and callback scheduling)");
+#endif
 
 			float print_threshold = 0.01;
 			for (const KeyValue<String, float> &E : print_gpu_profile_task_time) {

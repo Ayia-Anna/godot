@@ -12,6 +12,17 @@
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 #include "ayionphos_common_inc.glsl"
+
+#ifdef AY_RAY_STATS
+layout(set = 2, binding = 0, std430) restrict buffer AyRayStats { uint values[]; } ay_stats;
+bool ay_stats_capture() { return (ay_frame.flags & 0x80000000u) != 0u; }
+uint ay_stats_capacity() {
+    uint p = uint(ay_frame.probe_atlas_size.x * ay_frame.probe_atlas_size.y) * ay_frame.probe_trace_res * ay_frame.probe_trace_res;
+    uint g = uint(ay_frame.hiz_size.x * ay_frame.hiz_size.y);
+    return max(p, g);
+}
+#endif
+
 #include "ayionphos_rc_inc.glsl"
 #include "ayionphos_baked_inc.glsl"
 
@@ -207,6 +218,13 @@ void main() {
 	float rc_distance;
 #endif
 
+#ifdef AY_RAY_STATS
+	uint stats_steps = 0u;
+	uint stats_empty = 0u;
+	uint stats_fine = 0u;
+	bool stats_rc_attempt = false;
+	bool stats_limit = false;
+#endif
 	float t_enter = 0.0;
 	float t_exit = 0.0;
 	bool b_hit = false;
@@ -244,6 +262,9 @@ void main() {
 #ifndef MODE_HYBRID_PREPASS
 			if (can_sample_rc && t_cur >= coverage.handoff_distance) {
 				can_sample_rc = false;
+#ifdef AY_RAY_STATS
+				stats_rc_attempt = true;
+#endif
 				b_reached_rc = sample_rc(coverage, probe_world_pos, origin_world, probe_normal, ray_dir, vox_size * 0.85, rc_value, rc_distance);
 				if (b_reached_rc) {
 					break;
@@ -260,8 +281,14 @@ void main() {
 			ivec3 bcell = ay_baked_grid_to_brick_cell(vol, gpos);
 			uint bid = brick_indirection.brick_ids[ay_baked_brick_linear_index(vol, bcell)];
 			steps++;
+#ifdef AY_RAY_STATS
+			stats_steps++;
+#endif
 
 			if (bid == AY_BAKED_INVALID_BRICK) {
+#ifdef AY_RAY_STATS
+				stats_empty++;
+#endif
 				// Empty brick: leap quickly via coarse brick-grid SDF!
 				vec3 coarse_uvw = (gpos * 0.25) * inv_brick_grid;
 				float coarse_vox = textureLod(sampler3D(baked_coarse_sdf, linear_sampler), coarse_uvw, 0.0).r * 32.0 * float(AY_BAKED_BRICK_DIM);
@@ -270,6 +297,9 @@ void main() {
 				has_prev = true;
 				t_cur += max(coarse_vox * 0.72, 1.25) * vox_size;
 			} else {
+#ifdef AY_RAY_STATS
+				stats_fine++;
+#endif
 				vec3 uvw = ay_baked_voxel_to_atlas_uvw(vol, bid, gpos, bcell);
 				float d = ay_baked_decode_sdf(textureLod(sampler3D(baked_sdf_atlas, linear_sampler), uvw, 0.0).r);
 				last_d = d;
@@ -329,6 +359,9 @@ void main() {
 			}
 		}
 
+#ifdef AY_RAY_STATS
+		stats_limit = steps >= max_steps;
+#endif
 #ifndef MODE_HYBRID_PREPASS
 		can_sample_rc = can_sample_rc && t_cur >= t_end;
 #endif
@@ -361,8 +394,18 @@ void main() {
 
 	if (!b_hit && can_sample_rc) {
 		// The ray left the baked volume before the handoff distance.
+#ifdef AY_RAY_STATS
+		stats_rc_attempt = true;
+#endif
 		b_reached_rc = sample_rc(coverage, probe_world_pos, origin_world, probe_normal, ray_dir, vox_size * 0.85, rc_value, rc_distance);
 	}
+#ifdef AY_RAY_STATS
+	if (ay_stats_capture()) {
+		uint outcome = b_hit ? 1u : (b_reached_rc ? 2u : 3u);
+		uint packed = 0x80000000u | min(stats_steps, 127u) | (min(stats_empty, 127u) << 7u) | (min(stats_fine, 127u) << 14u) | (uint(stats_rc_attempt) << 21u) | (uint(b_reached_rc) << 22u) | (uint(stats_limit) << 23u) | (outcome << 24u);
+		ay_stats.values[ay_stats_capacity() + idx] = packed;
+	}
+#endif
 	if (b_hit) {
 		radiance = sample_baked_aniso_radiance(hit_bid, hit_gpos, hit_bcell, local_dir);
 		radiance = ay_clamp_firefly(radiance, ay_frame.max_ray_intensity);

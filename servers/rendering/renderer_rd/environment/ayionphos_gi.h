@@ -286,6 +286,10 @@ public:
 		RID compacted_count_buf[4];
 		RID compacted_rays_buf;
 		uint32_t max_compacted_rays = 0;
+#if defined(DEBUG_ENABLED) && defined(WEB_ENABLED)
+		RID ray_stats_diffuse;
+		RID ray_stats_glossy;
+#endif
 		RID indirect_args_buf;
 		RID frame_ubo;
 		RID world_trace_ubo;
