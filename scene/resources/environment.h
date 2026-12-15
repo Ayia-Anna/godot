@@ -33,6 +33,7 @@
 #include "core/io/resource.h"
 #include "scene/resources/texture.h"
 
+class ImageTexture;
 class Sky;
 
 class Environment : public Resource {
@@ -241,6 +242,44 @@ private:
 	float adjustment_saturation = 1.0;
 	bool use_1d_color_correction = true;
 	Ref<Texture> adjustment_color_correction;
+	int adjustment_temperature_type = 0;
+	float adjustment_temperature_temp = 6500.0;
+	float adjustment_temperature_tint = 0.0;
+	Vector4 adjustment_global_saturation = Vector4(1, 1, 1, 1);
+	Vector4 adjustment_global_contrast = Vector4(1, 1, 1, 1);
+	Vector4 adjustment_global_gamma = Vector4(1, 1, 1, 1);
+	Vector4 adjustment_global_gain = Vector4(1, 1, 1, 1);
+	Vector4 adjustment_global_offset = Vector4(0, 0, 0, 0);
+	Vector4 adjustment_shadows_saturation = Vector4(1, 1, 1, 1);
+	Vector4 adjustment_shadows_contrast = Vector4(1, 1, 1, 1);
+	Vector4 adjustment_shadows_gamma = Vector4(1, 1, 1, 1);
+	Vector4 adjustment_shadows_gain = Vector4(1, 1, 1, 1);
+	Vector4 adjustment_shadows_offset = Vector4(0, 0, 0, 0);
+	float adjustment_shadows_max = 0.09;
+	Vector4 adjustment_midtones_saturation = Vector4(1, 1, 1, 1);
+	Vector4 adjustment_midtones_contrast = Vector4(1, 1, 1, 1);
+	Vector4 adjustment_midtones_gamma = Vector4(1, 1, 1, 1);
+	Vector4 adjustment_midtones_gain = Vector4(1, 1, 1, 1);
+	Vector4 adjustment_midtones_offset = Vector4(0, 0, 0, 0);
+	Vector4 adjustment_highlights_saturation = Vector4(1, 1, 1, 1);
+	Vector4 adjustment_highlights_contrast = Vector4(1, 1, 1, 1);
+	Vector4 adjustment_highlights_gamma = Vector4(1, 1, 1, 1);
+	Vector4 adjustment_highlights_gain = Vector4(1, 1, 1, 1);
+	Vector4 adjustment_highlights_offset = Vector4(0, 0, 0, 0);
+	float adjustment_highlights_min = 0.5;
+	float adjustment_highlights_max = 1.0;
+	bool adjustment_vignette_enabled = false;
+	int adjustment_vignette_type = 0;
+	float adjustment_vignette_intensity = 0.4;
+	Vector2 adjustment_vignette_center = Vector2(0.5, 0.5);
+	Color adjustment_vignette_color = Color(0, 0, 0, 1);
+	Vector2 adjustment_vignette_size = Vector2(1, 1);
+	float adjustment_vignette_softness = 5.0;
+	Ref<Texture2D> adjustment_vignette_texture;
+	float adjustment_vignette_radius = 1.0;
+	float adjustment_vignette_inner_radius = 0.0;
+	Ref<ImageTexture> grading_parameters;
+	void _update_color_grading();
 	void _update_adjustment();
 
 protected:
@@ -479,6 +518,187 @@ public:
 	float get_volumetric_fog_temporal_reprojection_amount() const;
 
 	// Adjustment
+	void set_adjustment_temperature_type(int p_value) {
+		adjustment_temperature_type = p_value;
+		_update_color_grading();
+	}
+	int get_adjustment_temperature_type() const { return adjustment_temperature_type; }
+	void set_adjustment_temperature_temp(float p_value) {
+		adjustment_temperature_temp = p_value;
+		_update_color_grading();
+	}
+	float get_adjustment_temperature_temp() const { return adjustment_temperature_temp; }
+	void set_adjustment_temperature_tint(float p_value) {
+		adjustment_temperature_tint = p_value;
+		_update_color_grading();
+	}
+	float get_adjustment_temperature_tint() const { return adjustment_temperature_tint; }
+	void set_adjustment_global_saturation(Vector4 p_value) {
+		adjustment_global_saturation = p_value;
+		_update_color_grading();
+	}
+	Vector4 get_adjustment_global_saturation() const { return adjustment_global_saturation; }
+	void set_adjustment_global_contrast(Vector4 p_value) {
+		adjustment_global_contrast = p_value;
+		_update_color_grading();
+	}
+	Vector4 get_adjustment_global_contrast() const { return adjustment_global_contrast; }
+	void set_adjustment_global_gamma(Vector4 p_value) {
+		adjustment_global_gamma = p_value;
+		_update_color_grading();
+	}
+	Vector4 get_adjustment_global_gamma() const { return adjustment_global_gamma; }
+	void set_adjustment_global_gain(Vector4 p_value) {
+		adjustment_global_gain = p_value;
+		_update_color_grading();
+	}
+	Vector4 get_adjustment_global_gain() const { return adjustment_global_gain; }
+	void set_adjustment_global_offset(Vector4 p_value) {
+		adjustment_global_offset = p_value;
+		_update_color_grading();
+	}
+	Vector4 get_adjustment_global_offset() const { return adjustment_global_offset; }
+	void set_adjustment_shadows_saturation(Vector4 p_value) {
+		adjustment_shadows_saturation = p_value;
+		_update_color_grading();
+	}
+	Vector4 get_adjustment_shadows_saturation() const { return adjustment_shadows_saturation; }
+	void set_adjustment_shadows_contrast(Vector4 p_value) {
+		adjustment_shadows_contrast = p_value;
+		_update_color_grading();
+	}
+	Vector4 get_adjustment_shadows_contrast() const { return adjustment_shadows_contrast; }
+	void set_adjustment_shadows_gamma(Vector4 p_value) {
+		adjustment_shadows_gamma = p_value;
+		_update_color_grading();
+	}
+	Vector4 get_adjustment_shadows_gamma() const { return adjustment_shadows_gamma; }
+	void set_adjustment_shadows_gain(Vector4 p_value) {
+		adjustment_shadows_gain = p_value;
+		_update_color_grading();
+	}
+	Vector4 get_adjustment_shadows_gain() const { return adjustment_shadows_gain; }
+	void set_adjustment_shadows_offset(Vector4 p_value) {
+		adjustment_shadows_offset = p_value;
+		_update_color_grading();
+	}
+	Vector4 get_adjustment_shadows_offset() const { return adjustment_shadows_offset; }
+	void set_adjustment_shadows_max(float p_value) {
+		adjustment_shadows_max = p_value;
+		_update_color_grading();
+	}
+	float get_adjustment_shadows_max() const { return adjustment_shadows_max; }
+	void set_adjustment_midtones_saturation(Vector4 p_value) {
+		adjustment_midtones_saturation = p_value;
+		_update_color_grading();
+	}
+	Vector4 get_adjustment_midtones_saturation() const { return adjustment_midtones_saturation; }
+	void set_adjustment_midtones_contrast(Vector4 p_value) {
+		adjustment_midtones_contrast = p_value;
+		_update_color_grading();
+	}
+	Vector4 get_adjustment_midtones_contrast() const { return adjustment_midtones_contrast; }
+	void set_adjustment_midtones_gamma(Vector4 p_value) {
+		adjustment_midtones_gamma = p_value;
+		_update_color_grading();
+	}
+	Vector4 get_adjustment_midtones_gamma() const { return adjustment_midtones_gamma; }
+	void set_adjustment_midtones_gain(Vector4 p_value) {
+		adjustment_midtones_gain = p_value;
+		_update_color_grading();
+	}
+	Vector4 get_adjustment_midtones_gain() const { return adjustment_midtones_gain; }
+	void set_adjustment_midtones_offset(Vector4 p_value) {
+		adjustment_midtones_offset = p_value;
+		_update_color_grading();
+	}
+	Vector4 get_adjustment_midtones_offset() const { return adjustment_midtones_offset; }
+	void set_adjustment_highlights_saturation(Vector4 p_value) {
+		adjustment_highlights_saturation = p_value;
+		_update_color_grading();
+	}
+	Vector4 get_adjustment_highlights_saturation() const { return adjustment_highlights_saturation; }
+	void set_adjustment_highlights_contrast(Vector4 p_value) {
+		adjustment_highlights_contrast = p_value;
+		_update_color_grading();
+	}
+	Vector4 get_adjustment_highlights_contrast() const { return adjustment_highlights_contrast; }
+	void set_adjustment_highlights_gamma(Vector4 p_value) {
+		adjustment_highlights_gamma = p_value;
+		_update_color_grading();
+	}
+	Vector4 get_adjustment_highlights_gamma() const { return adjustment_highlights_gamma; }
+	void set_adjustment_highlights_gain(Vector4 p_value) {
+		adjustment_highlights_gain = p_value;
+		_update_color_grading();
+	}
+	Vector4 get_adjustment_highlights_gain() const { return adjustment_highlights_gain; }
+	void set_adjustment_highlights_offset(Vector4 p_value) {
+		adjustment_highlights_offset = p_value;
+		_update_color_grading();
+	}
+	Vector4 get_adjustment_highlights_offset() const { return adjustment_highlights_offset; }
+	void set_adjustment_highlights_min(float p_value) {
+		adjustment_highlights_min = p_value;
+		_update_color_grading();
+	}
+	float get_adjustment_highlights_min() const { return adjustment_highlights_min; }
+	void set_adjustment_highlights_max(float p_value) {
+		adjustment_highlights_max = p_value;
+		_update_color_grading();
+	}
+	float get_adjustment_highlights_max() const { return adjustment_highlights_max; }
+	void set_adjustment_vignette_enabled(bool p_value) {
+		adjustment_vignette_enabled = p_value;
+		_update_color_grading();
+	}
+	bool get_adjustment_vignette_enabled() const { return adjustment_vignette_enabled; }
+	void set_adjustment_vignette_type(int p_value) {
+		adjustment_vignette_type = p_value;
+		_update_color_grading();
+	}
+	int get_adjustment_vignette_type() const { return adjustment_vignette_type; }
+	void set_adjustment_vignette_intensity(float p_value) {
+		adjustment_vignette_intensity = p_value;
+		_update_color_grading();
+	}
+	float get_adjustment_vignette_intensity() const { return adjustment_vignette_intensity; }
+	void set_adjustment_vignette_center(Vector2 p_value) {
+		adjustment_vignette_center = p_value;
+		_update_color_grading();
+	}
+	Vector2 get_adjustment_vignette_center() const { return adjustment_vignette_center; }
+	void set_adjustment_vignette_color(Color p_value) {
+		adjustment_vignette_color = p_value;
+		_update_color_grading();
+	}
+	Color get_adjustment_vignette_color() const { return adjustment_vignette_color; }
+	void set_adjustment_vignette_size(Vector2 p_value) {
+		adjustment_vignette_size = p_value;
+		_update_color_grading();
+	}
+	Vector2 get_adjustment_vignette_size() const { return adjustment_vignette_size; }
+	void set_adjustment_vignette_softness(float p_value) {
+		adjustment_vignette_softness = p_value;
+		_update_color_grading();
+	}
+	float get_adjustment_vignette_softness() const { return adjustment_vignette_softness; }
+	void set_adjustment_vignette_texture(Ref<Texture2D> p_value) {
+		adjustment_vignette_texture = p_value;
+		_update_color_grading();
+	}
+	Ref<Texture2D> get_adjustment_vignette_texture() const { return adjustment_vignette_texture; }
+	void set_adjustment_vignette_radius(float p_value) {
+		adjustment_vignette_radius = p_value;
+		_update_color_grading();
+	}
+	float get_adjustment_vignette_radius() const { return adjustment_vignette_radius; }
+	void set_adjustment_vignette_inner_radius(float p_value) {
+		adjustment_vignette_inner_radius = p_value;
+		_update_color_grading();
+	}
+	float get_adjustment_vignette_inner_radius() const { return adjustment_vignette_inner_radius; }
+
 	void set_adjustment_enabled(bool p_enabled);
 	bool is_adjustment_enabled() const;
 	void set_adjustment_brightness(float p_brightness);

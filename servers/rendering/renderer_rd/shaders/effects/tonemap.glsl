@@ -55,6 +55,7 @@ layout(set = 3, binding = 0) uniform sampler2D source_color_correction;
 layout(set = 3, binding = 0) uniform sampler3D source_color_correction;
 #endif
 
+#define FLAG_USE_GRADING (1 << 8)
 #define FLAG_USE_BCS (1 << 0)
 #define FLAG_USE_GLOW (1 << 1)
 #define FLAG_USE_AUTO_EXPOSURE (1 << 2)
@@ -243,6 +244,10 @@ vec3 srgb_to_linear(vec3 color) {
 #define TONEMAPPER_FILMIC 2
 #define TONEMAPPER_ACES 3
 #define TONEMAPPER_AGX 4
+
+layout(set = 3, binding = 1) uniform sampler2D grading_parameters;
+layout(set = 3, binding = 2) uniform sampler2D vignette_texture;
+#include "color_grading_inc.glsl"
 
 vec3 apply_tonemapping(vec3 color) { // inputs are LINEAR
 	if (params.tonemapper == TONEMAPPER_LINEAR) {
@@ -891,6 +896,9 @@ void main() {
 
 	// Tonemap to lower dynamic range.
 
+	if (bool(params.flags & FLAG_USE_GRADING)) {
+		color.rgb = apply_color_grading(color.rgb, uv_interp, params.pixel_size.x / params.pixel_size.y);
+	}
 	color.rgb = apply_tonemapping(color.rgb);
 
 	// Post-tonemap glow.

@@ -36,6 +36,7 @@
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "scene/resources/gradient_texture.h"
+#include "scene/resources/image_texture.h"
 #include "scene/resources/sky.h"
 #include "servers/rendering/rendering_server.h"
 
@@ -1141,8 +1142,100 @@ float Environment::get_volumetric_fog_temporal_reprojection_amount() const {
 
 // Adjustment
 
+// Compute the illuminant in CIE 1960 UCS, then adapt linear sRGB via Bradford.
+static Basis grading_white_balance(float p_temperature, float p_tint, bool p_reverse) {
+	if (p_temperature == 6500.0f && Math::abs(p_tint) <= 1e-8f) {
+		return Basis();
+	}
+	const float t = MAX(p_temperature, 1000.0f);
+	const float tt = t * t;
+	const Vector2 uv(
+			(0.860117757f + 1.54118254e-4f * t + 1.28641212e-7f * tt) / (1.0f + 8.42420235e-4f * t + 7.08145163e-7f * tt),
+			(0.317398726f + 4.22806245e-5f * t + 4.20481691e-8f * tt) / (1.0f - 2.89741816e-5f * t + 1.61456053e-7f * tt));
+	const float du = 1.41213984e6f + 1189.62f * t + tt;
+	const float dv = 6.19363586e6f - 179.456f * t + tt;
+	const Vector2 tangent(
+			(-1.13758118e9f - 1.91615621e6f * t - 1.53177f * tt) / (du * du),
+			(1.97471536e9f - 705674.0f * t - 308.607f * tt) / (dv * dv));
+	auto to_xy = [](Vector2 p_uv) {
+		return Vector2(3 * p_uv.x, 2 * p_uv.y) / (2 * p_uv.x - 8 * p_uv.y + 4);
+	};
+	Vector2 white = to_xy(uv + Vector2(tangent.y, -tangent.x).normalized() * (0.05f * p_tint));
+	if (t >= 4000.0f) {
+		const float daylight = t * (1.4388f / 1.438f);
+		const float k = 1.0f / daylight;
+		const float x = daylight <= 7000.0f ? 0.244063f + k * (99.11f + k * (2.9678e6f - 4.6070e9f * k)) : 0.237040f + k * (247.48f + k * (1.9018e6f - 2.0064e9f * k));
+		white += Vector2(x, -3 * x * x + 2.87f * x - 0.275f) - to_xy(uv);
+	}
+
+	const Basis bradford(0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296);
+	const Basis inverse_bradford(0.9869929, -0.1470543, 0.1599627, 0.4323053, 0.5183603, 0.0492912, -0.0085287, 0.0400428, 0.9684867);
+	const Basis rgb_to_xyz(0.4123908, 0.35758434, 0.18048079, 0.21263901, 0.71516868, 0.07219232, 0.01933082, 0.11919478, 0.95053215);
+	auto response = [&](Vector2 p_xy) {
+		return bradford.xform(Vector3(p_xy.x, p_xy.y, 1 - p_xy.x - p_xy.y) / p_xy.y);
+	};
+	const Vector3 d65 = response(Vector2(0.31270, 0.32900));
+	const Vector3 source = response(white);
+	return rgb_to_xyz.inverse() * inverse_bradford * Basis::from_scale(p_reverse ? source / d65 : d65 / source) * bradford * rgb_to_xyz;
+}
+
+void Environment::_update_color_grading() {
+	if (!adjustment_enabled) {
+		return;
+	}
+	// One row of float parameters, shared by all views and renderers. See color_grading_inc.glsl.
+	Ref<Image> data = Image::create_empty(22, 1, false, Image::FORMAT_RGBAF);
+	bool grade = adjustment_temperature_temp != 6500.0f || Math::abs(adjustment_temperature_tint) > 1e-8f;
+	auto write_control = [&](int p_slot, Vector4 p_global, Vector4 p_band, bool p_offset) {
+		const Vector4 combined = p_offset ? p_global + p_band : p_global * p_band;
+		Vector3 rgb(combined.x, combined.y, combined.z);
+		rgb = p_offset ? rgb + Vector3(combined.w, combined.w, combined.w) : rgb * combined.w;
+		grade |= rgb != (p_offset ? Vector3() : Vector3(1, 1, 1));
+		data->set_pixel(p_slot, 0, Color(rgb.x, rgb.y, rgb.z));
+	};
+	write_control(0, adjustment_global_saturation, adjustment_shadows_saturation, false);
+	write_control(1, adjustment_global_contrast, adjustment_shadows_contrast, false);
+	write_control(2, adjustment_global_gamma, adjustment_shadows_gamma, false);
+	write_control(3, adjustment_global_gain, adjustment_shadows_gain, false);
+	write_control(4, adjustment_global_offset, adjustment_shadows_offset, true);
+	write_control(5, adjustment_global_saturation, adjustment_midtones_saturation, false);
+	write_control(6, adjustment_global_contrast, adjustment_midtones_contrast, false);
+	write_control(7, adjustment_global_gamma, adjustment_midtones_gamma, false);
+	write_control(8, adjustment_global_gain, adjustment_midtones_gain, false);
+	write_control(9, adjustment_global_offset, adjustment_midtones_offset, true);
+	write_control(10, adjustment_global_saturation, adjustment_highlights_saturation, false);
+	write_control(11, adjustment_global_contrast, adjustment_highlights_contrast, false);
+	write_control(12, adjustment_global_gamma, adjustment_highlights_gamma, false);
+	write_control(13, adjustment_global_gain, adjustment_highlights_gain, false);
+	write_control(14, adjustment_global_offset, adjustment_highlights_offset, true);
+
+	const bool mask = adjustment_vignette_type == 1 && adjustment_vignette_texture.is_valid();
+	const bool vignette = adjustment_vignette_enabled && adjustment_vignette_intensity > 0 && (adjustment_vignette_type != 1 || mask);
+	if (!grade && !vignette) {
+		RS::get_singleton()->environment_set_color_grading(environment, RID(), RID());
+		grading_parameters.unref();
+		return;
+	}
+	const Basis balance = grading_white_balance(adjustment_temperature_temp, adjustment_temperature_tint, adjustment_temperature_type == 1);
+	for (int i = 0; i < 3; i++) {
+		const Vector3 column = balance.get_column(i);
+		data->set_pixel(15 + i, 0, Color(column.x, column.y, column.z));
+	}
+	data->set_pixel(18, 0, Color(adjustment_shadows_max, adjustment_highlights_min, adjustment_highlights_max, grade ? 1 : 0));
+	data->set_pixel(19, 0, Color(vignette ? adjustment_vignette_intensity : 0, adjustment_vignette_type, adjustment_vignette_radius, adjustment_vignette_inner_radius));
+	data->set_pixel(20, 0, Color(adjustment_vignette_center.x - 0.5, adjustment_vignette_center.y - 0.5, 1 / MAX(0.001, adjustment_vignette_size.x), 1 / MAX(0.001, adjustment_vignette_size.y)));
+	data->set_pixel(21, 0, Color(adjustment_vignette_color.r, adjustment_vignette_color.g, adjustment_vignette_color.b, adjustment_vignette_softness));
+	if (grading_parameters.is_null()) {
+		grading_parameters = ImageTexture::create_from_image(data);
+	} else {
+		grading_parameters->update(data);
+	}
+	RS::get_singleton()->environment_set_color_grading(environment, grading_parameters->get_rid(), vignette && mask ? adjustment_vignette_texture->get_rid() : RID());
+}
+
 void Environment::set_adjustment_enabled(bool p_enabled) {
 	adjustment_enabled = p_enabled;
+	_update_color_grading();
 	_update_adjustment();
 }
 
@@ -1730,12 +1823,133 @@ void Environment::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_adjustment_color_correction", "color_correction"), &Environment::set_adjustment_color_correction);
 	ClassDB::bind_method(D_METHOD("get_adjustment_color_correction"), &Environment::get_adjustment_color_correction);
 
+	ClassDB::bind_method(D_METHOD("set_adjustment_temperature_type", "value"), &Environment::set_adjustment_temperature_type);
+	ClassDB::bind_method(D_METHOD("get_adjustment_temperature_type"), &Environment::get_adjustment_temperature_type);
+	ClassDB::bind_method(D_METHOD("set_adjustment_temperature_temp", "value"), &Environment::set_adjustment_temperature_temp);
+	ClassDB::bind_method(D_METHOD("get_adjustment_temperature_temp"), &Environment::get_adjustment_temperature_temp);
+	ClassDB::bind_method(D_METHOD("set_adjustment_temperature_tint", "value"), &Environment::set_adjustment_temperature_tint);
+	ClassDB::bind_method(D_METHOD("get_adjustment_temperature_tint"), &Environment::get_adjustment_temperature_tint);
+	ClassDB::bind_method(D_METHOD("set_adjustment_global_saturation", "value"), &Environment::set_adjustment_global_saturation);
+	ClassDB::bind_method(D_METHOD("get_adjustment_global_saturation"), &Environment::get_adjustment_global_saturation);
+	ClassDB::bind_method(D_METHOD("set_adjustment_global_contrast", "value"), &Environment::set_adjustment_global_contrast);
+	ClassDB::bind_method(D_METHOD("get_adjustment_global_contrast"), &Environment::get_adjustment_global_contrast);
+	ClassDB::bind_method(D_METHOD("set_adjustment_global_gamma", "value"), &Environment::set_adjustment_global_gamma);
+	ClassDB::bind_method(D_METHOD("get_adjustment_global_gamma"), &Environment::get_adjustment_global_gamma);
+	ClassDB::bind_method(D_METHOD("set_adjustment_global_gain", "value"), &Environment::set_adjustment_global_gain);
+	ClassDB::bind_method(D_METHOD("get_adjustment_global_gain"), &Environment::get_adjustment_global_gain);
+	ClassDB::bind_method(D_METHOD("set_adjustment_global_offset", "value"), &Environment::set_adjustment_global_offset);
+	ClassDB::bind_method(D_METHOD("get_adjustment_global_offset"), &Environment::get_adjustment_global_offset);
+	ClassDB::bind_method(D_METHOD("set_adjustment_shadows_saturation", "value"), &Environment::set_adjustment_shadows_saturation);
+	ClassDB::bind_method(D_METHOD("get_adjustment_shadows_saturation"), &Environment::get_adjustment_shadows_saturation);
+	ClassDB::bind_method(D_METHOD("set_adjustment_shadows_contrast", "value"), &Environment::set_adjustment_shadows_contrast);
+	ClassDB::bind_method(D_METHOD("get_adjustment_shadows_contrast"), &Environment::get_adjustment_shadows_contrast);
+	ClassDB::bind_method(D_METHOD("set_adjustment_shadows_gamma", "value"), &Environment::set_adjustment_shadows_gamma);
+	ClassDB::bind_method(D_METHOD("get_adjustment_shadows_gamma"), &Environment::get_adjustment_shadows_gamma);
+	ClassDB::bind_method(D_METHOD("set_adjustment_shadows_gain", "value"), &Environment::set_adjustment_shadows_gain);
+	ClassDB::bind_method(D_METHOD("get_adjustment_shadows_gain"), &Environment::get_adjustment_shadows_gain);
+	ClassDB::bind_method(D_METHOD("set_adjustment_shadows_offset", "value"), &Environment::set_adjustment_shadows_offset);
+	ClassDB::bind_method(D_METHOD("get_adjustment_shadows_offset"), &Environment::get_adjustment_shadows_offset);
+	ClassDB::bind_method(D_METHOD("set_adjustment_shadows_max", "value"), &Environment::set_adjustment_shadows_max);
+	ClassDB::bind_method(D_METHOD("get_adjustment_shadows_max"), &Environment::get_adjustment_shadows_max);
+	ClassDB::bind_method(D_METHOD("set_adjustment_midtones_saturation", "value"), &Environment::set_adjustment_midtones_saturation);
+	ClassDB::bind_method(D_METHOD("get_adjustment_midtones_saturation"), &Environment::get_adjustment_midtones_saturation);
+	ClassDB::bind_method(D_METHOD("set_adjustment_midtones_contrast", "value"), &Environment::set_adjustment_midtones_contrast);
+	ClassDB::bind_method(D_METHOD("get_adjustment_midtones_contrast"), &Environment::get_adjustment_midtones_contrast);
+	ClassDB::bind_method(D_METHOD("set_adjustment_midtones_gamma", "value"), &Environment::set_adjustment_midtones_gamma);
+	ClassDB::bind_method(D_METHOD("get_adjustment_midtones_gamma"), &Environment::get_adjustment_midtones_gamma);
+	ClassDB::bind_method(D_METHOD("set_adjustment_midtones_gain", "value"), &Environment::set_adjustment_midtones_gain);
+	ClassDB::bind_method(D_METHOD("get_adjustment_midtones_gain"), &Environment::get_adjustment_midtones_gain);
+	ClassDB::bind_method(D_METHOD("set_adjustment_midtones_offset", "value"), &Environment::set_adjustment_midtones_offset);
+	ClassDB::bind_method(D_METHOD("get_adjustment_midtones_offset"), &Environment::get_adjustment_midtones_offset);
+	ClassDB::bind_method(D_METHOD("set_adjustment_highlights_saturation", "value"), &Environment::set_adjustment_highlights_saturation);
+	ClassDB::bind_method(D_METHOD("get_adjustment_highlights_saturation"), &Environment::get_adjustment_highlights_saturation);
+	ClassDB::bind_method(D_METHOD("set_adjustment_highlights_contrast", "value"), &Environment::set_adjustment_highlights_contrast);
+	ClassDB::bind_method(D_METHOD("get_adjustment_highlights_contrast"), &Environment::get_adjustment_highlights_contrast);
+	ClassDB::bind_method(D_METHOD("set_adjustment_highlights_gamma", "value"), &Environment::set_adjustment_highlights_gamma);
+	ClassDB::bind_method(D_METHOD("get_adjustment_highlights_gamma"), &Environment::get_adjustment_highlights_gamma);
+	ClassDB::bind_method(D_METHOD("set_adjustment_highlights_gain", "value"), &Environment::set_adjustment_highlights_gain);
+	ClassDB::bind_method(D_METHOD("get_adjustment_highlights_gain"), &Environment::get_adjustment_highlights_gain);
+	ClassDB::bind_method(D_METHOD("set_adjustment_highlights_offset", "value"), &Environment::set_adjustment_highlights_offset);
+	ClassDB::bind_method(D_METHOD("get_adjustment_highlights_offset"), &Environment::get_adjustment_highlights_offset);
+	ClassDB::bind_method(D_METHOD("set_adjustment_highlights_min", "value"), &Environment::set_adjustment_highlights_min);
+	ClassDB::bind_method(D_METHOD("get_adjustment_highlights_min"), &Environment::get_adjustment_highlights_min);
+	ClassDB::bind_method(D_METHOD("set_adjustment_highlights_max", "value"), &Environment::set_adjustment_highlights_max);
+	ClassDB::bind_method(D_METHOD("get_adjustment_highlights_max"), &Environment::get_adjustment_highlights_max);
+	ClassDB::bind_method(D_METHOD("set_adjustment_vignette_enabled", "value"), &Environment::set_adjustment_vignette_enabled);
+	ClassDB::bind_method(D_METHOD("get_adjustment_vignette_enabled"), &Environment::get_adjustment_vignette_enabled);
+	ClassDB::bind_method(D_METHOD("set_adjustment_vignette_type", "value"), &Environment::set_adjustment_vignette_type);
+	ClassDB::bind_method(D_METHOD("get_adjustment_vignette_type"), &Environment::get_adjustment_vignette_type);
+	ClassDB::bind_method(D_METHOD("set_adjustment_vignette_intensity", "value"), &Environment::set_adjustment_vignette_intensity);
+	ClassDB::bind_method(D_METHOD("get_adjustment_vignette_intensity"), &Environment::get_adjustment_vignette_intensity);
+	ClassDB::bind_method(D_METHOD("set_adjustment_vignette_center", "value"), &Environment::set_adjustment_vignette_center);
+	ClassDB::bind_method(D_METHOD("get_adjustment_vignette_center"), &Environment::get_adjustment_vignette_center);
+	ClassDB::bind_method(D_METHOD("set_adjustment_vignette_color", "value"), &Environment::set_adjustment_vignette_color);
+	ClassDB::bind_method(D_METHOD("get_adjustment_vignette_color"), &Environment::get_adjustment_vignette_color);
+	ClassDB::bind_method(D_METHOD("set_adjustment_vignette_size", "value"), &Environment::set_adjustment_vignette_size);
+	ClassDB::bind_method(D_METHOD("get_adjustment_vignette_size"), &Environment::get_adjustment_vignette_size);
+	ClassDB::bind_method(D_METHOD("set_adjustment_vignette_softness", "value"), &Environment::set_adjustment_vignette_softness);
+	ClassDB::bind_method(D_METHOD("get_adjustment_vignette_softness"), &Environment::get_adjustment_vignette_softness);
+	ClassDB::bind_method(D_METHOD("set_adjustment_vignette_texture", "value"), &Environment::set_adjustment_vignette_texture);
+	ClassDB::bind_method(D_METHOD("get_adjustment_vignette_texture"), &Environment::get_adjustment_vignette_texture);
+	ClassDB::bind_method(D_METHOD("set_adjustment_vignette_radius", "value"), &Environment::set_adjustment_vignette_radius);
+	ClassDB::bind_method(D_METHOD("get_adjustment_vignette_radius"), &Environment::get_adjustment_vignette_radius);
+	ClassDB::bind_method(D_METHOD("set_adjustment_vignette_inner_radius", "value"), &Environment::set_adjustment_vignette_inner_radius);
+	ClassDB::bind_method(D_METHOD("get_adjustment_vignette_inner_radius"), &Environment::get_adjustment_vignette_inner_radius);
+
 	ADD_GROUP("Adjustments", "adjustment_");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "adjustment_enabled", PROPERTY_HINT_GROUP_ENABLE), "set_adjustment_enabled", "is_adjustment_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "adjustment_brightness", PROPERTY_HINT_RANGE, "0.0,2.0,0.01,or_greater"), "set_adjustment_brightness", "get_adjustment_brightness");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "adjustment_contrast", PROPERTY_HINT_RANGE, "0.75,1.25,0.005,or_less,or_greater"), "set_adjustment_contrast", "get_adjustment_contrast");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "adjustment_saturation", PROPERTY_HINT_RANGE, "0.0,2.0,0.01,or_less,or_greater"), "set_adjustment_saturation", "get_adjustment_saturation");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "adjustment_color_correction", PROPERTY_HINT_RESOURCE_TYPE, "Texture2D,Texture3D"), "set_adjustment_color_correction", "get_adjustment_color_correction");
+
+	ADD_SUBGROUP("Color Grading/Temperature", "adjustment_temperature_");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "adjustment_temperature_type", PROPERTY_HINT_ENUM, "White Balance,Color Temperature"), "set_adjustment_temperature_type", "get_adjustment_temperature_type");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "adjustment_temperature_temp", PROPERTY_HINT_RANGE, "1500,15000,1,suffix:K"), "set_adjustment_temperature_temp", "get_adjustment_temperature_temp");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "adjustment_temperature_tint", PROPERTY_HINT_RANGE, "-1,1,0.001"), "set_adjustment_temperature_tint", "get_adjustment_temperature_tint");
+
+	ADD_SUBGROUP("Color Grading/Global", "adjustment_global_");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "adjustment_global_saturation", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_adjustment_global_saturation", "get_adjustment_global_saturation");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "adjustment_global_contrast", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_adjustment_global_contrast", "get_adjustment_global_contrast");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "adjustment_global_gamma", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_adjustment_global_gamma", "get_adjustment_global_gamma");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "adjustment_global_gain", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_adjustment_global_gain", "get_adjustment_global_gain");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "adjustment_global_offset", PROPERTY_HINT_RANGE, "-1,1,0.001,or_less,or_greater"), "set_adjustment_global_offset", "get_adjustment_global_offset");
+
+	ADD_SUBGROUP("Color Grading/Shadows", "adjustment_shadows_");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "adjustment_shadows_saturation", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_adjustment_shadows_saturation", "get_adjustment_shadows_saturation");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "adjustment_shadows_contrast", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_adjustment_shadows_contrast", "get_adjustment_shadows_contrast");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "adjustment_shadows_gamma", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_adjustment_shadows_gamma", "get_adjustment_shadows_gamma");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "adjustment_shadows_gain", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_adjustment_shadows_gain", "get_adjustment_shadows_gain");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "adjustment_shadows_offset", PROPERTY_HINT_RANGE, "-1,1,0.001,or_less,or_greater"), "set_adjustment_shadows_offset", "get_adjustment_shadows_offset");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "adjustment_shadows_max", PROPERTY_HINT_RANGE, "-1,1,0.001"), "set_adjustment_shadows_max", "get_adjustment_shadows_max");
+
+	ADD_SUBGROUP("Color Grading/Midtones", "adjustment_midtones_");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "adjustment_midtones_saturation", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_adjustment_midtones_saturation", "get_adjustment_midtones_saturation");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "adjustment_midtones_contrast", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_adjustment_midtones_contrast", "get_adjustment_midtones_contrast");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "adjustment_midtones_gamma", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_adjustment_midtones_gamma", "get_adjustment_midtones_gamma");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "adjustment_midtones_gain", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_adjustment_midtones_gain", "get_adjustment_midtones_gain");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "adjustment_midtones_offset", PROPERTY_HINT_RANGE, "-1,1,0.001,or_less,or_greater"), "set_adjustment_midtones_offset", "get_adjustment_midtones_offset");
+
+	ADD_SUBGROUP("Color Grading/Highlights", "adjustment_highlights_");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "adjustment_highlights_saturation", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_adjustment_highlights_saturation", "get_adjustment_highlights_saturation");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "adjustment_highlights_contrast", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_adjustment_highlights_contrast", "get_adjustment_highlights_contrast");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "adjustment_highlights_gamma", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_adjustment_highlights_gamma", "get_adjustment_highlights_gamma");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "adjustment_highlights_gain", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_adjustment_highlights_gain", "get_adjustment_highlights_gain");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "adjustment_highlights_offset", PROPERTY_HINT_RANGE, "-1,1,0.001,or_less,or_greater"), "set_adjustment_highlights_offset", "get_adjustment_highlights_offset");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "adjustment_highlights_min", PROPERTY_HINT_RANGE, "-1,1,0.001"), "set_adjustment_highlights_min", "get_adjustment_highlights_min");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "adjustment_highlights_max", PROPERTY_HINT_RANGE, "1,10,0.001"), "set_adjustment_highlights_max", "get_adjustment_highlights_max");
+
+	ADD_SUBGROUP("Vignette", "adjustment_vignette_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "adjustment_vignette_enabled"), "set_adjustment_vignette_enabled", "get_adjustment_vignette_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "adjustment_vignette_type", PROPERTY_HINT_ENUM, "Cosine Fourth Law,Texture,Oval"), "set_adjustment_vignette_type", "get_adjustment_vignette_type");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "adjustment_vignette_intensity", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_adjustment_vignette_intensity", "get_adjustment_vignette_intensity");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "adjustment_vignette_center", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_adjustment_vignette_center", "get_adjustment_vignette_center");
+	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "adjustment_vignette_color"), "set_adjustment_vignette_color", "get_adjustment_vignette_color");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "adjustment_vignette_size", PROPERTY_HINT_RANGE, "0.1,2,0.001,or_greater"), "set_adjustment_vignette_size", "get_adjustment_vignette_size");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "adjustment_vignette_softness", PROPERTY_HINT_RANGE, "0.001,10,0.001,or_greater"), "set_adjustment_vignette_softness", "get_adjustment_vignette_softness");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "adjustment_vignette_texture", PROPERTY_HINT_RESOURCE_TYPE, "Texture2D"), "set_adjustment_vignette_texture", "get_adjustment_vignette_texture");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "adjustment_vignette_radius", PROPERTY_HINT_RANGE, "0.01,4,0.001,or_greater"), "set_adjustment_vignette_radius", "get_adjustment_vignette_radius");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "adjustment_vignette_inner_radius", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_adjustment_vignette_inner_radius", "get_adjustment_vignette_inner_radius");
 
 	// Constants
 

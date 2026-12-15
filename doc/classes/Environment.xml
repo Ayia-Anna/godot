@@ -48,8 +48,116 @@
 		<member name="adjustment_enabled" type="bool" setter="set_adjustment_enabled" getter="is_adjustment_enabled" default="false">
 			If [code]true[/code], enables the [code]adjustment_*[/code] properties provided by this resource. If [code]false[/code], modifications to the [code]adjustment_*[/code] properties will have no effect on the rendered scene.
 		</member>
+		<member name="adjustment_global_contrast" type="Vector4" setter="set_adjustment_global_contrast" getter="get_adjustment_global_contrast" default="Vector4(1, 1, 1, 1)">
+			Adjusts contrast for all luminance ranges before tonemapping in ACEScg. The first three components control red, green and blue. W multiplies all channels.
+		</member>
+		<member name="adjustment_global_gain" type="Vector4" setter="set_adjustment_global_gain" getter="get_adjustment_global_gain" default="Vector4(1, 1, 1, 1)">
+			Adjusts gain for all luminance ranges before tonemapping in ACEScg. The first three components control red, green and blue. W multiplies all channels.
+		</member>
+		<member name="adjustment_global_gamma" type="Vector4" setter="set_adjustment_global_gamma" getter="get_adjustment_global_gamma" default="Vector4(1, 1, 1, 1)">
+			Adjusts gamma for all luminance ranges before tonemapping in ACEScg. The first three components control red, green and blue. W multiplies all channels.
+		</member>
+		<member name="adjustment_global_offset" type="Vector4" setter="set_adjustment_global_offset" getter="get_adjustment_global_offset" default="Vector4(0, 0, 0, 0)">
+			Adjusts offset for all luminance ranges before tonemapping in ACEScg. The first three components control red, green and blue. W adds to all channels.
+		</member>
+		<member name="adjustment_global_saturation" type="Vector4" setter="set_adjustment_global_saturation" getter="get_adjustment_global_saturation" default="Vector4(1, 1, 1, 1)">
+			Adjusts saturation for all luminance ranges before tonemapping in ACEScg. The first three components control red, green and blue. W multiplies all channels.
+		</member>
+		<member name="adjustment_highlights_contrast" type="Vector4" setter="set_adjustment_highlights_contrast" getter="get_adjustment_highlights_contrast" default="Vector4(1, 1, 1, 1)">
+			Adjusts contrast for the highlights before tonemapping in ACEScg. The first three components control red, green and blue. W multiplies all channels.
+		</member>
+		<member name="adjustment_highlights_gain" type="Vector4" setter="set_adjustment_highlights_gain" getter="get_adjustment_highlights_gain" default="Vector4(1, 1, 1, 1)">
+			Adjusts gain for the highlights before tonemapping in ACEScg. The first three components control red, green and blue. W multiplies all channels.
+		</member>
+		<member name="adjustment_highlights_gamma" type="Vector4" setter="set_adjustment_highlights_gamma" getter="get_adjustment_highlights_gamma" default="Vector4(1, 1, 1, 1)">
+			Adjusts gamma for the highlights before tonemapping in ACEScg. The first three components control red, green and blue. W multiplies all channels.
+		</member>
+		<member name="adjustment_highlights_max" type="float" setter="set_adjustment_highlights_max" getter="get_adjustment_highlights_max" default="1.0">
+			Linear luminance where highlight grading reaches full strength.
+		</member>
+		<member name="adjustment_highlights_min" type="float" setter="set_adjustment_highlights_min" getter="get_adjustment_highlights_min" default="0.5">
+			Linear luminance where highlight grading begins.
+		</member>
+		<member name="adjustment_highlights_offset" type="Vector4" setter="set_adjustment_highlights_offset" getter="get_adjustment_highlights_offset" default="Vector4(0, 0, 0, 0)">
+			Adjusts offset for the highlights before tonemapping in ACEScg. The first three components control red, green and blue. W adds to all channels.
+		</member>
+		<member name="adjustment_highlights_saturation" type="Vector4" setter="set_adjustment_highlights_saturation" getter="get_adjustment_highlights_saturation" default="Vector4(1, 1, 1, 1)">
+			Adjusts saturation for the highlights before tonemapping in ACEScg. The first three components control red, green and blue. W multiplies all channels.
+		</member>
+		<member name="adjustment_midtones_contrast" type="Vector4" setter="set_adjustment_midtones_contrast" getter="get_adjustment_midtones_contrast" default="Vector4(1, 1, 1, 1)">
+			Adjusts contrast for the midtones before tonemapping in ACEScg. The first three components control red, green and blue. W multiplies all channels.
+		</member>
+		<member name="adjustment_midtones_gain" type="Vector4" setter="set_adjustment_midtones_gain" getter="get_adjustment_midtones_gain" default="Vector4(1, 1, 1, 1)">
+			Adjusts gain for the midtones before tonemapping in ACEScg. The first three components control red, green and blue. W multiplies all channels.
+		</member>
+		<member name="adjustment_midtones_gamma" type="Vector4" setter="set_adjustment_midtones_gamma" getter="get_adjustment_midtones_gamma" default="Vector4(1, 1, 1, 1)">
+			Adjusts gamma for the midtones before tonemapping in ACEScg. The first three components control red, green and blue. W multiplies all channels.
+		</member>
+		<member name="adjustment_midtones_offset" type="Vector4" setter="set_adjustment_midtones_offset" getter="get_adjustment_midtones_offset" default="Vector4(0, 0, 0, 0)">
+			Adjusts offset for the midtones before tonemapping in ACEScg. The first three components control red, green and blue. W adds to all channels.
+		</member>
+		<member name="adjustment_midtones_saturation" type="Vector4" setter="set_adjustment_midtones_saturation" getter="get_adjustment_midtones_saturation" default="Vector4(1, 1, 1, 1)">
+			Adjusts saturation for the midtones before tonemapping in ACEScg. The first three components control red, green and blue. W multiplies all channels.
+		</member>
 		<member name="adjustment_saturation" type="float" setter="set_adjustment_saturation" getter="get_adjustment_saturation" default="1.0">
 			Applies a simple saturation adjustment to the rendered image after tonemaping. When [member adjustment_saturation] is set to [code]0.0[/code], the rendered image will be fully converted to a grayscale image. Effective only if [member adjustment_enabled] is [code]true[/code].
+		</member>
+		<member name="adjustment_shadows_contrast" type="Vector4" setter="set_adjustment_shadows_contrast" getter="get_adjustment_shadows_contrast" default="Vector4(1, 1, 1, 1)">
+			Adjusts contrast for the shadows before tonemapping in ACEScg. The first three components control red, green and blue. W multiplies all channels.
+		</member>
+		<member name="adjustment_shadows_gain" type="Vector4" setter="set_adjustment_shadows_gain" getter="get_adjustment_shadows_gain" default="Vector4(1, 1, 1, 1)">
+			Adjusts gain for the shadows before tonemapping in ACEScg. The first three components control red, green and blue. W multiplies all channels.
+		</member>
+		<member name="adjustment_shadows_gamma" type="Vector4" setter="set_adjustment_shadows_gamma" getter="get_adjustment_shadows_gamma" default="Vector4(1, 1, 1, 1)">
+			Adjusts gamma for the shadows before tonemapping in ACEScg. The first three components control red, green and blue. W multiplies all channels.
+		</member>
+		<member name="adjustment_shadows_max" type="float" setter="set_adjustment_shadows_max" getter="get_adjustment_shadows_max" default="0.09">
+			Linear luminance at which shadow grading fades out completely.
+		</member>
+		<member name="adjustment_shadows_offset" type="Vector4" setter="set_adjustment_shadows_offset" getter="get_adjustment_shadows_offset" default="Vector4(0, 0, 0, 0)">
+			Adjusts offset for the shadows before tonemapping in ACEScg. The first three components control red, green and blue. W adds to all channels.
+		</member>
+		<member name="adjustment_shadows_saturation" type="Vector4" setter="set_adjustment_shadows_saturation" getter="get_adjustment_shadows_saturation" default="Vector4(1, 1, 1, 1)">
+			Adjusts saturation for the shadows before tonemapping in ACEScg. The first three components control red, green and blue. W multiplies all channels.
+		</member>
+		<member name="adjustment_temperature_temp" type="float" setter="set_adjustment_temperature_temp" getter="get_adjustment_temperature_temp" default="6500.0">
+			Color temperature in kelvin. At 6500 K and zero tint, white balance is bypassed.
+		</member>
+		<member name="adjustment_temperature_tint" type="float" setter="set_adjustment_temperature_tint" getter="get_adjustment_temperature_tint" default="0.0">
+			Shifts the white point along the green-magenta axis.
+		</member>
+		<member name="adjustment_temperature_type" type="int" setter="set_adjustment_temperature_type" getter="get_adjustment_temperature_type" default="0">
+			White Balance neutralizes the selected illuminant. Color Temperature simulates it by reversing the adaptation.
+		</member>
+		<member name="adjustment_vignette_center" type="Vector2" setter="set_adjustment_vignette_center" getter="get_adjustment_vignette_center" default="Vector2(0.5, 0.5)">
+			Center of the vignette in lens space. Increasing Y moves the center upward.
+		</member>
+		<member name="adjustment_vignette_color" type="Color" setter="set_adjustment_vignette_color" getter="get_adjustment_vignette_color" default="Color(0, 0, 0, 1)">
+			Multiplicative edge color in linear RGB. Alpha is ignored.
+		</member>
+		<member name="adjustment_vignette_enabled" type="bool" setter="set_adjustment_vignette_enabled" getter="get_adjustment_vignette_enabled" default="false">
+			Enables lens shading before color grading. Requires [member adjustment_enabled].
+		</member>
+		<member name="adjustment_vignette_inner_radius" type="float" setter="set_adjustment_vignette_inner_radius" getter="get_adjustment_vignette_inner_radius" default="0.0">
+			Fraction of the distance to the corners protected from natural and oval shading, before radius scaling.
+		</member>
+		<member name="adjustment_vignette_intensity" type="float" setter="set_adjustment_vignette_intensity" getter="get_adjustment_vignette_intensity" default="0.4">
+			Strength of the vignette. Zero disables shading.
+		</member>
+		<member name="adjustment_vignette_radius" type="float" setter="set_adjustment_vignette_radius" getter="get_adjustment_vignette_radius" default="1.0">
+			Scales the radius of natural and oval falloff. Larger values move shading outward.
+		</member>
+		<member name="adjustment_vignette_size" type="Vector2" setter="set_adjustment_vignette_size" getter="get_adjustment_vignette_size" default="Vector2(1, 1)">
+			Horizontal and vertical scale for Oval and Texture.
+		</member>
+		<member name="adjustment_vignette_softness" type="float" setter="set_adjustment_vignette_softness" getter="get_adjustment_vignette_softness" default="5.0">
+			Falloff exponent for Oval.
+		</member>
+		<member name="adjustment_vignette_texture" type="Texture2D" setter="set_adjustment_vignette_texture" getter="get_adjustment_vignette_texture">
+			Red-channel mask for Texture mode. White leaves the image unchanged.
+		</member>
+		<member name="adjustment_vignette_type" type="int" setter="set_adjustment_vignette_type" getter="get_adjustment_vignette_type" default="0">
+			Selects natural lens falloff, a red-channel texture mask, or a soft ellipse.
 		</member>
 		<member name="ambient_light_color" type="Color" setter="set_ambient_light_color" getter="get_ambient_light_color" default="Color(0, 0, 0, 1)">
 			The ambient light's [Color]. Only effective if [member ambient_light_sky_contribution] is lower than [code]1.0[/code] (exclusive).

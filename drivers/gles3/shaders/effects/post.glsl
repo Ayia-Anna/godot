@@ -8,6 +8,7 @@ USE_MULTIVIEW = false
 USE_GLOW = false
 USE_LUMINANCE_MULTIPLIER = false
 USE_BCS = false
+USE_GRADING = false
 USE_COLOR_CORRECTION = false
 USE_1D_LUT = false
 USE_SSAO_ABYSS = false
@@ -114,6 +115,12 @@ uniform sampler2D depth_buffer; // texunit:3
 #endif
 #endif
 
+#ifdef USE_GRADING
+uniform highp sampler2D grading_parameters; // texunit:4
+uniform highp sampler2D vignette_texture; // texunit:5
+#include "../../../../servers/rendering/renderer_rd/shaders/effects/color_grading_inc.glsl"
+#endif
+
 in vec2 uv_interp;
 
 layout(location = 0) out vec4 frag_color;
@@ -164,6 +171,10 @@ void main() {
 	color.rgb *= s4ao(uv_interp); // The USE_SSAO_X controls the number of samples.
 #endif
 
+#ifdef USE_GRADING
+	vec2 grading_size = vec2(textureSize(source_color, 0).xy);
+	color.rgb = apply_color_grading(color.rgb, uv_interp, grading_size.y / grading_size.x);
+#endif
 	color.rgb = apply_tonemapping(color.rgb);
 
 #ifdef USE_BCS

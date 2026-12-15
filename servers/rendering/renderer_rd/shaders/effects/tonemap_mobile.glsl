@@ -249,6 +249,11 @@ vec3 srgb_to_linear(vec3 color) {
 	return mix(pow((color.rgb + a) * (1.0f / (vec3(1.0f) + a)), vec3(2.4f)), color.rgb * (1.0f / 12.92f), lessThan(color.rgb, vec3(0.04045f)));
 }
 
+layout(constant_id = 18) const bool use_grading = false;
+layout(set = 0, binding = 4) uniform sampler2D grading_parameters;
+layout(set = 0, binding = 5) uniform sampler2D vignette_texture;
+#include "color_grading_inc.glsl"
+
 vec3 apply_tonemapping(vec3 color) { // inputs are LINEAR
 	if (tonemapper_linear) {
 		return color;
@@ -767,6 +772,9 @@ void main() {
 
 	// Tonemap to lower dynamic range.
 
+	if (use_grading) {
+		color.rgb = apply_color_grading(color.rgb, uv_interp, params.src_pixel_size.x / params.src_pixel_size.y);
+	}
 	color.rgb = apply_tonemapping(color.rgb);
 
 #ifndef SUBPASS

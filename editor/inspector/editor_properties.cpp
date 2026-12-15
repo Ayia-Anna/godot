@@ -4221,6 +4221,12 @@ EditorProperty *EditorInspectorDefaultPlugin::get_editor_for_property(Object *p_
 		} break;
 		case Variant::VECTOR4: {
 			EditorPropertyVector4 *editor = memnew(EditorPropertyVector4);
+			if (p_object && p_object->is_class("Environment") && p_path.begins_with("adjustment_")) {
+				editor->set_component_label(0, "R");
+				editor->set_component_label(1, "G");
+				editor->set_component_label(2, "B");
+				editor->set_component_label(3, "W");
+			}
 			editor->setup(_parse_range_hint(p_hint, p_hint_text, default_float_step), p_hint == PROPERTY_HINT_LINK);
 			return editor;
 

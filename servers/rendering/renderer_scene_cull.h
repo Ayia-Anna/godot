@@ -1389,6 +1389,7 @@ public:
 	PASS1(ayionphos_gi_volume_free, RID)
 
 	// Adjustment
+	PASS3(environment_set_color_grading, RID, RID, RID)
 	PASS7(environment_set_adjustment, RID, bool, float, float, float, bool, RID)
 
 	PASS1RC(bool, environment_get_adjustments_enabled, RID)

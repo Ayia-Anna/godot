@@ -144,6 +144,12 @@ void EditorPropertyVectorN::_notification(int p_what) {
 	}
 }
 
+void EditorPropertyVectorN::set_component_label(int p_index, const String &p_label) {
+	ERR_FAIL_INDEX(p_index, component_count);
+	spin_sliders[p_index]->set_label(p_label);
+	spin_sliders[p_index]->set_accessibility_name(p_label);
+}
+
 void EditorPropertyVectorN::setup(const EditorPropertyRangeHint &p_range_hint, bool p_link, bool p_is_int) {
 	radians_as_degrees = p_range_hint.radians_as_degrees;
 

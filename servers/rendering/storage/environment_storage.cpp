@@ -978,6 +978,25 @@ bool RendererEnvironmentStorage::environment_get_ayionphos_gi_use_radiance_cache
 
 // Adjustments
 
+void RendererEnvironmentStorage::environment_set_color_grading(RID p_env, RID p_parameters, RID p_vignette) {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL(env);
+	env->grading_parameters = p_parameters;
+	env->vignette_texture = p_vignette;
+}
+
+RID RendererEnvironmentStorage::environment_get_grading_parameters(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, RID());
+	return env->grading_parameters;
+}
+
+RID RendererEnvironmentStorage::environment_get_vignette_texture(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, RID());
+	return env->vignette_texture;
+}
+
 void RendererEnvironmentStorage::environment_set_adjustment(RID p_env, bool p_enable, float p_brightness, float p_contrast, float p_saturation, bool p_use_1d_color_correction, RID p_color_correction) {
 	Environment *env = environment_owner.get_or_null(p_env);
 	ERR_FAIL_NULL(env);

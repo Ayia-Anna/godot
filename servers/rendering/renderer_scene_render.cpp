@@ -632,6 +632,18 @@ bool RendererSceneRender::environment_get_ayionphos_gi_use_radiance_cache(RID p_
 
 // Adjustments
 
+void RendererSceneRender::environment_set_color_grading(RID p_env, RID p_parameters, RID p_vignette) {
+	environment_storage.environment_set_color_grading(p_env, p_parameters, p_vignette);
+}
+
+RID RendererSceneRender::environment_get_grading_parameters(RID p_env) const {
+	return environment_storage.environment_get_grading_parameters(p_env);
+}
+
+RID RendererSceneRender::environment_get_vignette_texture(RID p_env) const {
+	return environment_storage.environment_get_vignette_texture(p_env);
+}
+
 void RendererSceneRender::environment_set_adjustment(RID p_env, bool p_enable, float p_brightness, float p_contrast, float p_saturation, bool p_use_1d_color_correction, RID p_color_correction) {
 	environment_storage.environment_set_adjustment(p_env, p_enable, p_brightness, p_contrast, p_saturation, p_use_1d_color_correction, p_color_correction);
 }

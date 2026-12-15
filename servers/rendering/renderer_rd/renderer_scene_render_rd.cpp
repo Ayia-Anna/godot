@@ -812,6 +812,16 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 
 		if (can_use_effects && p_render_data->environment.is_valid()) {
 			tonemap.use_bcs = environment_get_adjustments_enabled(p_render_data->environment);
+			if (tonemap.use_bcs) {
+				const RID grading = environment_get_grading_parameters(p_render_data->environment);
+				if (grading.is_valid()) {
+					tonemap.grading_parameters = texture_storage->texture_get_rd_texture(grading);
+					const RID mask = environment_get_vignette_texture(p_render_data->environment);
+					if (mask.is_valid()) {
+						tonemap.vignette_texture = texture_storage->texture_get_rd_texture(mask);
+					}
+				}
+			}
 			tonemap.brightness = environment_get_adjustments_brightness(p_render_data->environment);
 			tonemap.contrast = environment_get_adjustments_contrast(p_render_data->environment);
 			tonemap.saturation = environment_get_adjustments_saturation(p_render_data->environment);
@@ -1027,6 +1037,16 @@ void RendererSceneRenderRD::_post_process_subpass(RID p_source_texture, RID p_fr
 
 	if (can_use_effects && p_render_data->environment.is_valid()) {
 		tonemap.use_bcs = environment_get_adjustments_enabled(p_render_data->environment);
+		if (tonemap.use_bcs) {
+			const RID grading = environment_get_grading_parameters(p_render_data->environment);
+			if (grading.is_valid()) {
+				tonemap.grading_parameters = texture_storage->texture_get_rd_texture(grading);
+				const RID mask = environment_get_vignette_texture(p_render_data->environment);
+				if (mask.is_valid()) {
+					tonemap.vignette_texture = texture_storage->texture_get_rd_texture(mask);
+				}
+			}
+		}
 		tonemap.brightness = environment_get_adjustments_brightness(p_render_data->environment);
 		tonemap.contrast = environment_get_adjustments_contrast(p_render_data->environment);
 		tonemap.saturation = environment_get_adjustments_saturation(p_render_data->environment);

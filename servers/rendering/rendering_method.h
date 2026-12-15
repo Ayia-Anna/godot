@@ -340,6 +340,7 @@ public:
 	virtual void ayionphos_gi_volume_set_enabled(RID p_volume, bool p_enabled) = 0;
 	virtual void ayionphos_gi_volume_free(RID p_volume) = 0;
 
+	virtual void environment_set_color_grading(RID p_env, RID p_parameters, RID p_vignette) = 0;
 	virtual void environment_set_adjustment(RID p_env, bool p_enable, float p_brightness, float p_contrast, float p_saturation, bool p_use_1d_color_correction, RID p_color_correction) = 0;
 
 	virtual bool environment_get_adjustments_enabled(RID p_env) const = 0;

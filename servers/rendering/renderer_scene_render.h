@@ -276,6 +276,9 @@ public:
 	virtual void ayionphos_gi_volume_free(RID p_volume) = 0;
 
 	// Adjustment
+	void environment_set_color_grading(RID p_env, RID p_parameters, RID p_vignette);
+	RID environment_get_grading_parameters(RID p_env) const;
+	RID environment_get_vignette_texture(RID p_env) const;
 	void environment_set_adjustment(RID p_env, bool p_enable, float p_brightness, float p_contrast, float p_saturation, bool p_use_1d_color_correction, RID p_color_correction);
 	bool environment_get_adjustments_enabled(RID p_env) const;
 	float environment_get_adjustments_brightness(RID p_env) const;
