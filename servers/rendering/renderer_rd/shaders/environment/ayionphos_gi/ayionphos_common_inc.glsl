@@ -12,7 +12,6 @@
 #define AY_FLAG_HAS_SKY_RADIANCE (1u << 4u)
 #define AY_FLAG_SKY_MODE_COLOR (1u << 5u)
 #define AY_FLAG_HAS_WORLD_SCENE (1u << 6u)
-#define AY_FLAG_BAKED_WORLD_TRACE (1u << 7u)
 
 #define AY_MAX_ADAPTIVE_PER_TILE 4u
 #define AY_WORLD_CASCADES 3u

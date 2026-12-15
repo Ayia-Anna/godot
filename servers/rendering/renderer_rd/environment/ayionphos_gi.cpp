@@ -798,9 +798,6 @@ void AyionphosGI::process(
 		if (has_any_world) {
 			flags |= (1u << 6u);
 		}
-		if (has_baked_world && !has_live_world) {
-			flags |= (1u << 7u);
-		}
 		ubo.flags = flags;
 
 		Vector2 prev_jitter = reset_history ? p_taa_jitter : rbay->prev_taa_jitter;

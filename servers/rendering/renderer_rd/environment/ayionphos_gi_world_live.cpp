@@ -32,8 +32,6 @@
 
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
-#include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
-#include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_server_globals.h"
 
@@ -116,7 +114,6 @@ void AyionphosGIWorldLive::update_direct_light(
 	RD::get_singleton()->draw_command_begin_label("AyionphosGI WorldLive DirectLight");
 
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
-	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 	UniformSetCacheRD *usc = UniformSetCacheRD::get_singleton();
 	bool physical_units = RendererSceneRenderRD::get_singleton()->is_using_physical_light_units();
 
@@ -145,16 +142,9 @@ void AyionphosGIWorldLive::update_direct_light(
 	ubo.frame_index = p_frame_index;
 	ubo.has_sky_radiance = p_has_sky_radiance ? 1u : 0u;
 
-	// Collect Directional Lights (with real CSM world-to-shadow matrices) + Omni/Spot Lights
+	// Collect directional, omni, and spot lights.
 	uint32_t dir_count = 0;
 	LocalVector<PositionalLightGPU> pos_lights;
-
-	RID dir_shadow_tex = light_storage->directional_shadow_get_texture();
-	float dir_shadow_texel = (light_storage->directional_shadow_get_size() > 0) ? (1.0f / float(light_storage->directional_shadow_get_size())) : (1.0f / 2048.0f);
-	bool has_valid_dir_shadow_tex = dir_shadow_tex.is_valid();
-	if (!has_valid_dir_shadow_tex) {
-		dir_shadow_tex = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
-	}
 
 	auto process_light_instance = [&](RID p_li) {
 		if (!light_storage->owns_light_instance(p_li)) {
@@ -197,43 +187,8 @@ void AyionphosGIWorldLive::update_direct_light(
 			dl.color_shadow[0] = col.r;
 			dl.color_shadow[1] = col.g;
 			dl.color_shadow[2] = col.b;
-			bool has_shadow = RSG::light_storage->light_has_shadow(base) && has_valid_dir_shadow_tex;
-			dl.color_shadow[3] = has_shadow ? 1.0f : 0.0f;
-
-			if (has_shadow) {
-				RSE::LightDirectionalShadowMode smode = light_storage->light_directional_get_shadow_mode(base);
-				int split_count = (smode == RSE::LIGHT_DIRECTIONAL_SHADOW_ORTHOGONAL) ? 1 : ((smode == RSE::LIGHT_DIRECTIONAL_SHADOW_PARALLEL_2_SPLITS) ? 2 : 4);
-				float opacity = RSG::light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_OPACITY);
-				dl.split_info[0] = float(split_count);
-				dl.split_info[1] = opacity;
-				dl.split_info[2] = dir_shadow_texel;
-				dl.split_info[3] = 0.0f;
-
-				float base_bias = RSG::light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_BIAS) / 100.0f;
-				for (int s = 0; s < split_count; s++) {
-					Rect2 atlas_rect = light_storage->light_instance_get_directional_shadow_atlas_rect(p_li, s);
-					Projection shadow_cam = light_storage->light_instance_get_shadow_camera(p_li, s);
-					Transform3D shadow_xf = light_storage->light_instance_get_shadow_transform(p_li, s);
-
-					Projection correction;
-					correction.set_depth_correction(false, true, false);
-					Projection bias_mtx;
-					bias_mtx.set_light_bias();
-					Projection rect_mtx;
-					rect_mtx.set_light_atlas_rect(atlas_rect);
-
-					Projection world_to_shadow = rect_mtx * bias_mtx * (correction * shadow_cam) * Projection(shadow_xf.affine_inverse());
-					MaterialStorage::store_camera(world_to_shadow, dl.world_to_shadow[s]);
-
-					dl.atlas_rect[s][0] = atlas_rect.position.x;
-					dl.atlas_rect[s][1] = atlas_rect.position.y;
-					dl.atlas_rect[s][2] = atlas_rect.size.x;
-					dl.atlas_rect[s][3] = atlas_rect.size.y;
-
-					float bscale = light_storage->light_instance_get_shadow_bias_scale(p_li, s);
-					dl.shadow_biases[s] = MAX(base_bias * bscale, 0.0008f);
-				}
-			}
+			dl.color_shadow[3] = RSG::light_storage->light_has_shadow(base) ? 1.0f : 0.0f;
+			dl.shadow_params[0] = RSG::light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_OPACITY);
 		} else if (ltype == RSE::LIGHT_OMNI || ltype == RSE::LIGHT_SPOT) {
 			if (pos_lights.size() >= MAX_POS_LIGHTS) {
 				return;
@@ -318,7 +273,6 @@ void AyionphosGIWorldLive::update_direct_light(
 		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 4, sdf_ids[0]);
 		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 5, sdf_ids[1]);
 		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 6, sdf_ids[2]);
-		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 7, dir_shadow_tex);
 		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 8, p_rc_radiance_atlas);
 		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 9, p_rc_ubo);
 		_wl_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 10, p_rc_indirection_buf);

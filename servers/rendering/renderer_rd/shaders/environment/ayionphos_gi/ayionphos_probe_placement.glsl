@@ -123,22 +123,15 @@ void main() {
 	// Mark surrounding 2x2x2 World Radiance Cache cells so GPU-driven pool allocates probes on visible surfaces
 	if (dev_z > 0.0 && rc.enabled != 0u) {
 		uint rc_c = AY_RC_CLIPMAPS;
-		if ((ay_frame.flags & AY_FLAG_BAKED_WORLD_TRACE) != 0u) {
-			// Request both interpolation neighborhoods wherever the baked trace can choose either layer.
-			for (uint c = 0u; c < AY_RC_CLIPMAPS; c++) {
-				float weight = ay_rc_baked_clipmap_weight(rc, c, world_pos, ay_frame.camera_position.xyz);
-				if (weight > 0.0) {
-					mark_rc_corners(c, world_pos);
-					rc_c = c;
-					if (weight >= 1.0) {
-						break;
-					}
+		// Request both interpolation neighborhoods wherever the trace can choose either layer.
+		for (uint c = 0u; c < AY_RC_CLIPMAPS; c++) {
+			float weight = ay_rc_clipmap_weight(rc, c, world_pos, ay_frame.camera_position.xyz);
+			if (weight > 0.0) {
+				mark_rc_corners(c, world_pos);
+				rc_c = c;
+				if (weight >= 1.0) {
+					break;
 				}
-			}
-		} else {
-			rc_c = ay_rc_find_clipmap(rc, world_pos);
-			if (rc_c < AY_RC_CLIPMAPS) {
-				mark_rc_corners(rc_c, world_pos);
 			}
 		}
 		if (rc_c < AY_RC_CLIPMAPS) {

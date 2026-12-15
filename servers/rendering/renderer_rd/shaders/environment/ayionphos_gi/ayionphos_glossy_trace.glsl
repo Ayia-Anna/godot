@@ -283,6 +283,7 @@ void trace_hiz_glossy(
 		vec3 p_ray_origin_world,
 		vec3 p_ray_dir_world,
 		float p_max_world_dist,
+		bool p_use_full_res_depth,
 		out bool o_hit,
 		out bool o_uncertain,
 		out vec3 o_hit_screen_uvz,
@@ -340,15 +341,17 @@ void trace_hiz_glossy(
 
 	vec2 floor_offset = vec2(ray_dir_hiz.x < 0.0 ? -0.005 : 1.005, ray_dir_hiz.y < 0.0 ? -0.005 : 1.005);
 
-	int mip_level = 0;
+	// Sharp mirrors can resolve silhouettes smaller than one HiZ mip-0 texel.
+	int base_mip = p_use_full_res_depth ? -1 : 0;
+	vec2 base_texel = p_use_full_res_depth ? ay_frame.inv_screen_size * ay_frame.hiz_uv_scale : ay_frame.inv_hiz_size;
+	int mip_level = base_mip;
 	int max_mip = int(params.max_hiz_mip);
 	float cur_t = 0.0;
 	float last_above_t = 0.0;
 	vec3 cur_hiz = ray_start_hiz;
 
 	{
-		vec2 mip_res = vec2(ay_frame.hiz_size);
-		vec2 xy_plane = (floor(cur_hiz.xy * mip_res) + floor_offset) * ay_frame.inv_hiz_size;
+		vec2 xy_plane = (floor(cur_hiz.xy / base_texel) + floor_offset) * base_texel;
 		vec2 t_xy = (xy_plane - ray_start_hiz.xy) * inv_dir.xy;
 		cur_t = max(min(t_xy.x, t_xy.y), 0.0);
 		cur_hiz = ray_start_hiz + cur_t * ray_dir_hiz;
@@ -357,13 +360,18 @@ void trace_hiz_glossy(
 	uint iter = 0u;
 	uint max_iter = params.max_hiz_iterations;
 
-	while (mip_level >= 0 && iter < max_iter && cur_t < 1.0) {
+	while (mip_level >= base_mip && iter < max_iter && cur_t < 1.0) {
 		float mip_scale = exp2(float(mip_level));
-		vec2 mip_texel = ay_frame.inv_hiz_size * mip_scale;
+		vec2 mip_texel = mip_level < 0 ? base_texel : ay_frame.inv_hiz_size * mip_scale;
 		vec2 mip_res = 1.0 / mip_texel;
 
 		vec2 xy_plane = (floor(cur_hiz.xy * mip_res) + floor_offset) * mip_texel;
-		float tile_z = textureLod(sampler2D(hiz_texture, point_sampler), cur_hiz.xy, float(mip_level)).r;
+		float tile_z;
+		if (mip_level < 0) {
+			tile_z = textureLod(sampler2D(depth_buffer, point_sampler), cur_hiz.xy / ay_frame.hiz_uv_scale, 0.0).r;
+		} else {
+			tile_z = textureLod(sampler2D(hiz_texture, point_sampler), cur_hiz.xy, float(mip_level)).r;
+		}
 
 		vec3 plane_t = (vec3(xy_plane, tile_z) - ray_start_hiz) * inv_dir;
 		float z_plane_t = (ray_dir_hiz.z < 0.0 && plane_t.z >= cur_t) ? plane_t.z : 1.0;
@@ -389,7 +397,7 @@ void trace_hiz_glossy(
 	cur_t = (iter > 0u) ? min(cur_t, 1.0) : 0.0;
 	cur_hiz = ray_start_hiz + cur_t * ray_dir_hiz;
 
-	if (mip_level < 0 && cur_t < 1.0) {
+	if (mip_level < base_mip && cur_t < 1.0) {
 		vec2 hit_screen_uv = cur_hiz.xy / ay_frame.hiz_uv_scale;
 		float full_z = textureLod(sampler2D(depth_buffer, point_sampler), hit_screen_uv, 0.0).r;
 		if (full_z > 0.0) {
@@ -411,11 +419,13 @@ void trace_hiz_glossy(
 		vec2 remain_xy = ray_end_hiz.xy - cur_hiz.xy;
 		float remain_len = length(remain_xy);
 		if (remain_len > 1e-5) {
-			float search_t = min(length(ay_frame.inv_hiz_size * 2.0) / remain_len, 1.0);
+			float search_t = min(length(base_texel * 2.0) / remain_len, 1.0);
 			for (int s = 1; s <= 2; s++) {
 				vec3 sample_hiz = cur_hiz + (float(s) * 0.5) * search_t * (ray_end_hiz - cur_hiz);
 				if (all(greaterThan(sample_hiz.xy, vec2(0.0))) && all(lessThan(sample_hiz.xy, ay_frame.hiz_uv_scale))) {
-					float sz = textureLod(sampler2D(hiz_texture, point_sampler), sample_hiz.xy, 0.0).r;
+					float sz = p_use_full_res_depth
+							? textureLod(sampler2D(depth_buffer, point_sampler), sample_hiz.xy / ay_frame.hiz_uv_scale, 0.0).r
+							: textureLod(sampler2D(hiz_texture, point_sampler), sample_hiz.xy, 0.0).r;
 					if (sample_hiz.z > sz) {
 						o_uncertain = true;
 					}
@@ -500,14 +510,16 @@ void main() {
 			bool b_uncertain = false;
 			vec3 hit_uvz;
 			vec3 last_vis_uvz;
-			trace_hiz_glossy(ray_origin, ray_dir, ay_frame.max_screen_trace_dist, b_hit, b_uncertain, hit_uvz, last_vis_uvz);
+			bool has_world = (ay_frame.flags & AY_FLAG_HAS_WORLD_SCENE) != 0u;
+			bool sharp_mirror = has_world && eff_rough <= 0.04;
+			trace_hiz_glossy(ray_origin, ray_dir, ay_frame.max_screen_trace_dist, sharp_mirror, b_hit, b_uncertain, hit_uvz, last_vis_uvz);
 			b_hit = b_hit && !b_uncertain;
+
 
 			vec3 hit_world_pos = ay_reconstruct_world_pos(hit_uvz.xy, hit_uvz.z);
 			float hit_dist = clamp(length(hit_world_pos - world_pos), 0.0, ay_frame.max_world_trace_dist);
 			vec3 radiance = vec3(0.0);
 			bool b_moving = is_dynamic;
-			bool has_world = (ay_frame.flags & AY_FLAG_HAS_WORLD_SCENE) != 0u;
 			float ign = texelFetch(sampler3D(blue_noise_tex, point_sampler), ivec3((trace_coord + ivec2(5, 43)) & 63, int((ay_frame.frame_index + 5u) & 15u)), 0).r;
 
 			if (b_hit) {
@@ -523,9 +535,29 @@ void main() {
 					bool hit_dyn;
 					ay_decode_normal_roughness(hit_nr, hit_normal, hit_r, hit_dyn);
 					// A valid front-facing hit MUST oppose ray_dir (dot < 0). Reject coplanar floor/wall/sphere self-hits!
-					if (dot(hit_normal, ray_dir) > -0.02) {
+					float hit_facing = dot(hit_normal, ray_dir);
+					if (hit_facing > -0.02) {
 						b_hit = false;
 						b_uncertain = true;
+					} else if (sharp_mirror) {
+						// HZB treats each depth texel as a slab. Check that the mirror ray also
+						// intersects the real surface's tangent plane within that texel.
+						vec2 texel_center = (vec2(hit_px) + 0.5) * ay_frame.inv_screen_size;
+						vec3 plane_point = ay_reconstruct_world_pos(texel_center, hit_uvz.z);
+						float t_plane = dot(plane_point - ray_origin, hit_normal) / hit_facing;
+						vec3 plane_hit = ray_origin + ray_dir * t_plane;
+						vec4 plane_clip = ay_frame.world_to_clip * vec4(plane_hit, 1.0);
+						vec3 plane_ndc = plane_clip.xyz / max(plane_clip.w, 1e-5);
+						vec2 plane_uv = plane_ndc.xy * 0.5 + 0.5;
+						vec2 texel_offset = abs(plane_uv - texel_center) / ay_frame.inv_screen_size;
+						if (t_plane <= 0.0 || plane_clip.w <= 0.0 || any(greaterThan(texel_offset, vec2(0.5)))) {
+							b_hit = false;
+							b_uncertain = true;
+						} else {
+							hit_uvz = vec3(plane_uv, plane_ndc.z);
+							hit_world_pos = plane_hit;
+							hit_dist = min(length(plane_hit - world_pos), ay_frame.max_world_trace_dist);
+						}
 					}
 					b_moving = b_moving || hit_dyn;
 				}

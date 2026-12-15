@@ -49,10 +49,7 @@ public:
 	struct DirectionalLightGPU {
 		float dir_energy[4];
 		float color_shadow[4];
-		float split_info[4];
-		float shadow_biases[4];
-		float atlas_rect[4][4];
-		float world_to_shadow[4][16];
+		float shadow_params[4];
 	};
 
 	struct PositionalLightGPU {
@@ -103,7 +100,7 @@ public:
 	void ensure_initialized() { _ensure_initialized(); }
 	void free();
 
-	// Updates direct lighting (real CSM shadows + Omni/Spot) and Radiance Cache infinite multi-bounce across all live cascades.
+	// Updates direct lighting (world-space shadows for directional, omni, and spot lights) and Radiance Cache infinite multi-bounce across all live cascades.
 	void update_direct_light(
 			Ref<GI::SDFGI> p_sdfgi,
 			const RenderDataRD *p_render_data,

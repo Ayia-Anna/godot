@@ -143,6 +143,21 @@ vec3 sample_aniso_radiance(uint p_c, vec3 p_uvw, vec3 p_ray_dir) {
 	return hit_light * aniso_weight;
 }
 
+float rc_receiver_visibility(vec3 p_midpoint) {
+	vec3 midpoint = vec3(p_midpoint.x, p_midpoint.y * world_trace.y_mult, p_midpoint.z);
+	for (uint c = 0u; c < world_trace.cascade_count; c++) {
+		vec4 cascade = world_trace.cascade_offset_tocell[c];
+		vec3 grid_pos = (midpoint - cascade.xyz) * cascade.w;
+		if (all(greaterThanEqual(grid_pos, vec3(0.5))) && all(lessThan(grid_pos, vec3(world_trace.grid_size - 0.5)))) {
+			float sdf = sample_sdf(c, grid_pos / world_trace.grid_size) * 255.0 - 1.0;
+			return smoothstep(-0.25, 0.35, sdf);
+		}
+	}
+	return 1.0;
+}
+
+#include "ayionphos_rc_trace_inc.glsl"
+
 void main() {
 	uint idx = gl_GlobalInvocationID.x;
 	uint total_rays = min(compact_count.count, compact_count.max_rays);
@@ -168,43 +183,28 @@ void main() {
 	// UE 5.9 LumenReflectionTracing.usf (L726, L740): bias ray origin out of starting surface's voxel staircase
 	// and pull back 4 voxels from screen-trace handoff so SDF always starts outside surfaces.
 	float start_t = max(cell0 * (b_skip_rc ? 0.50 : 0.30), last_vis_dist - cell0 * 4.0);
-	vec3 origin_world = probe_world_pos + probe_normal * (cell0 * (b_skip_rc ? 1.15 : 0.75)) + ray_dir * start_t;
+	vec3 origin_world = probe_world_pos + probe_normal * (cell0 * (b_skip_rc ? 1.15 : 0.75));
+	vec3 start_pos = origin_world + ray_dir * start_t;
 
-	vec3 ray_pos = vec3(origin_world.x, origin_world.y * world_trace.y_mult, origin_world.z);
-	vec3 ray_dir_scaled = normalize(vec3(ray_dir.x, ray_dir.y * world_trace.y_mult, ray_dir.z));
+	vec3 ray_pos = vec3(start_pos.x, start_pos.y * world_trace.y_mult, start_pos.z);
+	vec3 scaled_direction = vec3(ray_dir.x, ray_dir.y * world_trace.y_mult, ray_dir.z);
+	float ray_scale = length(scaled_direction);
+	vec3 ray_dir_scaled = scaled_direction / ray_scale;
 	vec3 inv_dir = vec3(
 			abs(ray_dir_scaled.x) > 1e-6 ? 1.0 / ray_dir_scaled.x : 1e6,
 			abs(ray_dir_scaled.y) > 1e-6 ? 1.0 / ray_dir_scaled.y : 1e6,
 			abs(ray_dir_scaled.z) > 1e-6 ? 1.0 / ray_dir_scaled.z : 1e6);
 
-	// Check if World Radiance Cache has ready probes around this Screen Probe to cap near-field SDF marching
-	// (Skipped when b_skip_rc is set by sharp mirror reflections, matching UE 5.9 RadianceCacheMinRoughness!)
-	bool rc_active = !b_skip_rc && ((ay_frame.flags & AY_FLAG_USE_RADIANCE_CACHE) != 0u) && (rc.enabled != 0u);
-	uint rc_clip = rc_active ? ay_rc_find_clipmap(rc, probe_world_pos) : AY_RC_CLIPMAPS;
-	bool has_rc_probe = false;
-	ivec3 rc_base_world = ivec3(0);
-	vec3 rc_frac = vec3(0.0);
-	if (rc_clip < AY_RC_CLIPMAPS) {
-		vec3 fcell = probe_world_pos * rc.clipmap_spacing[rc_clip].y - vec3(rc.clipmap_origin_cell[rc_clip].xyz) - vec3(0.5);
-		ivec3 base_local = ivec3(floor(fcell));
-		rc_frac = clamp(fcell - vec3(base_local), vec3(0.0), vec3(1.0));
-		rc_base_world = rc.clipmap_origin_cell[rc_clip].xyz + base_local;
-		for (int dz = 0; dz < 2 && !has_rc_probe; dz++) {
-			for (int dy = 0; dy < 2 && !has_rc_probe; dy++) {
-				for (int dx = 0; dx < 2 && !has_rc_probe; dx++) {
-					ivec3 wc = rc_base_world + ivec3(dx, dy, dz);
-					if (ay_rc_world_cell_in_clipmap(rc, rc_clip, wc)) {
-						if (ay_rc_is_probe_ready(rc_indirection.pool_idx[ay_rc_toroidal_cell_index(rc_clip, wc)])) {
-							has_rc_probe = true;
-						}
-					}
-				}
-			}
-		}
+	AyRCCoverage coverage;
+	bool can_sample_rc = !b_skip_rc && ((ay_frame.flags & AY_FLAG_USE_RADIANCE_CACHE) != 0u) && (rc.enabled != 0u);
+	if (can_sample_rc) {
+		float dither = ay_hash22(uvec2(trace_buf_coord), ay_frame.frame_index & 15u).x;
+		can_sample_rc = get_rc_coverage(probe_world_pos, dither, coverage);
 	}
-
-	float trace_cutoff = has_rc_probe ? min(ay_frame.max_world_trace_dist, rc.clipmap_spacing[rc_clip].z) : ay_frame.max_world_trace_dist;
-	float max_remain = max(trace_cutoff - start_t, 0.0);
+	bool b_reached_rc = false;
+	vec4 rc_value;
+	float rc_distance;
+	float max_remain = max(ay_frame.max_world_trace_dist - start_t, 0.0);
 	float traveled = start_t;
 	bool b_hit = false;
 	// UE 5.9 GlobalDistanceFieldUtils.ush (L166-176): track MaxDistance along the ray so surface expansion
@@ -218,7 +218,7 @@ void main() {
 	int total_steps = 0;
 	int max_steps = int(world_trace.max_steps);
 
-	for (uint c = 0u; c < world_trace.cascade_count && !b_hit && max_remain > 0.05 && total_steps < max_steps; c++) {
+	for (uint c = 0u; c < world_trace.cascade_count && !b_hit && !b_reached_rc && max_remain > 0.05 && total_steps < max_steps; c++) {
 		vec3 offset = world_trace.cascade_offset_tocell[c].xyz;
 		float to_cell = world_trace.cascade_offset_tocell[c].w;
 		vec3 pos = (ray_pos - offset) * to_cell;
@@ -231,7 +231,7 @@ void main() {
 		vec3 t0 = -pos * inv_dir;
 		vec3 t1 = (vec3(world_trace.grid_size) - pos) * inv_dir;
 		vec3 tmax = max(t0, t1);
-		float max_advance = min(max_remain * to_cell, min(tmax.x, min(tmax.y, tmax.z)));
+		float max_advance = min(max_remain * (to_cell * ray_scale), min(tmax.x, min(tmax.y, tmax.z)));
 
 		// UE 5.9 LumenReflectionTracing.usf (L747): dither SDF step factor on near-mirror rays to break up stepping bands
 		float step_factor = 0.90;
@@ -253,7 +253,7 @@ void main() {
 			last_uvw = uvw;
 			last_dist = dist;
 
-			float cur_traveled = traveled + advance / to_cell;
+			float cur_traveled = traveled + advance / (to_cell * ray_scale);
 			max_sdf_seen = max(max_sdf_seen, dist);
 			// UE 5.9 LumenReflectionTracing.usf (L743): bExpandSurfaceUsingRayTimeInsteadOfMaxDistance = false.
 			// Require escaping the starting surface's voxel staircase into open air before triggering a hit.
@@ -278,8 +278,15 @@ void main() {
 					}
 				}
 				hit_uvw = (pos + ray_dir_scaled * hi_a) * inv_grid;
-				traveled = max(traveled + hi_a / to_cell, 0.0);
+				traveled = max(traveled + hi_a / (to_cell * ray_scale), 0.0);
 				break;
+			}
+			if (can_sample_rc && cur_traveled >= coverage.handoff_distance) {
+				can_sample_rc = false;
+				b_reached_rc = sample_rc(coverage, probe_world_pos, origin_world, probe_normal, ray_dir, cell0 * 0.65, rc_value, rc_distance);
+				if (b_reached_rc) {
+					break;
+				}
 			}
 			prev_advance = advance;
 			has_prev_adv = true;
@@ -287,8 +294,8 @@ void main() {
 			advance += max(dist * step_factor, min_step);
 		}
 
-		if (!b_hit) {
-			float step_world = max_advance / to_cell;
+		if (!b_hit && !b_reached_rc) {
+			float step_world = max_advance / (to_cell * ray_scale);
 			pos += ray_dir_scaled * max_advance;
 			ray_pos = pos / to_cell + offset;
 			traveled += step_world;
@@ -303,9 +310,13 @@ void main() {
 		hit_uvw = last_uvw;
 	}
 
+	// A ray that finished marching the live cascades may still use the cache outside them.
+	if (!b_hit && can_sample_rc && total_steps < max_steps) {
+		b_reached_rc = sample_rc(coverage, probe_world_pos, origin_world, probe_normal, ray_dir, cell0 * 0.65, rc_value, rc_distance);
+	}
+
 	vec3 radiance;
 	float hit_dist;
-	bool b_reached_rc = false;
 	float rc_sky_vis = 0.0;
 
 	if (b_hit) {
@@ -315,106 +326,11 @@ void main() {
 			radiance += sample_sky_fallback(ray_dir, sky_mip) * ay_frame.sky_leaking;
 		}
 		hit_dist = clamp(traveled, 0.0, ay_frame.max_world_trace_dist);
-	} else if (has_rc_probe) {
-		// Trilinear + Sphere Parallax lookup into World Radiance Cache
-		vec4 rc_accum = vec4(0.0);
-		float dist_accum = 0.0;
-		float w_sum = 0.0;
-		vec4 rc_fb_accum = vec4(0.0);
-		float dist_fb_accum = 0.0;
-		float w_fb_sum = 0.0;
-		float rc_spacing = rc.clipmap_spacing[rc_clip].x;
-
-		for (int dz = 0; dz < 2; dz++) {
-			for (int dy = 0; dy < 2; dy++) {
-				for (int dx = 0; dx < 2; dx++) {
-					ivec3 wc = rc_base_world + ivec3(dx, dy, dz);
-					if (!ay_rc_world_cell_in_clipmap(rc, rc_clip, wc)) {
-						continue;
-					}
-					uint raw = rc_indirection.pool_idx[ay_rc_toroidal_cell_index(rc_clip, wc)];
-					if (!ay_rc_is_probe_ready(raw)) {
-						continue;
-					}
-					float tw = ((dx == 0) ? (1.0 - rc_frac.x) : rc_frac.x) *
-							((dy == 0) ? (1.0 - rc_frac.y) : rc_frac.y) *
-							((dz == 0) ? (1.0 - rc_frac.z) : rc_frac.z);
-					tw = max(tw, 1e-4);
-
-					vec3 rc_pos = ay_rc_cell_world_pos(rc, rc_clip, wc) + rc_meta.meta[raw & 0x7FFFFFFFu].world_offset.xyz;
-					// Hard-reject probes behind our surface plane (never let an outdoor probe above a roof tie with an indoor probe!)
-					float plane_bias = dot(rc_pos - probe_world_pos, probe_normal);
-					float normal_w = smoothstep(-0.02, 0.16, plane_bias);
-					if (normal_w <= 1e-4) {
-						continue;
-					}
-
-					// UE 5.9 analytical sphere parallax + bounded solid-angle correction
-					float reproj_radius = max(rc.clipmap_spacing[rc_clip].z * 1.5, rc_spacing * 2.5);
-					vec3 sample_dir;
-					float solid_angle_corr;
-					ay_rc_sphere_parallax(probe_world_pos, ray_dir, rc_pos, reproj_radius, sample_dir, solid_angle_corr);
-
-					vec2 rc_uv = ay_rc_probe_oct_border_uv(raw, sample_dir);
-					vec4 rc_val = textureLod(sampler2D(rc_radiance_atlas, linear_sampler), rc_uv, 0.0);
-					rc_val.rgb *= solid_angle_corr;
-					float approx_hit_dist = max(texelFetch(sampler2D(rc_hit_dist_atlas, point_sampler), ay_rc_probe_depth_texel(raw, sample_dir), 0).r, rc_spacing * 0.5);
-
-					// 1) Lightweight 1-tap midpoint SDF check (since OFFSET_USING_GBUFFER already pulls visible probes indoors,
-					// this saves 67% of 3D SDF reads while still blocking perpendicular 90-deg corner walls smoothly!)
-					float vis_w = 1.0;
-					vec3 seg_start = probe_world_pos + probe_normal * (cell0 * 0.65);
-					vec3 c0_off = world_trace.cascade_offset_tocell[0].xyz;
-					float c0_to_cell = world_trace.cascade_offset_tocell[0].w;
-					vec3 sp = mix(seg_start, rc_pos, 0.50);
-					vec3 sp_scaled = vec3(sp.x, sp.y * world_trace.y_mult, sp.z);
-					vec3 gpos = (sp_scaled - c0_off) * c0_to_cell;
-					if (all(greaterThanEqual(gpos, vec3(0.5))) && all(lessThan(gpos, vec3(world_trace.grid_size - 0.5)))) {
-						float sd = sample_sdf(0u, gpos * inv_grid) * 255.0 - 1.0;
-						vis_w = smoothstep(-0.25, 0.35, sd);
-					}
-
-					// 2) Smooth UE 5.9 probe depth mutual visibility check (catches walls outside Cascade 0)
-					vec3 rc_to_probe = seg_start - rc_pos;
-					float d_rc_probe = length(rc_to_probe);
-					if (d_rc_probe > 0.20 && vis_w > 1e-3) {
-						vec3 dir_to_probe = rc_to_probe / d_rc_probe;
-						float probe_vis = texelFetch(sampler2D(rc_hit_dist_atlas, point_sampler), ay_rc_probe_depth_texel(raw, dir_to_probe), 0).r;
-						vis_w *= smoothstep(d_rc_probe * 0.45, d_rc_probe * 0.85, probe_vis);
-					}
-
-					float w = tw * normal_w * vis_w;
-					rc_accum += rc_val * w;
-					dist_accum += approx_hit_dist * w;
-					w_sum += w;
-
-					// Keep indoor-only fallback (plane_bias > 0) in case rafters occlude all nearby indoor probes
-					float fb_w = tw * normal_w;
-					rc_fb_accum += rc_val * fb_w;
-					dist_fb_accum += approx_hit_dist * fb_w;
-					w_fb_sum += fb_w;
-				}
-			}
-		}
-
-		if (w_sum <= 1e-4 && w_fb_sum > 1e-4) {
-			rc_accum = rc_fb_accum;
-			dist_accum = dist_fb_accum;
-			w_sum = w_fb_sum;
-		}
-
-		if (w_sum > 1e-5) {
-			rc_accum /= w_sum;
-			rc_sky_vis = clamp(rc_accum.a, 0.0, 1.0);
-			radiance = rc_accum.rgb + sample_sky_fallback(ray_dir, sky_mip) * rc_sky_vis;
-			radiance = ay_clamp_firefly(radiance, ay_frame.max_ray_intensity);
-			hit_dist = clamp(dist_accum / w_sum, trace_cutoff, ay_frame.max_world_trace_dist);
-			b_reached_rc = true;
-			b_hit = (rc_sky_vis < 0.5);
-		} else {
-			radiance = sample_sky_fallback(ray_dir, sky_mip);
-			hit_dist = ay_frame.max_world_trace_dist;
-		}
+	} else if (b_reached_rc) {
+		rc_sky_vis = clamp(rc_value.a, 0.0, 1.0);
+		radiance = ay_clamp_firefly(rc_value.rgb + sample_sky_fallback(ray_dir, sky_mip) * rc_sky_vis, ay_frame.max_ray_intensity);
+		hit_dist = rc_distance;
+		b_hit = rc_sky_vis < 0.5;
 	} else {
 		radiance = sample_sky_fallback(ray_dir, sky_mip);
 		hit_dist = ay_frame.max_world_trace_dist;

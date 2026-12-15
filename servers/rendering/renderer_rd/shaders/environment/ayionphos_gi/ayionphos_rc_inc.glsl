@@ -65,7 +65,7 @@ uint ay_rc_find_clipmap(AyRCUniformData p_rc, vec3 p_world_pos) {
 
 // Fade against the continuous camera position so scrolling the toroidal grid by a cell cannot
 // move a fully weighted sample across the boundary. Leave room for the snap and the eight taps.
-float ay_rc_baked_clipmap_weight(AyRCUniformData p_rc, uint p_clip, vec3 p_world_pos, vec3 p_camera_pos) {
+float ay_rc_clipmap_weight(AyRCUniformData p_rc, uint p_clip, vec3 p_world_pos, vec3 p_camera_pos) {
 	vec3 delta = abs(p_world_pos - p_camera_pos) * p_rc.clipmap_spacing[p_clip].y;
 	float edge_distance = float(AY_RC_GRID_DIM) * 0.5 - max(delta.x, max(delta.y, delta.z));
 	return smoothstep(1.5, 3.5, edge_distance);

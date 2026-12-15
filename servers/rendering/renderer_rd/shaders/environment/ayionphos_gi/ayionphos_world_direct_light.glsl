@@ -17,10 +17,7 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 struct AyDirectionalLight {
 	vec4 dir_energy; // xyz = direction light points toward (normalized), w = energy * exposure
 	vec4 color_shadow; // rgb = linear color, w = has_shadow (>0.5)
-	vec4 split_info; // x = split_count, y = shadow_opacity, z = shadow_texel_size, w = pad
-	vec4 shadow_biases; // per-split depth bias
-	vec4 atlas_rect[4]; // xy = origin, zw = size in directional_shadow_atlas UV
-	mat4 world_to_shadow[4]; // world pos -> directional_shadow_atlas (u, v, z, 1)
+	vec4 shadow_params; // x = shadow opacity
 };
 
 struct AyPositionalLight {
@@ -81,7 +78,6 @@ pos_lights;
 layout(set = 0, binding = 4) uniform texture3D sdf_cascade_0;
 layout(set = 0, binding = 5) uniform texture3D sdf_cascade_1;
 layout(set = 0, binding = 6) uniform texture3D sdf_cascade_2;
-layout(set = 0, binding = 7) uniform texture2D directional_shadow_depth;
 layout(set = 0, binding = 8) uniform texture2D rc_radiance_atlas;
 layout(set = 0, binding = 9, std140) uniform RadianceCacheUBO {
 	AyRCUniformData rc;
@@ -139,7 +135,7 @@ float get_omni_attenuation(float p_dist, float p_inv_range, float p_decay) {
 }
 
 // Trace SDF shadow ray across cascades starting at wdata.cascade_idx. Returns visibility in [0, 1].
-float trace_sdf_shadow(vec3 p_origin_scaled, vec3 p_dir_scaled, float p_max_dist) {
+float trace_sdf_shadow(vec3 p_origin_scaled, vec3 p_dir_scaled, float p_max_dist, bool p_soft_shadow) {
 	vec3 inv_dir = vec3(
 			abs(p_dir_scaled.x) > 1e-6 ? 1.0 / p_dir_scaled.x : 1e6,
 			abs(p_dir_scaled.y) > 1e-6 ? 1.0 / p_dir_scaled.y : 1e6,
@@ -172,7 +168,9 @@ float trace_sdf_shadow(vec3 p_origin_scaled, vec3 p_dir_scaled, float p_max_dist
 			if (d < 0.05) {
 				return 0.0;
 			}
-			min_occ = min(min_occ, clamp(d * 0.5, 0.0, 1.0));
+			if (p_soft_shadow) {
+				min_occ = min(min_occ, clamp(d * 0.5, 0.0, 1.0));
+			}
 			advance += max(d, 0.35);
 		}
 
@@ -191,45 +189,6 @@ float trace_sdf_shadow(vec3 p_origin_scaled, vec3 p_dir_scaled, float p_max_dist
 	return min_occ;
 }
 
-// Sample real Godot CSM Directional Shadow Map (Reverse-Z: lit when pssm.z > shadow_depth).
-// Returns true if the world point fell inside a valid CSM split; false triggers SDF fallback.
-bool sample_csm_shadow(uint p_light_idx, vec3 p_world_pos, out float o_visibility) {
-	o_visibility = 1.0;
-	int split_count = int(wdata.dir_lights[p_light_idx].split_info.x + 0.5);
-	float texel = wdata.dir_lights[p_light_idx].split_info.z;
-
-	for (int s = 0; s < 4; s++) {
-		if (s >= split_count) {
-			break;
-		}
-		vec4 sc = wdata.dir_lights[p_light_idx].world_to_shadow[s] * vec4(p_world_pos, 1.0);
-		if (abs(sc.w) < 1e-6) {
-			continue;
-		}
-		vec3 pssm = sc.xyz / sc.w;
-		vec4 rect = wdata.dir_lights[p_light_idx].atlas_rect[s];
-		vec2 margin = vec2(texel * 2.0);
-		if (all(greaterThanEqual(pssm.xy, rect.xy + margin)) &&
-				all(lessThanEqual(pssm.xy, rect.xy + rect.zw - margin)) &&
-				pssm.z > 0.0005 && pssm.z < 0.9995) {
-			float bias = wdata.dir_lights[p_light_idx].shadow_biases[s];
-			float ref_z = pssm.z + bias;
-
-			// 4-tap PCF in directional_shadow_atlas for smooth voxel-scale shadows
-			vec2 ofs = vec2(texel * 1.25);
-			float lit = 0.0;
-			lit += (ref_z > textureLod(sampler2D(directional_shadow_depth, point_sampler), pssm.xy + vec2(-ofs.x, -ofs.y), 0.0).r) ? 1.0 : 0.0;
-			lit += (ref_z > textureLod(sampler2D(directional_shadow_depth, point_sampler), pssm.xy + vec2(ofs.x, -ofs.y), 0.0).r) ? 1.0 : 0.0;
-			lit += (ref_z > textureLod(sampler2D(directional_shadow_depth, point_sampler), pssm.xy + vec2(-ofs.x, ofs.y), 0.0).r) ? 1.0 : 0.0;
-			lit += (ref_z > textureLod(sampler2D(directional_shadow_depth, point_sampler), pssm.xy + vec2(ofs.x, ofs.y), 0.0).r) ? 1.0 : 0.0;
-			float raw_vis = lit * 0.25;
-			float opacity = wdata.dir_lights[p_light_idx].split_info.y;
-			o_visibility = mix(1.0, raw_vis, opacity);
-			return true;
-		}
-	}
-	return false;
-}
 
 // O(1) World Radiance Cache lookup for true infinite multi-bounce GI across ALL 3 cascades!
 vec3 sample_rc_hemisphere_bounce(uint p_pool_idx, vec3 p_normal) {
@@ -396,7 +355,7 @@ void main() {
 		}
 	}
 
-	// 2. Directional Lights with REAL CSM Shadow Map lookup (eliminates dark corners!) + SDF fallback outside CSM range
+	// 2. Trace shadows in world space so voxel lighting stays consistent outside the current view.
 	for (uint d = 0u; d < wdata.directional_count; d++) {
 		vec3 to_light = -wdata.dir_lights[d].dir_energy.xyz;
 		float energy = wdata.dir_lights[d].dir_energy.w;
@@ -414,13 +373,12 @@ void main() {
 
 			float vis = 1.0;
 			if (has_shadow) {
-				// Push sample point outward along the face normal so wall/floor corners never self-shadow in CSM!
-				vec3 face_world = world_pos + aniso_dir[k] * (cell_size * 0.65) + to_light * (cell_size * 0.30);
-				if (!sample_csm_shadow(d, face_world, vis)) {
-					vec3 ray_start = pos_scaled + aniso_dir[k] * (cell_size * 0.65) + vec3(to_light.x, to_light.y * wdata.y_mult, to_light.z) * (cell_size * 0.55);
-					vec3 dir_s = normalize(vec3(to_light.x, to_light.y * wdata.y_mult, to_light.z));
-					vis = trace_sdf_shadow(ray_start, dir_s, 1e5);
-				}
+				vec3 direction_scaled = normalize(vec3(to_light.x, to_light.y * wdata.y_mult, to_light.z));
+				vec3 ray_start = pos_scaled + (aniso_dir[k] * 0.65 + direction_scaled * 0.55) * cell_size;
+				// A sun ray must hit an occluder to block the light. Clearance just above the
+				// originating voxel is small even when the path to the sun is unobstructed.
+				float shadow = trace_sdf_shadow(ray_start, direction_scaled, 1e5, false);
+				vis = mix(1.0, shadow, wdata.dir_lights[d].shadow_params.x);
 			}
 			light_accum[k] += albedo * lcol * (ndotl * vis);
 		}
@@ -467,7 +425,7 @@ void main() {
 		if (pos_lights.data[i].spot_info.w > 0.5 && dist > cell_size * 1.2) {
 			vec3 dir_s = normalize(vec3(to_light.x, to_light.y * wdata.y_mult, to_light.z));
 			vec3 ray_start = pos_scaled + sign(dir_s) * (cell_size * 0.48) + dir_s * (cell_size * 0.45);
-			vis = trace_sdf_shadow(ray_start, dir_s, max(dist - cell_size * 1.1, 0.0));
+			vis = trace_sdf_shadow(ray_start, dir_s, max(dist - cell_size * 1.1, 0.0), true);
 		}
 
 		if (vis > 0.001) {
