@@ -49,6 +49,8 @@ public:
 		COMPLETION_TYPE_PRAGMA_DIRECTIVE,
 		COMPLETION_TYPE_PRAGMA,
 		COMPLETION_TYPE_CONDITION,
+		COMPLETION_TYPE_FEATURE_GROUP,
+		COMPLETION_TYPE_FEATURE_OPTION,
 		COMPLETION_TYPE_INCLUDE_PATH,
 	};
 
@@ -146,6 +148,11 @@ private:
 	};
 
 	struct State {
+		// Includes share State with the root processor, but not its public features array.
+		HashMap<String, Vector<String>> feature_options;
+		HashMap<String, String> selected_features;
+		HashSet<String> ambiguous_features;
+		String completion_group;
 		HashSet<String> feature_names;
 		RBMap<String, Define *> defines;
 		List<Branch> branches;
@@ -203,9 +210,11 @@ private:
 	void add_region(int p_line, bool p_enabled, Region *p_parent_region);
 	void start_branch_condition(Tokenizer *p_tokenizer, bool p_success, bool p_continue = false);
 
+	bool reject_ambiguous_feature(const String &p_name, int p_line);
+	Error expand_feature_queries(String &r_condition, int p_line);
 	Error expand_condition(const String &p_string, int p_line, String &r_result);
 	void expand_output_macros(int p_start, int p_line);
-	Error expand_macros(const String &p_string, int p_line, String &r_result);
+	Error expand_macros(const String &p_string, int p_line, String &r_result, bool p_condition = false);
 	bool expand_macros_once(const String &p_line, int p_line_number, const RBMap<String, Define *>::Element *p_define_pair, String &r_expanded);
 	bool find_match(const String &p_string, const String &p_value, int &r_index, int &r_index_start);
 	void concatenate_macro_body(String &r_body);

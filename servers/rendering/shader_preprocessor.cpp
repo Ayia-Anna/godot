@@ -488,7 +488,7 @@ void ShaderPreprocessor::process_elif(Tokenizer *p_tokenizer) {
 		return;
 	}
 
-	error = expand_macros(body, line, body);
+	error = expand_macros(body, line, body, true);
 	if (error != OK) {
 		return;
 	}
@@ -609,7 +609,7 @@ void ShaderPreprocessor::process_if(Tokenizer *p_tokenizer) {
 		return;
 	}
 
-	error = expand_macros(body, line, body);
+	error = expand_macros(body, line, body, true);
 	if (error != OK) {
 		return;
 	}
@@ -655,6 +655,9 @@ void ShaderPreprocessor::process_ifdef(Tokenizer *p_tokenizer) {
 		return;
 	}
 
+	if (reject_ambiguous_feature(label, line)) {
+		return;
+	}
 	bool success = state->defines.has(label);
 	start_branch_condition(p_tokenizer, success);
 
@@ -677,6 +680,9 @@ void ShaderPreprocessor::process_ifndef(Tokenizer *p_tokenizer) {
 		return;
 	}
 
+	if (reject_ambiguous_feature(label, line)) {
+		return;
+	}
 	bool success = !state->defines.has(label);
 	start_branch_condition(p_tokenizer, success);
 
@@ -832,9 +838,17 @@ void ShaderPreprocessor::process_pragma(Tokenizer *p_tokenizer) {
 				continue;
 			}
 			const String macro = group + "_" + word;
-			if (state->feature_names.has(macro) || state->defines.has(macro)) {
+			if (options.has(word) || (!state->feature_names.has(macro) && state->defines.has(macro))) {
 				set_error(vformat(RTR("Duplicate shader feature macro '%s'."), macro), line);
 				return;
+			}
+			if (state->feature_names.has(macro)) {
+				// A legacy spelling must be unique across *all* options, even inactive ones.
+				state->ambiguous_features.insert(macro);
+				if (state->defines.has(macro)) {
+					memdelete(state->defines[macro]);
+					state->defines.erase(macro);
+				}
 			}
 			state->feature_names.insert(macro);
 			options.push_back(word);
@@ -852,7 +866,12 @@ void ShaderPreprocessor::process_pragma(Tokenizer *p_tokenizer) {
 		info["stages"] = label == policy ? "all" : label.trim_prefix(policy + "_");
 		info["source_line"] = line + 1;
 		features.push_back(info);
-		insert_builtin_define(group + "_" + selected, "1", *state);
+		state->feature_options[group] = options;
+		state->selected_features[group] = selected;
+		const String selected_macro = group + "_" + selected;
+		if (!state->ambiguous_features.has(selected_macro)) {
+			insert_builtin_define(selected_macro, "1", *state);
+		}
 		return;
 	}
 	if (label == "disable_preprocessor" && state->feature_names.is_empty()) {
@@ -930,7 +949,64 @@ void ShaderPreprocessor::expand_output_macros(int p_start, int p_line_number) {
 	add_to_output(line);
 }
 
+bool ShaderPreprocessor::reject_ambiguous_feature(const String &p_name, int p_line) {
+	if (!state->ambiguous_features.has(p_name)) {
+		return false;
+	}
+	set_error(vformat(RTR("Ambiguous shader feature macro '%s'. Use #if feature(GROUP, OPTION) instead."), p_name), p_line);
+	return true;
+}
+
+Error ShaderPreprocessor::expand_feature_queries(String &r_condition, int p_line) {
+	// Resolve literal identifiers before ordinary macro expansion. In particular,
+	// neither argument is split on underscores or expanded as a legacy macro.
+	int pos = 0;
+	int start = 0;
+	while (find_match(r_condition, "feature", start, pos)) {
+		int open = pos - 1;
+		while (open < r_condition.length() && is_char_space(r_condition[open])) {
+			open++;
+		}
+		if (open >= r_condition.length() || r_condition[open] != '(') {
+			continue;
+		}
+		const int end = r_condition.find(")", open + 1);
+		const String args = r_condition.substr(open + 1, end < 0 ? -1 : end - open - 1);
+		const int comma = args.find(",");
+		const String group = args.left(comma < 0 ? args.length() : comma).strip_edges();
+		const int cursor = args.find_char(CURSOR);
+		if (cursor >= 0) {
+			state->completion_type = comma < 0 || cursor < comma ? COMPLETION_TYPE_FEATURE_GROUP : COMPLETION_TYPE_FEATURE_OPTION;
+			state->completion_group = group;
+			state->completion_show_defines = false;
+			return FAILED;
+		}
+		const String option = comma < 0 ? String() : args.substr(comma + 1).strip_edges();
+		if (end < 0 || !group.is_valid_ascii_identifier() || !option.is_valid_ascii_identifier()) {
+			set_error(RTR("Expected feature(GROUP, OPTION) with two identifiers."), p_line);
+			return FAILED;
+		}
+		const Vector<String> *options = state->feature_options.getptr(group);
+		if (!options) {
+			set_error(vformat(RTR("Unknown shader feature group '%s'."), group), p_line);
+			return FAILED;
+		}
+		if (!options->has(option)) {
+			set_error(vformat(RTR("Unknown option '%s' for shader feature group '%s'."), option, group), p_line);
+			return FAILED;
+		}
+		const String value = state->selected_features[group] == option ? "true" : "false";
+		r_condition = r_condition.left(start) + value + r_condition.substr(end + 1);
+		pos = start + value.length();
+	}
+	return OK;
+}
+
 Error ShaderPreprocessor::expand_condition(const String &p_string, int p_line, String &r_expanded) {
+	String result = p_string;
+	if (!state->defines.has("feature") && expand_feature_queries(result, p_line) != OK) {
+		return FAILED;
+	}
 	// Checks bracket count to be even + check the cursor position.
 	{
 		int bracket_start_count = 0;
@@ -959,8 +1035,6 @@ Error ShaderPreprocessor::expand_condition(const String &p_string, int p_line, S
 			return FAILED;
 		}
 	}
-
-	String result = p_string;
 
 	int index = 0;
 	int index_start = 0;
@@ -1042,7 +1116,11 @@ Error ShaderPreprocessor::expand_condition(const String &p_string, int p_line, S
 				index_end = post_bracket_index;
 			}
 
-			String body = state->defines.has(vector_to_string(text)) ? "true" : "false";
+			const String label = vector_to_string(text);
+			if (reject_ambiguous_feature(label, p_line)) {
+				return FAILED;
+			}
+			String body = state->defines.has(label) ? "true" : "false";
 			String temp = result;
 
 			result = result.substr(0, index) + body;
@@ -1059,7 +1137,7 @@ Error ShaderPreprocessor::expand_condition(const String &p_string, int p_line, S
 	return OK;
 }
 
-Error ShaderPreprocessor::expand_macros(const String &p_string, int p_line, String &r_expanded) {
+Error ShaderPreprocessor::expand_macros(const String &p_string, int p_line, String &r_expanded, bool p_condition) {
 	String iterative = p_string;
 	int pass_count = 0;
 	bool expanded = true;
@@ -1070,6 +1148,9 @@ Error ShaderPreprocessor::expand_macros(const String &p_string, int p_line, Stri
 		// As long as we find something to expand, keep going.
 		for (const RBMap<String, Define *>::Element *E = state->defines.front(); E; E = E->next()) {
 			if (expand_macros_once(iterative, p_line, E, iterative)) {
+				if (p_condition && !state->defines.has("feature") && expand_feature_queries(iterative, p_line) != OK) {
+					return FAILED;
+				}
 				expanded = true;
 			}
 		}
@@ -1081,6 +1162,13 @@ Error ShaderPreprocessor::expand_macros(const String &p_string, int p_line, Stri
 		}
 	}
 
+	for (const String &macro : state->ambiguous_features) {
+		int pos = 0;
+		int start = 0;
+		if (find_match(iterative, macro, start, pos) && reject_ambiguous_feature(macro, p_line)) {
+			return FAILED;
+		}
+	}
 	r_expanded = iterative;
 
 	if (!state->error.is_empty()) {
@@ -1500,6 +1588,9 @@ Error ShaderPreprocessor::preprocess(State *p_state, const String &p_code, Strin
 		}
 
 		expand_output_macros(last_size, p_tokenizer.get_line());
+		if (!state->error.is_empty()) {
+			return FAILED;
+		}
 	}
 
 	r_result = vector_to_string(output);
@@ -1526,12 +1617,12 @@ Error ShaderPreprocessor::preprocess(State *p_state, const String &p_code, Strin
 				probe.selections[group] = option;
 				String other;
 				if (probe.preprocess(p_code, state->current_filename, other) != OK) {
-					set_error(vformat(RTR("SF001: Unable to preprocess '%s_%s'."), group, option), int(info["source_line"]) - 1);
+					set_error(vformat(RTR("SF001: Unable to preprocess 'feature(%s, %s)'."), group, option), int(info["source_line"]) - 1);
 					r_result.clear();
 					return FAILED;
 				}
 				if (_feature_stage_signature(other, check_vertex) != baseline) {
-					set_error(vformat(RTR("SF002: '%s_%s' changes shared declarations or code reachable from the %s stage."), group, option, check_vertex ? "vertex" : "fragment"), int(info["source_line"]) - 1);
+					set_error(vformat(RTR("SF002: 'feature(%s, %s)' changes shared declarations or code reachable from the %s stage."), group, option, check_vertex ? "vertex" : "fragment"), int(info["source_line"]) - 1);
 					r_result.clear();
 					return FAILED;
 				}
@@ -1628,7 +1719,23 @@ Error ShaderPreprocessor::preprocess_for_editor(const String &p_code, const Stri
 				}
 
 			} break;
+			case COMPLETION_TYPE_FEATURE_GROUP: {
+				for (const KeyValue<String, Vector<String>> &entry : state->feature_options) {
+					r_completion_options->push_back(EditorLanguage::CompletionOption(entry.key, EditorLanguage::CompletionKind::CONSTANT));
+				}
+			} break;
+			case COMPLETION_TYPE_FEATURE_OPTION: {
+				const Vector<String> *options = state->feature_options.getptr(state->completion_group);
+				if (options) {
+					for (const String &name : *options) {
+						r_completion_options->push_back(EditorLanguage::CompletionOption(name, EditorLanguage::CompletionKind::CONSTANT));
+					}
+				}
+			} break;
 			case COMPLETION_TYPE_CONDITION: {
+				if (!state->feature_options.is_empty() && !state->defines.has("feature")) {
+					r_completion_options->push_back(EditorLanguage::CompletionOption("feature", EditorLanguage::CompletionKind::PLAIN_TEXT));
+				}
 				EditorLanguage::CompletionOption option("defined", EditorLanguage::CompletionKind::PLAIN_TEXT);
 				r_completion_options->push_back(option);
 
@@ -1647,7 +1754,7 @@ Error ShaderPreprocessor::preprocess_for_editor(const String &p_code, const Stri
 	if (r_completion_options && (state->completion_show_defines || state->completion_type == COMPLETION_TYPE_CONDITION)) {
 		// Unselected options are intentionally undefined but still valid predicates.
 		for (const String &macro : state->feature_names) {
-			if (!state->defines.has(macro)) {
+			if (!state->defines.has(macro) && !state->ambiguous_features.has(macro)) {
 				r_completion_options->push_back(EditorLanguage::CompletionOption(macro, EditorLanguage::CompletionKind::CONSTANT));
 			}
 		}

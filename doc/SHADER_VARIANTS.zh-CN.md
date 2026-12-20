@@ -15,6 +15,7 @@
 | C2 · 编译和编辑器 | 首版已实现。调用图检查、异步切换、预热、缓存淘汰、预算、报告和编辑器工具 | 补齐来源追踪、性能数据和交互验收 |
 | C3 · 跨平台验收 | 已验证 Windows 独立调试模板三条路径、Chrome WebGPU High / Compact 与并发切换 | 补充移动实体设备、发布模板和长时间内存追踪 |
 | D · VisualShader 静态开关节点 | 已接入二选一、枚举多选一、嵌套选择、共享依赖和材质预留 | 扩展组函数、参数引用和节点预览 |
+| D1 · 按组查询静态选择 | 已接入 `feature(GROUP, OPTION)`、参数补全和 VisualShader 代码生成。无歧义旧宏继续可用 | E 复用同一查询语法 |
 | E · 分 Pass 变体及各后端适配（最后） | 待实现。当前解析器拒绝 Pass 限定 | 先接入 Forward+，再验证 Mobile、GLES3 及各导出目标 |
 
 ### C1、C2 实现边界
@@ -24,6 +25,36 @@
 - [阶段检查](../servers/rendering/shader_preprocessor.cpp)利用 ShaderLanguage 的函数调用图判断可达性，比较展开后的声明和函数。无法获得解析信息时回退到文本检查。备选预处理失败报告 SF001，跨阶段影响报告 SF002。尚不能逐层定位宏、include 与调用来源。
 - 同一 Shader 的相同组合并发构建通过分组锁复用，版本变化时丢弃旧结果。材质缓存按条目数淘汰，活跃引用可能使其暂时超限。[RD 阶段缓存](../servers/rendering/rendering_device.cpp)在进程内复用符合条件的 SPIR-V，尚无统一的 GPU 内存预算或 PSO 统计。
 - [Shader 编辑器](../editor/shader/shader_text_editor.cpp)提供逐组预览、From Material、Validate All 和 Reserve。读取材质时在 Inspector 中选中使用同一 Shader 的材质。预留时可选中已有集合，或检查新建的集合并手动保存。全组合检查同步执行，大组合数可能阻塞编辑器。
+
+### D1 · 按组查询静态选择
+
+在 `#if` 和 `#elif` 中用 `feature(组名, 选项名)` 查询当前选择。两个参数都是声明中的标识符，不加引号，也不按下划线拆分。它在预处理阶段返回布尔值，可与 `!`、`&&`、`||` 和括号组合。两种声明策略及其阶段后缀共用该语法。
+
+```glsl
+shader_type spatial;
+#pragma shader_feature A_B C D
+#pragma multi_compile A B_C D
+
+void fragment() {
+#if feature(A_B, C) && feature(A, B_C)
+    ALBEDO = vec3(1.0, 1.0, 0.0);
+#elif feature(A_B, C)
+    ALBEDO = vec3(1.0, 0.0, 0.0);
+#elif !feature(A, D)
+    ALBEDO = vec3(0.0, 1.0, 0.0);
+#else
+    ALBEDO = vec3(0.0);
+#endif
+}
+```
+
+默认选择为 C 和 B_C，输出黄色。调用 `mat.set_shader_features({"A_B": "D", "A": "B_C"})` 后输出绿色。将第二个声明换成 `shader_feature` 后查询写法不变，严格导出须按完整组合预留。
+
+- `A_B + C` 和 `A + B_C` 都能拼成 `A_B_C`。两个声明可以共存，但引用 `#ifdef A_B_C`、`#ifndef A_B_C`、`defined(A_B_C)` 或直接使用该宏会报歧义错误。即使只选中其中一个，拼写仍有歧义。旧宏 `A_B_D` 和 `A_D` 仍然可用。
+- 查询未知组、未知选项或参数数量错误会在条件处报错。编辑器在第一个参数提示已声明组，在逗号后只提示该组的选项。已有自定义宏 `feature` 时保留宏行为，使用内建查询前请将该宏改名。
+- VisualShader 主图的静态开关和上游分支裁剪均生成这种查询。材质 API、存储格式和预留规则不变。旧引擎无法解析新条件，导出前请同步重编模板。
+
+**D1 验证记录**　ShaderPreprocessor、ShaderMaterial 和 VisualShader 共 19 个原生用例、187 个断言通过。将上例两个组都声明为 shader_feature，在 Vulkan Forward+ 的 unshaded 材质上依次读到黄、红、绿、黑。可视化图的两个四选一组通过全部 16 个组合检查。另用带拼写冲突的嵌套图导出 Windows 和单线程 WebGPU 调试包，Windows Forward+、Chrome High 和 Compact 各通过 10 次颜色采样，未预留项按预期触发 SF005。
 
 ### D · VisualShader 静态开关节点
 
@@ -251,7 +282,7 @@ identifier  = [A-Z][A-Z0-9_]*
 
 1. 声明区位于主文件 `shader_type spatial;` 之后、首个其他语句或其他预处理指令之前。允许空行和注释。每行一个声明，沿用预处理器的逻辑行规则。禁止在条件区、函数和 include 内声明，避免选择改变选项表。include 内可以读取已声明的宏。`disable_preprocessor` 与静态声明互斥。无新指令的 Shader 完整保留旧路径。
 2. 组名和选项区分大小写，第一项为默认。每组至少两项，选项不能重复，组名在整个文件中唯一。限定为大写 ASCII，禁止保留前缀 `GD_`。两项且首项为 `OFF` 时用复选框，勾选代表第二项，其余用下拉框。脚本和磁盘始终使用符号名。
-3. 每个有效组恰好定义一个 `GROUP_OPTION` 宏，值为 `1`。`OFF` 也是明确的选项。未选项和作用域外整组均未定义，使用 `#ifdef` 或 `defined(...)` 检查。`#ifndef RIM_ON` 在 Pass 外也成立，若需要“仅在适用 Pass 且关闭”应写 `#ifdef RIM_OFF`。禁止以 `#define` / `#undef` 覆盖任何生成名，包括未选项。拒绝 `A_B + C` 与 `A + B_C` 这类拼接碰撞。
+3. 每个有效组恰好选中一项，`OFF` 也是明确的选项。优先使用 `#if feature(RIM, OFF)`。仅当选中项的 `GROUP_OPTION` 拼写唯一时，才额外定义值为 `1` 的兼容宏。禁止以 `#define` / `#undef` 覆盖任何生成名，包括未选项和歧义名。
 4. 省略 `pass(...)` 表示所有适用 Pass。列表取并集，空集、重复项和未知名字报错。同一组跨 Pass 的值一致。若需要独立选值，声明两个不同组，例如 `COLOR_QUALITY` 和 `SHADOW_QUALITY`。不把无关组的默认值带进目标 Pass。
 5. 每次按逻辑 Pass 预处理时仅定义一个 `GD_PASS_<大写名>`，值为 `1`。在有静态声明或显式使用保留 Pass 宏的新路径中启用。旧文件若已自行定义同名宏且无新 pragma，保持原解释并提示迁移。裸 `GD_PASS_*` 的新用法通过词法扫描识别，包含 include 依赖。未知保留名在新路径中报错。
 6. 无后缀允许顶点、片元及共享代码使用。`_vertex` 限定 `vertex()`。`_fragment` 限定 `fragment()` 和 `light()`，可经专用辅助函数间接调用。阶段限定是前端静态检查，不把同一个文件按两个不一致的接口分别解析。具体限制见第 5 节。
@@ -505,7 +536,7 @@ for each reachable shader and target:
 
 | 代码 | 条件 | 建议 |
 |---|---|---|
-| SF001 | 组重复、宏拼接冲突或条件内声明 | 展示两处声明位置，将声明移至主文件头部 |
+| SF001 | 组重复、引用歧义宏或条件内声明 | 对歧义宏提示使用 `feature(GROUP, OPTION)`，条件内的声明移至主文件头部 |
 | SF002 | 阶段越界，或阶段限定条件修改共享接口 | 显示调用链，例如 vertex → helper → RIM_ON |
 | SF003 | 使用未知 Pass 或未接入的后端 | 给出当前目标可用映射 |
 | SF004 | 跨 Pass 同名参数不兼容、相机覆盖或位置不一致 | 标出两条影响路径和首个差异 |
@@ -536,6 +567,7 @@ for each reachable shader and target:
 | C2 · 编译与工具 | ShaderLanguage、ShaderCompiler、缓存、预热集合、Shader 编辑器 | 阶段诊断准确，异步更新有回退，预算和实际命中可观察 |
 | C3 · 不分 Pass 的跨平台验收 | 独立模板、Forward+、Mobile、GLES3、WebGPU 两档 | 完成正确性、缓存、性能和资源生命周期验证 |
 | D · VisualShader 静态开关节点 | 图节点、生成器、Inspector、预览和序列化 | 二值与枚举选择复用文本 Shader 的校验、裁剪、预留与导出 |
+| D1 · 按组查询静态选择 | ShaderPreprocessor、条件补全和 VisualShader | 冲突组四种组合独立，引用歧义宏报错，唯一宏向后兼容 |
 | E · 分 Pass 变体及各后端适配（最后） | RenderingServer、MaterialStorage、surface、剔除、预热、ShaderRD、各后端和 Baker | 按第 7 节完成各后端路由、布局、共享阴影、稀疏缓存与导出。支持情况按后端公布 |
 
 每阶段都要更新 `doc/classes/Shader.xml`、`ShaderMaterial.xml` 和新增资源的类文档，检查 ClassDB、脚本绑定和 API 兼容性。默认导出模板没有相应能力时，含新指令的项目要在导出时报错。
@@ -545,7 +577,7 @@ for each reachable shader and target:
 | 编号 | 测试操作 | 预期 |
 |---|---|---|
 | T01 | 运行旧 [预处理器测试](../tests/servers/rendering/test_shader_preprocessor.cpp)，加载旧材质并导出 | 不分配额外 Pass 数据，无新增变体和重存差异 |
-| T02 | 三选一、OFF、嵌套条件、include、非法拼接、空列表、重复 group | 合法输入每组恰好一个宏，错误精确到原声明 |
+| T02 | 三选一、OFF、嵌套条件、include、拼接冲突、空列表、重复 group | 每组恰好一个选项为真，仅唯一拼写产生兼容宏。歧义在使用处诊断 |
 | T03 | `_fragment` 组经宏和 helper 被 vertex 读取。再改成仅 light 读取 | 前者 SF002，后者通过。更改 varying 仍拒绝 |
 | T04 | 两个材质共享 Shader，独立切换又切回。删除选项、重排、撤销并重开 .tres / .res | 同选择共享程序，参数值独立，失效覆盖可恢复，旧 RID 最终释放 |
 | T05 | 第 2 节示例枚举 12 个完整选择 × 7 种逻辑输入 | 84 次前端检查的 uniform 与表一致。关闭 DETAIL 时所有 Pass 不含 detail_tex |

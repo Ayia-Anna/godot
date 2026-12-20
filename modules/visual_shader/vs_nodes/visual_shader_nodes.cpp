@@ -7043,7 +7043,7 @@ String VisualShaderNodeStaticSwitch::generate_code(Shader::Mode p_mode, VisualSh
 	}
 	String code;
 	for (int i = 0; i < options.size(); i++) {
-		code += "#ifdef " + get_macro(i) + "\n\t" + p_outputs[0] + " = " + p_inputs[i] + ";\n#endif\n";
+		code += "#if " + get_condition(i) + "\n\t" + p_outputs[0] + " = " + p_inputs[i] + ";\n#endif\n";
 	}
 	return code;
 }

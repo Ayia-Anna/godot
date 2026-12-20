@@ -2677,7 +2677,7 @@ public:
 	String get_output_port_name(int p_port) const override { return "result"; }
 	Category get_category() const override { return CATEGORY_CONDITIONAL; }
 	Vector<StringName> get_editable_properties() const override;
-	String get_macro(int p_index) const { return group + "_" + options[p_index]; }
+	String get_condition(int p_index) const { return "feature(" + group + ", " + options[p_index] + ")"; }
 	String get_declaration() const;
 	String generate_code(Shader::Mode p_mode, VisualShader::Type p_type, int p_id, const String *p_inputs, const String *p_outputs, bool p_for_preview = false) const override;
 	VisualShaderNodeStaticSwitch();

@@ -414,7 +414,7 @@ TEST_CASE("[ShaderPreprocessor] Reject invalid groups and cross-stage dependenci
 	ERR_PRINT_OFF
 	CHECK_NE(pp.preprocess(header + "#pragma shader_feature A X X\n", "test.gdshader", result), OK);
 	CHECK_NE(pp.preprocess(header + "#pragma shader_feature A X Y : pass(color)\n", "test.gdshader", result), OK);
-	CHECK_NE(pp.preprocess(header + "#pragma shader_feature A_B C D\n#pragma multi_compile A B_C D\n", "test.gdshader", result), OK);
+	CHECK(pp.preprocess(header + "#pragma shader_feature A_B C D\n#pragma multi_compile A B_C D\n", "test.gdshader", result) == OK);
 	CHECK_NE(pp.preprocess(header + "#pragma shader_feature A X Y\n#define A_Y 1\n", "test.gdshader", result), OK);
 	CHECK_NE(pp.preprocess(header + R"(#pragma multi_compile_fragment QUALITY LOW HIGH
 float offset() {
@@ -428,5 +428,54 @@ void vertex() { VERTEX.x += offset(); }
 )", "test.gdshader", result), OK);
 	ERR_PRINT_ON
 }
+
+TEST_CASE("[ShaderPreprocessor] Query independent groups with colliding legacy names") {
+	const String header = "shader_type spatial;\n#pragma shader_feature A_B C D\n#pragma multi_compile A B_C D\n";
+	const String source = header + R"(#if feature(A_B, C) && feature(A, B_C)
+both
+#elif feature ( A_B , C )
+first
+#elif !feature(A, D)
+second
+#elif defined(A_D) && feature(A_B, D)
+neither
+#endif
+)";
+	ShaderPreprocessor pp;
+	String result;
+	const char *expected[] = { "both", "first", "second", "neither" };
+	for (int i = 0; i < 4; i++) {
+		pp.selections["A_B"] = (i & 2) ? "D" : "C";
+		pp.selections["A"] = (i & 1) ? "D" : "B_C";
+		REQUIRE(pp.preprocess(source, "test.gdshader", result) == OK);
+		CHECK(result.contains(expected[i]));
+	}
+	CHECK(pp.preprocess(header + "#define PICK feature(A, D)\n#if PICK\nmatched\n#endif\n", "test.gdshader", result) == OK);
+	CHECK(result.contains("matched"));
+	ERR_PRINT_OFF
+	for (const String &condition : { String("ifdef A_B_C"), String("ifndef A_B_C"), String("if defined(A_B_C)"), String("if A_B_C"), String("if feature(B, C)"), String("if feature(A, C)"), String("if feature(A)"), String("if feature(A, D, C)") }) {
+		CHECK_NE(pp.preprocess(header + "#" + condition + "\n#endif\n", "test.gdshader", result), OK);
+	}
+	CHECK_NE(pp.preprocess(header + "#define ALIAS A_B_C\n#if ALIAS\n#endif\n", "test.gdshader", result), OK);
+	CHECK_NE(pp.preprocess(header + "int x = A_B_C;", "test.gdshader", result), OK);
+	CHECK_NE(pp.preprocess("shader_type spatial;\n#pragma shader_feature_fragment MODE OFF ON\nvoid vertex() {\n#if feature(MODE, ON)\nVERTEX.x += 1.0;\n#endif\n}\n", "test.gdshader", result), OK);
+	ERR_PRINT_ON
+}
+
+#ifdef TOOLS_ENABLED
+TEST_CASE("[ShaderPreprocessor] Complete feature arguments independently") {
+	ShaderPreprocessor pp;
+	String result;
+	const String header = "shader_type spatial;\n#pragma shader_feature A_B C D\n#pragma multi_compile A B_C D\n#if feature(";
+	List<EditorLanguage::CompletionOption> groups;
+	pp.preprocess_for_editor(header + String::chr(0xffff), "test.gdshader", result, nullptr, nullptr, nullptr, &groups);
+	CHECK(groups.size() == 2);
+	List<EditorLanguage::CompletionOption> options;
+	pp.preprocess_for_editor(header + "A, " + String::chr(0xffff) + ")\n#endif\n", "test.gdshader", result, nullptr, nullptr, nullptr, &options);
+	REQUIRE(options.size() == 2);
+	CHECK(options.front()->get().display == "B_C");
+	CHECK(options.back()->get().display == "D");
+}
+#endif
 
 } // namespace TestShaderPreprocessor

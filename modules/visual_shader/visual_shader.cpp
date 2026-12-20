@@ -2195,7 +2195,7 @@ void VisualShader::_update_shader() const {
 				}
 				const String source = vformat("GD_VSN_%d_%d", i, input_connections[key]->get().from_node);
 				if (sw.is_valid()) {
-					static_guards += "#ifdef " + sw->get_macro(port) + "\n";
+					static_guards += "#if " + sw->get_condition(port) + "\n";
 				}
 				static_guards += "#ifndef " + source + "\n#define " + source + " 1\n#endif\n";
 				if (sw.is_valid()) {

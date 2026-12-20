@@ -56,5 +56,16 @@ func _init():
 	assert(result.checked == 4 and result.failed.is_empty())
 	assert(sample.set_shader_feature("STYLE", "GREEN") == OK)
 	assert(sample.get_property_list().any(func(p): return p.name == "shader_parameter/extra_color"))
+	# Both switches would previously have generated A_B_C.
+	sample.shader = null
+	style.feature_group = "A_B"
+	style.options = PackedStringArray(["C", "D", "E", "F"])
+	quality.feature_group = "A"
+	quality.options = PackedStringArray(["B_C", "D", "E", "F"])
+	assert(graph.code.contains("#if feature(A_B, C)"))
+	assert(graph.code.contains("#if feature(A, B_C)"))
+	assert(not graph.code.contains("#ifdef A_B_C"))
+	result = graph.validate_shader_variants()
+	assert(result.checked == 16 and result.failed.is_empty())
 	print("PASS static switch")
 	quit()
