@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ShaderVariantCollection" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		Reserves static shader selections for export.
+	</brief_description>
+	<description>
+		Include this resource in the export to retain combinations selected only by scripts. The shader baker expands all [code]multi_compile[/code] axes for each referenced selection.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="clear_warmup">
+			<return type="void" />
+			<description>
+				Releases shader references pinned by [method warm_up].
+			</description>
+		</method>
+		<method name="warm_up">
+			<return type="Dictionary" />
+			<param index="0" name="index" type="int" default="-1" />
+			<description>
+				Prepares shader resources for all entries or one [param index]. Returns prepared count and failed indices. This does not guarantee pipeline readiness.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="materials" type="ShaderMaterial[]" setter="set_materials" getter="get_materials" default="[]">
+			The materials whose selections should be available at runtime.
+		</member>
+	</members>
+</class>

@@ -160,6 +160,14 @@ class ShaderTextEditor : public CodeEditorBase {
 
 	String previous_name;
 	bool block_shader_changed = false;
+	class HBoxContainer *feature_bar = nullptr;
+	class Label *feature_status = nullptr;
+	Dictionary preview_features;
+	void _refresh_feature_bar();
+	void _select_feature(int p_index, String p_group);
+	void _validate_features();
+	void _preview_material_features();
+	void _reserve_features();
 	void _shader_changed();
 
 	void _focus_preview_line(int p_line);

@@ -29,6 +29,8 @@
 /**************************************************************************/
 
 #include "rendering_device.h"
+
+#include "core/templates/lru.h"
 #include "rendering_device.compat.inc"
 
 #include "core/config/engine.h"
@@ -281,7 +283,31 @@ Vector<uint8_t> RenderingDevice::shader_compile_spirv_from_source(ShaderStage p_
 		case ShaderLanguage::SHADER_LANGUAGE_GLSL: {
 			ShaderLanguageVersion language_version = driver->get_shader_container_format().get_shader_language_version();
 			ShaderSpirvVersion spirv_version = driver->get_shader_container_format().get_shader_spirv_version(p_stage);
-			return compile_glslang_shader(p_stage, ShaderIncludeDB::parse_include_files(p_source_code), language_version, spirv_version, r_error);
+			const String expanded = ShaderIncludeDB::parse_include_files(p_source_code);
+			if (!p_allow_cache || Engine::get_singleton()->is_generate_spirv_debug_info_enabled()) {
+				return compile_glslang_shader(p_stage, expanded, language_version, spirv_version, r_error);
+			}
+			// Only cache SPIR-V, never driver objects, descriptors or dynamic offsets.
+			// Stripe the bounded cache so unrelated stage misses can compile concurrently.
+			struct StageCache {
+				Mutex mutex;
+				LRUCache<String, Vector<uint8_t>> entries{ 8 };
+			};
+			static StageCache caches[32];
+			const String key = itos(int(p_stage)) + ":" + itos(int(language_version)) + ":" + itos(int(spirv_version)) + ":" + expanded.sha256_text();
+			StageCache &cache = caches[key.hash() % 32];
+			MutexLock lock(cache.mutex);
+			if (const Vector<uint8_t> *hit = cache.entries.getptr(key)) {
+				if (r_error) {
+					*r_error = String();
+				}
+				return *hit;
+			}
+			Vector<uint8_t> result = compile_glslang_shader(p_stage, expanded, language_version, spirv_version, r_error);
+			if (!result.is_empty() && result.size() <= 256 * 1024) {
+				cache.entries.insert(key, result);
+			}
+			return result;
 		}
 #endif
 		default:

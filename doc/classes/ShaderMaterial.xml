@@ -6,17 +6,59 @@
 	<description>
 		A material that uses a custom [Shader] program to render visual items (canvas items, meshes, skies, fog), or to process particles. Compared to other materials, [ShaderMaterial] gives deeper control over the generated shader code. For more information, see the shaders documentation index below.
 		Multiple [ShaderMaterial]s can use the same shader and configure different values for the shader uniforms.
-		[b]Note:[/b] For performance reasons, the [signal Resource.changed] signal is only emitted when the [member Resource.resource_name] changes. Only in editor, it is also emitted for [member shader] changes.
+		[b]Note:[/b] For performance reasons, the [signal Resource.changed] signal is emitted when [member Resource.resource_name] or a static shader selection changes. Only in editor, it is also emitted for [member shader] changes.
 	</description>
 	<tutorials>
 		<link title="Shaders documentation index">$DOCS_URL/tutorials/shaders/index.html</link>
 	</tutorials>
 	<methods>
+		<method name="get_active_shader_uniform_list" qualifiers="const">
+			<return type="Array" />
+			<description>
+				Returns the uniforms exposed by the currently selected static shader variant.
+			</description>
+		</method>
+		<method name="get_shader_feature" qualifiers="const">
+			<return type="StringName" />
+			<param index="0" name="group" type="StringName" />
+			<description>
+				Returns the selected option of [param group], including its default.
+			</description>
+		</method>
 		<method name="get_shader_parameter" qualifiers="const">
 			<return type="Variant" />
 			<param index="0" name="param" type="StringName" />
 			<description>
 				Returns the current value set for this material of a uniform in the shader.
+			</description>
+		</method>
+		<method name="request_shader_features">
+			<return type="int" />
+			<param index="0" name="changes" type="Dictionary" />
+			<description>
+				Prepares [param changes] on a worker and publishes the latest selection on the main thread. Returns a positive request ID or a negative [enum Error]. See [signal shader_features_applied] and [signal shader_features_failed].
+			</description>
+		</method>
+		<method name="reset_shader_feature">
+			<return type="int" enum="Error" />
+			<param index="0" name="group" type="StringName" />
+			<description>
+				Restores the first option declared for [param group].
+			</description>
+		</method>
+		<method name="set_shader_feature">
+			<return type="int" enum="Error" />
+			<param index="0" name="group" type="StringName" />
+			<param index="1" name="option" type="StringName" />
+			<description>
+				Selects [param option] for the static feature [param group]. Switching can trigger shader compilation.
+			</description>
+		</method>
+		<method name="set_shader_features">
+			<return type="int" enum="Error" />
+			<param index="0" name="changes" type="Dictionary" />
+			<description>
+				Applies [param changes] as a single update. The dictionary maps group names to option names. Returns [constant ERR_INVALID_PARAMETER] for unknown groups or options.
 			</description>
 		</method>
 		<method name="set_shader_parameter">
@@ -35,4 +77,19 @@
 			The [Shader] program used to render this material.
 		</member>
 	</members>
+	<signals>
+		<signal name="shader_features_applied">
+			<param index="0" name="request_id" type="int" />
+			<description>
+				Emitted after the requested material selection is applied.
+			</description>
+		</signal>
+		<signal name="shader_features_failed">
+			<param index="0" name="request_id" type="int" />
+			<param index="1" name="error" type="int" />
+			<description>
+				Emitted on failure. A superseded request reports [constant ERR_SKIP].
+			</description>
+		</signal>
+	</signals>
 </class>

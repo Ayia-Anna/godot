@@ -54,6 +54,9 @@
 #include "editor/editor_string_names.h"
 #include "editor/export/editor_export.h"
 #include "editor/export/editor_export_plugin.h"
+#ifdef RD_ENABLED
+#include "editor/export/shader_baker/shader_baker_export_plugin.h"
+#endif
 #include "editor/file_system/editor_file_system.h"
 #include "editor/file_system/editor_paths.h"
 #include "editor/script/script_editor_plugin.h"
@@ -1020,7 +1023,10 @@ String EditorExportPlatform::_export_customize(const String &p_path, LocalVector
 	}
 
 	// Check if a cache exists
-	if (export_cache.has(p_path)) {
+	// A shader feature manifest depends on every material, including unchanged
+	// subresources. File hashes alone cannot reconstruct the selection set.
+	const bool collect_features = GLOBAL_GET("rendering/shader_compiler/strict_shader_features");
+	if (!collect_features && export_cache.has(p_path)) {
 		FileExportCache &fec = export_cache[p_path];
 
 		if (fec.saved_path.is_empty() || FileAccess::exists(fec.saved_path)) {
@@ -1716,6 +1722,12 @@ Error EditorExportPlatform::export_project_files(const Ref<EditorExportPreset> &
 		for (Ref<EditorExportPlugin> &plugin : customize_scenes_plugins) {
 			plugin->_end_customize_scenes();
 		}
+#ifdef RD_ENABLED
+		for (const Ref<EditorExportPlugin> &plugin : customize_resources_plugins) {
+			ShaderBakerExportPlugin *baker = Object::cast_to<ShaderBakerExportPlugin>(plugin.ptr());
+			ERR_FAIL_COND_V_MSG(baker && baker->failed_features(), ERR_INVALID_DATA, "Shader feature validation or baking failed. See the preceding shader diagnostics.");
+		}
+#endif
 	}
 
 	// Add any files that might've been defined during the final steps of the export plugins.

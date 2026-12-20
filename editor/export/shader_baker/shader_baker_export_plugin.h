@@ -173,6 +173,16 @@ protected:
 	String shader_cache_renderer_name;
 	String shader_cache_export_path;
 	RBSet<String> shader_paths_processed;
+	RBSet<String> feature_manifest;
+	std::atomic<bool> feature_failed{ false };
+	bool strict_features = false;
+	std::atomic<uint64_t> stage_hits{ 0 };
+	std::atomic<uint64_t> stage_misses{ 0 };
+	struct StageCache {
+		Mutex mutex;
+		HashMap<String, Vector<uint8_t>> spirv;
+	};
+	StageCache stage_cache[64];
 	HashMap<String, WorkResult> shader_work_results;
 	Mutex shader_work_results_mutex;
 	LocalVector<ShaderGroupItem> shader_group_items;
@@ -209,7 +219,11 @@ protected:
 	BinaryMutex tasks_mutex;
 	ConditionVariable tasks_condition;
 
-	virtual String get_name() const override;
+	public:
+	bool failed_features() const { return feature_failed; }
+
+protected:
+	String get_name() const override;
 	virtual bool _is_active(const Vector<String> &p_features) const;
 	virtual bool _initialize_container_format(const Ref<EditorExportPlatform> &p_platform, const Ref<EditorExportPreset> &p_preset);
 	virtual void _cleanup_container_format();

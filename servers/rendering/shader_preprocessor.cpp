@@ -32,7 +32,10 @@
 
 #include "core/io/resource_loader.h"
 #include "core/os/os.h"
+#include "core/string/char_utils.h"
 #include "servers/rendering/shader_expression.h"
+#include "servers/rendering/shader_types.h"
+#include "servers/rendering/rendering_server.h"
 
 const char32_t CURSOR = 0xFFFF;
 
@@ -416,7 +419,7 @@ void ShaderPreprocessor::process_define(Tokenizer *p_tokenizer) {
 		return;
 	}
 
-	if (state->defines.has(label)) {
+	if (state->defines.has(label) || state->feature_names.has(label)) {
 		set_error(RTR("Macro redefinition."), line);
 		return;
 	}
@@ -797,9 +800,62 @@ void ShaderPreprocessor::process_pragma(Tokenizer *p_tokenizer) {
 		return;
 	}
 
-	// Explicitly handle pragma values here.
-	// If more pragma options are created, then refactor into a more defined structure.
-	if (label == "disable_preprocessor") {
+	const String policy = label.ends_with("_vertex") ? label.trim_suffix("_vertex") : label.trim_suffix("_fragment");
+	if (policy == "shader_feature" || policy == "multi_compile") {
+		String prefix = vector_to_string(output).strip_edges().replace("\t", " ").replace("\n", " ").replace("\r", " ");
+		if (state->include_depth || state->condition_depth || prefix.trim_suffix(";").strip_edges().split(" ", false) != String("shader_type spatial").split(" ") || !prefix.ends_with(";")) {
+			set_error(RTR("Static features must follow shader_type spatial in the main shader."), line);
+			return;
+		}
+		String args = tokens_to_string(p_tokenizer->advance('\n')).strip_edges().replace("\t", " ");
+		Vector<String> words = args.split(" ", false);
+		if (words.size() < 3 || args.contains(":")) {
+			set_error(RTR("Expected a group and at least two options. Pass scopes are not supported."), line);
+			return;
+		}
+		const String group = words[0];
+		for (const Variant &entry : features) {
+			Dictionary previous = entry;
+			if (String(previous["name"]) == group) {
+				set_error(RTR("Duplicate shader feature group."), line);
+				return;
+			}
+		}
+		Vector<String> options;
+		for (int i = 0; i < words.size(); i++) {
+			const String &word = words[i];
+			if (!word.is_valid_ascii_identifier() || word != word.to_upper() || word.begins_with("_") || word.begins_with("GD_")) {
+				set_error(RTR("Expected an uppercase shader feature identifier."), line);
+				return;
+			}
+			if (i == 0) {
+				continue;
+			}
+			const String macro = group + "_" + word;
+			if (state->feature_names.has(macro) || state->defines.has(macro)) {
+				set_error(vformat(RTR("Duplicate shader feature macro '%s'."), macro), line);
+				return;
+			}
+			state->feature_names.insert(macro);
+			options.push_back(word);
+		}
+		const String selected = selections.get(group, options[0]);
+		if (!options.has(selected)) {
+			set_error(vformat(RTR("Invalid selection for '%s'."), group), line);
+			return;
+		}
+		Dictionary info;
+		info["name"] = group;
+		info["options"] = options;
+		info["default"] = options[0];
+		info["policy"] = policy;
+		info["stages"] = label == policy ? "all" : label.trim_prefix(policy + "_");
+		info["source_line"] = line + 1;
+		features.push_back(info);
+		insert_builtin_define(group + "_" + selected, "1", *state);
+		return;
+	}
+	if (label == "disable_preprocessor" && state->feature_names.is_empty()) {
 		state->disabled = true;
 	} else {
 		set_error(vformat(RTR("Invalid '%s' directive."), "pragma"), line);
@@ -820,6 +876,10 @@ void ShaderPreprocessor::process_undef(Tokenizer *p_tokenizer) {
 		return;
 	}
 
+	if (state->feature_names.has(label)) {
+		set_error(RTR("Cannot undefine a shader feature."), line);
+		return;
+	}
 	if (state->defines.has(label)) {
 		if (state->defines[label]->is_builtin) {
 			set_error(vformat(RTR("Cannot use '%s' on built-in define."), "undef"), line);
@@ -1260,6 +1320,116 @@ void ShaderPreprocessor::clear_state() {
 	state = nullptr;
 }
 
+// Compare the opposite entry points after expanding a single axis. Macro aliases,
+// nested conditions and include bodies have already been resolved at this point.
+// Keep shared declarations, but follow only reachable functions and local uniforms.
+static String _feature_stage_signature(const String &p_source, bool p_vertex) {
+	// Use the same overload resolution as the backend. Keep token ranges for
+	// the comparison because the AST itself can discard constant expressions.
+	ShaderLanguage language;
+	ShaderTypes *types = ShaderTypes::get_singleton();
+	ShaderLanguage::ShaderNode *ast = nullptr;
+	if (types && RS::get_singleton()) {
+		ShaderLanguage::ShaderCompileInfo info;
+		info.functions = types->get_functions(RSE::SHADER_SPATIAL);
+		info.render_modes = types->get_modes(RSE::SHADER_SPATIAL);
+		info.stencil_modes = types->get_stencil_modes(RSE::SHADER_SPATIAL);
+		info.shader_types = types->get_types();
+		info.global_shader_uniform_type_func = [](const StringName &p_variable) {
+			return (ShaderLanguage::DataType)RS::global_shader_uniform_type_get_shader_datatype(RS::get_singleton()->global_shader_parameter_get_type(p_variable));
+		};
+		if (language.compile(p_source, info) == OK) {
+			ast = language.get_shader();
+		}
+	}
+	int function_index = 0;
+	HashMap<String, Vector<String>> callees;
+	HashMap<String, String> declarations;
+	String shared;
+	Vector<String> tokens;
+	int depth = 0;
+	int args = -1;
+	for (int i = 0; i < p_source.length(); i++) {
+		const char32_t c = p_source[i];
+		if (c <= ' ') {
+			continue;
+		}
+		if (c == '@' && p_source[i + 1] == '@') {
+			while (i < p_source.length() && p_source[i] != '\n') {
+				i++;
+			}
+			continue;
+		}
+		const int start = i;
+		if (is_ascii_identifier_char(c)) {
+			while (i + 1 < p_source.length() && is_ascii_identifier_char(p_source[i + 1])) {
+				i++;
+			}
+		} else if (c == '"') {
+			while (i + 1 < p_source.length() && p_source[++i] != '"') {
+			}
+		}
+		tokens.push_back(p_source.substr(start, i - start + 1));
+		if (c == '(' && args < 0 && depth == 0) {
+			args = tokens.size() - 1;
+		}
+		if (c == '{') {
+			depth++;
+		} else if (c == '}') {
+			depth--;
+		}
+		if (depth != 0 || (c != '}' && c != ';')) {
+			continue;
+		}
+		const String text = String(" ").join(tokens) + "\n";
+		if (c == '}' && args > 0) {
+			if (ast && function_index < ast->vfunctions.size()) {
+				const ShaderLanguage::ShaderNode::Function &fn = ast->vfunctions[function_index++];
+				declarations[String(fn.name)] = text;
+				Vector<String> &dependencies = callees[String(fn.name)];
+				for (const StringName &callee : fn.uses_function) {
+					dependencies.push_back(String(callee));
+				}
+				dependencies.sort();
+			} else {
+				declarations[tokens[args - 1]] += text;
+			}
+		} else if (tokens.size() >= 4 && tokens[0] == "uniform") {
+			const bool precision = tokens[1] == "lowp" || tokens[1] == "mediump" || tokens[1] == "highp";
+			declarations[tokens[precision ? 3 : 2]] += text;
+		} else {
+			shared += text;
+		}
+		tokens.clear();
+		args = -1;
+	}
+	Vector<String> queue;
+	if (p_vertex) {
+		queue.push_back("vertex");
+	} else {
+		queue.push_back("fragment");
+		queue.push_back("light");
+	}
+	for (int i = 0; i < queue.size(); i++) {
+		const String symbol = queue[i];
+		if (!declarations.has(symbol)) {
+			continue;
+		}
+		const String text = declarations[symbol];
+		declarations.erase(symbol);
+		shared += text;
+		if (callees.has(symbol)) {
+			queue.append_array(callees[symbol]);
+		}
+		for (const String &token : text.replace("\n", " ").split(" ", false)) {
+			if (declarations.has(token) && !callees.has(token)) {
+				queue.push_back(token);
+			}
+		}
+	}
+	return shared;
+}
+
 Error ShaderPreprocessor::preprocess(State *p_state, const String &p_code, String &r_result) {
 	output.clear();
 
@@ -1334,10 +1504,45 @@ Error ShaderPreprocessor::preprocess(State *p_state, const String &p_code, Strin
 
 	r_result = vector_to_string(output);
 
+	if (!state->include_depth && !features.is_empty() && !stage_probe && state->completion_type == COMPLETION_TYPE_NONE) {
+		for (const Variant &entry : features) {
+			const Dictionary info = entry;
+			const String stages = info["stages"];
+			if (stages == "all") {
+				continue;
+			}
+			const String group = info["name"];
+			const Vector<String> options = info["options"];
+			const String selected = selections.get(group, options[0]);
+			const bool check_vertex = stages == "fragment";
+			const String baseline = _feature_stage_signature(r_result, check_vertex);
+			for (const String &option : options) {
+				if (option == selected) {
+					continue;
+				}
+				ShaderPreprocessor probe;
+				probe.selections = selections.duplicate();
+				probe.stage_probe = true;
+				probe.selections[group] = option;
+				String other;
+				if (probe.preprocess(p_code, state->current_filename, other) != OK) {
+					set_error(vformat(RTR("SF001: Unable to preprocess '%s_%s'."), group, option), int(info["source_line"]) - 1);
+					r_result.clear();
+					return FAILED;
+				}
+				if (_feature_stage_signature(other, check_vertex) != baseline) {
+					set_error(vformat(RTR("SF002: '%s_%s' changes shared declarations or code reachable from the %s stage."), group, option, check_vertex ? "vertex" : "fragment"), int(info["source_line"]) - 1);
+					r_result.clear();
+					return FAILED;
+				}
+			}
+		}
+	}
 	return OK;
 }
 
 void ShaderPreprocessor::_prepare_state(ShaderPreprocessor::State &rp_state, const String &p_filename, bool p_save_regions) {
+	features = Array();
 	if (!p_filename.is_empty()) {
 		rp_state.current_filename = p_filename;
 		rp_state.save_regions = p_save_regions;
@@ -1365,6 +1570,10 @@ Error ShaderPreprocessor::preprocess(const String &p_code, const String &p_filen
 	State pp_state;
 	_prepare_state(pp_state, p_filename, false);
 	Error err = preprocess(&pp_state, p_code, r_result);
+	if (err != OK && !stage_probe && (p_code.contains("shader_feature") || p_code.contains("multi_compile"))) {
+		ERR_PRINT(p_filename + " " + pp_state.error);
+		r_result.clear();
+	}
 	if (r_includes) {
 		*r_includes = pp_state.shader_includes;
 	}
@@ -1435,7 +1644,15 @@ Error ShaderPreprocessor::preprocess_for_editor(const String &p_code, const Stri
 		}
 	}
 
-	if (state->completion_show_defines) {
+	if (r_completion_options && (state->completion_show_defines || state->completion_type == COMPLETION_TYPE_CONDITION)) {
+		// Unselected options are intentionally undefined but still valid predicates.
+		for (const String &macro : state->feature_names) {
+			if (!state->defines.has(macro)) {
+				r_completion_options->push_back(EditorLanguage::CompletionOption(macro, EditorLanguage::CompletionKind::CONSTANT));
+			}
+		}
+	}
+	if (r_completion_options && state->completion_show_defines) {
 		for (const KeyValue<String, Define *> &E : state->defines) {
 			EditorLanguage::CompletionOption option(E.key, EditorLanguage::CompletionKind::CONSTANT);
 			r_completion_options->push_back(option);
@@ -1471,6 +1688,11 @@ void ShaderPreprocessor::get_keyword_list(List<String> *r_keywords, bool p_inclu
 
 void ShaderPreprocessor::get_pragma_list(List<String> *r_pragmas) {
 	r_pragmas->push_back("disable_preprocessor");
+	for (const String &policy : { String("shader_feature"), String("multi_compile") }) {
+		r_pragmas->push_back(policy);
+		r_pragmas->push_back(policy + "_vertex");
+		r_pragmas->push_back(policy + "_fragment");
+	}
 }
 
 ShaderPreprocessor::ShaderPreprocessor() {

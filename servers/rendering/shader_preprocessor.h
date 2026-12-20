@@ -146,6 +146,7 @@ private:
 	};
 
 	struct State {
+		HashSet<String> feature_names;
 		RBMap<String, Define *> defines;
 		List<Branch> branches;
 		Branch *current_branch = nullptr;
@@ -169,6 +170,7 @@ private:
 private:
 	LocalVector<char32_t> output;
 	State *state = nullptr;
+	bool stage_probe = false;
 
 private:
 	static bool is_char_word(char32_t p_char);
@@ -233,6 +235,8 @@ public:
 	static void get_keyword_list(List<String> *r_keywords, bool p_include_shader_keywords, bool p_ignore_context_keywords = false);
 	static void get_pragma_list(List<String> *r_pragmas);
 
+	Array features;
+	Dictionary selections;
 	ShaderPreprocessor();
 	~ShaderPreprocessor();
 };

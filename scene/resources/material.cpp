@@ -33,6 +33,7 @@
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/error/error_macros.h"
+#include "core/object/worker_thread_pool.h"
 #include "core/io/resource_loader.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
@@ -198,7 +199,43 @@ Material::~Material() {
 ///////////////////////////////////
 
 bool ShaderMaterial::_set(const StringName &p_name, const Variant &p_value) {
+	if (p_name == "inactive_shader_parameters" && p_value.get_type() == Variant::DICTIONARY) {
+		const Dictionary saved = p_value;
+		for (const KeyValue<Variant, Variant> &entry : saved) {
+			const StringName param = entry.key;
+			stored_feature_params.insert(param);
+			set_shader_parameter(param, entry.value);
+		}
+		return true;
+	}
+	if (p_name == "shader_feature_values") {
+		if (p_value.get_type() != Variant::DICTIONARY) {
+			return false;
+		}
+		Dictionary stored = Dictionary(p_value).duplicate();
+		if (shader.is_valid() && !shader->permits_features(stored)) {
+			ERR_PRINT("SF005: Unreserved stored shader combination for " + get_path());
+			return true;
+		}
+		feature_values = stored;
+		if (shader.is_valid()) {
+			_shader_changed();
+		}
+		return true;
+	}
 	if (shader.is_valid()) {
+		if (String(p_name).begins_with("shader_feature/")) {
+			const String group = String(p_name).trim_prefix("shader_feature/");
+			for (const Variant &entry : shader->get_features()) {
+				const Dictionary info = entry;
+				if (String(info["name"]) == group) {
+					const Vector<String> options = info["options"];
+					const int index = p_value;
+					return index >= 0 && index < options.size() && set_shader_feature(group, options[index]) == OK;
+				}
+			}
+			return false;
+		}
 		const StringName *sn = remap_cache.getptr(p_name);
 		if (sn) {
 			set_shader_parameter(*sn, p_value);
@@ -235,7 +272,39 @@ bool ShaderMaterial::_set(const StringName &p_name, const Variant &p_value) {
 }
 
 bool ShaderMaterial::_get(const StringName &p_name, Variant &r_ret) const {
+	if (p_name == "inactive_shader_parameters" && active_shader.is_valid()) {
+		Dictionary saved;
+		for (const StringName &param : stored_feature_params) {
+			if (param_cache.has(param)) {
+				saved[param] = param_cache[param];
+			}
+		}
+		List<PropertyInfo> active;
+		active_shader->get_shader_uniform_list(&active);
+		for (const PropertyInfo &pi : active) {
+			saved.erase(StringName(pi.name));
+		}
+		r_ret = saved;
+		return true;
+	}
+	if (p_name == "shader_feature_values") {
+		r_ret = feature_values.duplicate();
+		return true;
+	}
 	if (shader.is_valid()) {
+		if (String(p_name).begins_with("shader_feature/")) {
+			const String group = String(p_name).trim_prefix("shader_feature/");
+			for (const Variant &entry : shader->get_features()) {
+				const Dictionary info = entry;
+				if (String(info["name"]) == group) {
+					const Vector<String> options = info["options"];
+					const int index = options.find(String(get_shader_feature(group)));
+					r_ret = options.size() == 2 && options[0] == "OFF" ? Variant(index == 1) : Variant(index);
+					return true;
+				}
+			}
+			return false;
+		}
 		const StringName *sn = remap_cache.getptr(p_name);
 		if (sn) {
 			// Only return a parameter if it was previously set.
@@ -249,9 +318,34 @@ bool ShaderMaterial::_get(const StringName &p_name, Variant &r_ret) const {
 
 void ShaderMaterial::_get_property_list(List<PropertyInfo> *p_list) const {
 	if (shader.is_valid()) {
+		if (!feature_values.is_empty()) {
+			p_list->push_back(PropertyInfo(Variant::DICTIONARY, "shader_feature_values", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE));
+		}
+		if (!shader->get_features().is_empty()) {
+			p_list->push_back(PropertyInfo(Variant::NIL, "Shader Features", PROPERTY_HINT_NONE, "shader_feature/", PROPERTY_USAGE_GROUP));
+			for (const Variant &entry : shader->get_features()) {
+				const Dictionary info = entry;
+				const Vector<String> options = info["options"];
+				const String property = "shader_feature/" + String(info["name"]);
+				if (options.size() == 2 && options[0] == "OFF") {
+					p_list->push_back(PropertyInfo(Variant::BOOL, property, PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR));
+				} else {
+					p_list->push_back(PropertyInfo(Variant::INT, property, PROPERTY_HINT_ENUM, String(",").join(options), PROPERTY_USAGE_EDITOR));
+				}
+			}
+		}
 		List<PropertyInfo> list;
-		shader->get_shader_uniform_list(&list, true);
+		active_shader->get_shader_uniform_list(&list, true);
 
+		if (!stored_feature_params.is_empty() && !shader->get_features().is_empty()) {
+			HashSet<StringName> remaining(stored_feature_params);
+			for (const PropertyInfo &pi : list) {
+				remaining.erase(StringName(pi.name));
+			}
+			if (!remaining.is_empty()) {
+				p_list->push_back(PropertyInfo(Variant::DICTIONARY, "inactive_shader_parameters", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE));
+			}
+		}
 		HashMap<String, List<PropertyInfo>> groups;
 		LocalVector<String> vgroups;
 
@@ -343,7 +437,7 @@ void ShaderMaterial::_get_property_list(List<PropertyInfo> *p_list) const {
 			info.name = "shader_parameter/" + info.name;
 			if (!is_uniform_cached || !is_uniform_type_compatible) {
 				// Property has never been edited or its type changed, retrieve with default value.
-				Variant default_value = RenderingServer::get_singleton()->shader_get_parameter_default(shader->get_rid(), pi.name);
+				Variant default_value = RenderingServer::get_singleton()->shader_get_parameter_default(active_shader->get_rid(), pi.name);
 				param_cache.insert(pi.name, default_value);
 				remap_cache.insert(info.name, pi.name);
 			}
@@ -361,7 +455,7 @@ void ShaderMaterial::_get_property_list(List<PropertyInfo> *p_list) const {
 
 bool ShaderMaterial::_property_can_revert(const StringName &p_name) const {
 	if (shader.is_valid()) {
-		if (remap_cache.has(p_name)) {
+		if (String(p_name).begins_with("shader_feature/") || remap_cache.has(p_name)) {
 			return true;
 		}
 		const String sname = p_name;
@@ -372,9 +466,17 @@ bool ShaderMaterial::_property_can_revert(const StringName &p_name) const {
 
 bool ShaderMaterial::_property_get_revert(const StringName &p_name, Variant &r_property) const {
 	if (shader.is_valid()) {
+		if (String(p_name).begins_with("shader_feature/")) {
+			Variant current;
+			if (!_get(p_name, current)) {
+				return false;
+			}
+			r_property = current.get_type() == Variant::BOOL ? Variant(false) : Variant(0);
+			return true;
+		}
 		const StringName *pr = remap_cache.getptr(p_name);
 		if (pr) {
-			r_property = RenderingServer::get_singleton()->shader_get_parameter_default(shader->get_rid(), *pr);
+			r_property = RenderingServer::get_singleton()->shader_get_parameter_default(active_shader->get_rid(), *pr);
 			return true;
 		} else if (p_name == "render_priority") {
 			r_property = 0;
@@ -388,31 +490,55 @@ bool ShaderMaterial::_property_get_revert(const StringName &p_name, Variant &r_p
 }
 
 void ShaderMaterial::set_shader(const Ref<Shader> &p_shader) {
-	// Only connect/disconnect the signal when running in the editor.
-	// This can be a slow operation, and `notify_property_list_changed()` (which is called by `_shader_changed()`)
-	// does nothing in non-editor builds anyway. See GH-34741 for details.
-	if (shader.is_valid() && Engine::get_singleton()->is_editor_hint()) {
+	if (shader.is_valid() && shader->is_connected(SNAME("changed"), callable_mp(this, &ShaderMaterial::_shader_changed))) {
 		shader->disconnect_changed(callable_mp(this, &ShaderMaterial::_shader_changed));
 	}
-
+	if (shader.is_valid() && shader != p_shader) {
+		Dictionary migrated;
+		if (p_shader.is_valid()) {
+			for (const Variant &entry : p_shader->get_features()) {
+				const Dictionary info = entry;
+				const String group = info["name"];
+				const Vector<String> options = info["options"];
+				if (feature_values.has(group) && options.has(feature_values[group])) {
+					migrated[group] = feature_values[group];
+				}
+			}
+		}
+		feature_values = migrated;
+		stored_feature_params.clear();
+		active_shader.unref();
+	}
 	shader = p_shader;
+	if (shader.is_valid() && (Engine::get_singleton()->is_editor_hint() || !shader->get_features().is_empty() || (shader->is_text_shader() && shader->get_code().is_empty()))) {
+		shader->connect_changed(callable_mp(this, &ShaderMaterial::_shader_changed));
+	}
+	_shader_changed();
+	emit_changed();
+}
 
-	RID rid;
-	if (shader.is_valid()) {
-		rid = shader->get_rid();
-
-		if (Engine::get_singleton()->is_editor_hint()) {
-			shader->connect_changed(callable_mp(this, &ShaderMaterial::_shader_changed));
+void ShaderMaterial::_apply_features(const Dictionary &p_values, const Ref<Shader> &p_active) {
+	Ref<Shader> previous = active_shader;
+	if (previous.is_valid() && previous != p_active && shader.is_valid() && !shader->get_features().is_empty() && !param_cache.is_empty()) {
+		List<PropertyInfo> uniforms;
+		previous->get_shader_uniform_list(&uniforms);
+		for (const PropertyInfo &pi : uniforms) {
+			if ((pi.usage & PROPERTY_USAGE_STORAGE) && param_cache.has(pi.name)) {
+				stored_feature_params.insert(pi.name);
+			} else {
+				stored_feature_params.erase(pi.name);
+			}
 		}
 	}
-
+	active_shader = p_active;
+	feature_values = p_values;
 	RID material_rid = _get_material();
-	if (material_rid.is_valid()) {
+	if (material_rid.is_valid() && (previous != active_shader || active_shader.is_null())) {
+		RID rid = active_shader.is_valid() ? active_shader->get_rid() : RID();
 		RS::get_singleton()->material_set_shader(material_rid, rid);
 	}
 
-	notify_property_list_changed(); //properties for shader exposed
-	emit_changed();
+	notify_property_list_changed();
 }
 
 Ref<Shader> ShaderMaterial::get_shader() const {
@@ -461,14 +587,55 @@ Variant ShaderMaterial::get_shader_parameter(const StringName &p_param) const {
 	}
 }
 
+bool ShaderMaterial::has_invalid_shader_features() const {
+	if (shader.is_null()) {
+		return !feature_values.is_empty();
+	}
+	int matching = 0;
+	for (const Variant &entry : shader->get_features()) {
+		const Dictionary info = entry;
+		const String group = info["name"];
+		const Vector<String> options = info["options"];
+		if (feature_values.has(group) && options.has(feature_values[group])) {
+			matching++;
+		}
+	}
+	return matching != feature_values.size();
+}
+
 void ShaderMaterial::_shader_changed() {
-	notify_property_list_changed(); //update all properties
+	feature_request++;
+	if (has_invalid_shader_features()) {
+		WARN_PRINT("Obsolete shader selections in " + get_path() + ": " + Variant(feature_values).stringify());
+	}
+	Dictionary valid;
+	if (shader.is_valid()) {
+		for (const Variant &entry : shader->get_features()) {
+			const Dictionary info = entry;
+			const String group = info["name"];
+			const Vector<String> options = info["options"];
+			if (feature_values.has(group) && options.has(feature_values[group])) {
+				valid[group] = feature_values[group];
+			}
+		}
+	}
+	Ref<Shader> program = shader;
+	if (shader.is_valid() && !valid.is_empty() && shader->permits_features(valid)) {
+		program = shader->resolve_features(valid);
+		if (program.is_null()) {
+			if (active_shader.is_valid()) {
+				return;
+			}
+			program = shader;
+		}
+	}
+	_apply_features(feature_values, program);
 }
 
 void ShaderMaterial::_check_material_rid() const {
 	MutexLock lock(material_rid_mutex);
 	if (_get_material().is_null()) {
-		RID shader_rid = shader.is_valid() ? shader->get_rid() : RID();
+		RID shader_rid = shader.is_valid() ? active_shader->get_rid() : RID();
 		RID next_pass_rid;
 		if (get_next_pass().is_valid()) {
 			next_pass_rid = get_next_pass()->get_rid();
@@ -491,7 +658,149 @@ void ShaderMaterial::_check_material_rid() const {
 	}
 }
 
+StringName ShaderMaterial::get_shader_feature(const StringName &p_group) const {
+	ERR_FAIL_COND_V(shader.is_null(), StringName());
+	for (const Variant &entry : shader->get_features()) {
+		const Dictionary info = entry;
+		if (String(info["name"]) == String(p_group)) {
+			const Vector<String> options = info["options"];
+			const String selected = feature_values.get(String(p_group), options[0]);
+			return options.has(selected) ? selected : options[0];
+		}
+	}
+	ERR_FAIL_V_MSG(StringName(), "Unknown shader feature.");
+}
+
+Error ShaderMaterial::_resolve_selection(const Dictionary &p_changes, Dictionary &r_values) const {
+	ERR_FAIL_COND_V(shader.is_null(), ERR_UNCONFIGURED);
+	Dictionary values = feature_values.duplicate();
+	for (const KeyValue<Variant, Variant> &change : p_changes) {
+		if ((change.key.get_type() != Variant::STRING && change.key.get_type() != Variant::STRING_NAME) ||
+				(change.value.get_type() != Variant::STRING && change.value.get_type() != Variant::STRING_NAME)) {
+			return ERR_INVALID_PARAMETER;
+		}
+		bool found = false;
+		for (const Variant &entry : shader->get_features()) {
+			const Dictionary info = entry;
+			const String group_name = info["name"];
+			if (group_name != String(change.key)) {
+				continue;
+			}
+			found = true;
+			const Vector<String> options = info["options"];
+			const String value = change.value;
+			if (!options.has(value)) {
+				return ERR_INVALID_PARAMETER;
+			}
+			if (value == options[0]) {
+				values.erase(group_name);
+			} else {
+				values[group_name] = value;
+			}
+			break;
+		}
+		if (!found) {
+			return ERR_INVALID_PARAMETER;
+		}
+	}
+	ERR_FAIL_COND_V_MSG(!shader->permits_features(values), ERR_UNAVAILABLE, "SF005: Shader combination not reserved for export.");
+	r_values = values;
+	return OK;
+}
+
+void ShaderMaterial::_prepare_feature_request(Ref<ShaderMaterial> p_owner, int64_t p_id, int64_t p_revision, Ref<Shader> p_shader, Dictionary p_values) {
+	Ref<Shader> program = p_shader->resolve_features(p_values);
+	const int64_t task = WorkerThreadPool::get_singleton()->get_caller_task_id();
+	// Retain the material until the main thread has collected the task.
+	auto finish = +[](Ref<ShaderMaterial> p_target, int64_t p_request, int64_t p_task, int64_t p_version, Dictionary p_selection, Ref<Shader> p_program) {
+		p_target->_finish_feature_request(p_request, p_task, p_version, p_selection, p_program);
+	};
+	callable_mp_static(finish).call_deferred(p_owner, p_id, task, p_revision, p_values, program);
+}
+
+void ShaderMaterial::_finish_feature_request(int64_t p_id, int64_t p_task, int64_t p_revision, const Dictionary &p_values, const Ref<Shader> &p_program) {
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(p_task);
+	if (p_id != feature_request || shader.is_null() || shader->get_feature_revision() != uint64_t(p_revision)) {
+		emit_signal(SNAME("shader_features_failed"), p_id, ERR_SKIP);
+		return;
+	}
+	if (p_program.is_null()) {
+		emit_signal(SNAME("shader_features_failed"), p_id, ERR_INVALID_DATA);
+		return;
+	}
+	_apply_features(p_values, p_program);
+	emit_changed();
+	emit_signal(SNAME("shader_features_applied"), p_id);
+}
+
+int64_t ShaderMaterial::request_shader_features(const Dictionary &p_changes) {
+	Dictionary values;
+	const Error err = _resolve_selection(p_changes, values);
+	if (err != OK) {
+		return -int64_t(err);
+	}
+	const int64_t request = ++feature_request;
+	WorkerThreadPool::get_singleton()->add_task(callable_mp_static(&ShaderMaterial::_prepare_feature_request).bind(Ref<ShaderMaterial>(this), request, int64_t(shader->get_feature_revision()), shader, values), false, "Shader feature selection");
+	return request;
+}
+
+Error ShaderMaterial::set_shader_features(const Dictionary &p_changes) {
+	Dictionary values;
+	const Error err = _resolve_selection(p_changes, values);
+	if (err != OK) {
+		return err;
+	}
+	feature_request++;
+	if (values == feature_values) {
+		return OK;
+	}
+	Ref<Shader> program = shader->resolve_features(values);
+	if (program.is_null()) {
+		return ERR_INVALID_DATA;
+	}
+	_apply_features(values, program);
+	emit_changed();
+	return OK;
+}
+
+Error ShaderMaterial::set_shader_feature(const StringName &p_group, const StringName &p_option) {
+	Dictionary change;
+	change[String(p_group)] = String(p_option);
+	return set_shader_features(change);
+}
+
+Error ShaderMaterial::reset_shader_feature(const StringName &p_group) {
+	ERR_FAIL_COND_V(shader.is_null(), ERR_UNCONFIGURED);
+	for (const Variant &entry : shader->get_features()) {
+		const Dictionary info = entry;
+		if (String(info["name"]) == String(p_group)) {
+			return set_shader_feature(p_group, String(info["default"]));
+		}
+	}
+	return ERR_INVALID_PARAMETER;
+}
+
+Array ShaderMaterial::get_active_shader_uniform_list() const {
+	Array result;
+	if (active_shader.is_valid()) {
+		List<PropertyInfo> list;
+		active_shader->get_shader_uniform_list(&list);
+		for (const PropertyInfo &item : list) {
+			result.push_back(item.operator Dictionary());
+		}
+	}
+	return result;
+}
+
 void ShaderMaterial::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("request_shader_features", "changes"), &ShaderMaterial::request_shader_features);
+	ADD_SIGNAL(MethodInfo("shader_features_applied", PropertyInfo(Variant::INT, "request_id")));
+	ADD_SIGNAL(MethodInfo("shader_features_failed", PropertyInfo(Variant::INT, "request_id"), PropertyInfo(Variant::INT, "error")));
+	ClassDB::bind_method(D_METHOD("get_shader_feature", "group"), &ShaderMaterial::get_shader_feature);
+	ClassDB::bind_method(D_METHOD("set_shader_feature", "group", "option"), &ShaderMaterial::set_shader_feature);
+	ClassDB::bind_method(D_METHOD("set_shader_features", "changes"), &ShaderMaterial::set_shader_features);
+	ClassDB::bind_method(D_METHOD("reset_shader_feature", "group"), &ShaderMaterial::reset_shader_feature);
+	ClassDB::bind_method(D_METHOD("get_active_shader_uniform_list"), &ShaderMaterial::get_active_shader_uniform_list);
 	ClassDB::bind_method(D_METHOD("set_shader", "shader"), &ShaderMaterial::set_shader);
 	ClassDB::bind_method(D_METHOD("get_shader"), &ShaderMaterial::get_shader);
 	ClassDB::bind_method(D_METHOD("set_shader_parameter", "param", "value"), &ShaderMaterial::set_shader_parameter);
@@ -503,10 +812,16 @@ void ShaderMaterial::_bind_methods() {
 #ifdef TOOLS_ENABLED
 void ShaderMaterial::get_argument_options(const StringName &p_function, int p_idx, List<String> *r_options) const {
 	const String pf = p_function;
+	if (p_idx == 0 && shader.is_valid() && (pf == "get_shader_feature" || pf == "set_shader_feature" || pf == "reset_shader_feature")) {
+		for (const Variant &entry : shader->get_features()) {
+			const Dictionary info = entry;
+			r_options->push_back(String(info["name"]).quote());
+		}
+	}
 	if (p_idx == 0 && (pf == "get_shader_parameter" || pf == "set_shader_parameter")) {
 		if (shader.is_valid()) {
 			List<PropertyInfo> pl;
-			shader->get_shader_uniform_list(&pl);
+			active_shader->get_shader_uniform_list(&pl);
 			for (const PropertyInfo &E : pl) {
 				r_options->push_back(E.name.replace_first("shader_parameter/", "").quote());
 			}
@@ -539,7 +854,7 @@ RID ShaderMaterial::get_rid() const {
 
 RID ShaderMaterial::get_shader_rid() const {
 	if (shader.is_valid()) {
-		return shader->get_rid();
+		return active_shader->get_rid();
 	} else {
 		return RID();
 	}

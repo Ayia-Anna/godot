@@ -32,6 +32,10 @@
 #include "shader.compat.inc"
 
 #include "core/config/engine.h"
+#include "core/config/project_settings.h"
+#include "core/io/file_access.h"
+#include "core/io/file_access_pack.h"
+#include "servers/rendering/shader_types.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "scene/main/scene_tree.h"
@@ -80,6 +84,170 @@ void Shader::set_include_path(const String &p_path) {
 	include_path = p_path;
 }
 
+String Shader::get_feature_key(const Dictionary &p_values) const {
+	Vector<String> parts;
+	for (const Variant &entry : features) {
+		const Dictionary info = entry;
+		if (String(info["policy"]) == "shader_feature") {
+			const String group = info["name"];
+			parts.push_back(group + "=" + String(p_values.get(group, info["default"])));
+		}
+	}
+	parts.sort();
+	// Subresource paths can change when text scenes are converted to binary.
+	String identity = get_path().ends_with(".gdshader") ? get_path() : String();
+	Vector<String> dependencies;
+	for (const Ref<ShaderInclude> &dep : include_dependencies) {
+		dependencies.push_back(dep->get_path() + ":" + dep->get_code().sha256_text());
+	}
+	dependencies.sort();
+	return (identity + "\n" + valid_code.sha256_text() + "\n" + String("\n").join(dependencies)).sha256_text() + ";" + String(";").join(parts);
+}
+
+bool Shader::permits_features(const Dictionary &p_values) const {
+	if (features.is_empty() || !bool(GLOBAL_GET("rendering/shader_compiler/strict_shader_features"))) {
+		return true;
+	}
+#ifdef TOOLS_ENABLED
+	if (Engine::get_singleton()->is_editor_hint() || !PackedData::get_singleton()->has_path("res://.godot/shader_features.list")) {
+		return true;
+	}
+#endif
+	static const Vector<String> manifest = FileAccess::get_file_as_string("res://.godot/shader_features.list").split("\n", false);
+	return manifest.has(get_feature_key(p_values));
+}
+
+Dictionary Shader::get_variant_stats() const {
+	MutexLock lock(variant_mutex);
+	Dictionary stats;
+	int64_t total = 1;
+	for (const Variant &entry : features) {
+		const Dictionary info = entry;
+		const Vector<String> options = info["options"];
+		total = total > INT64_MAX / options.size() ? INT64_MAX : total * options.size();
+	}
+	stats["combinations"] = total;
+	stats["cached"] = variants.size();
+	stats["hits"] = variant_hits;
+	stats["misses"] = variant_misses;
+	stats["evictions"] = variant_evictions;
+	stats["last_error"] = feature_error;
+	return stats;
+}
+
+Dictionary Shader::validate_shader_variants() const {
+	Dictionary stats = get_variant_stats();
+	const int64_t total = stats["combinations"];
+	const int budget = GLOBAL_GET("rendering/shader_compiler/variant_budget");
+	Array failures;
+	int checked = 0;
+	if (total <= budget) {
+		for (int i = 0; i < total; i++) {
+			int index = i;
+			Dictionary choices;
+			for (const Variant &entry : features) {
+				const Dictionary info = entry;
+				const Vector<String> options = info["options"];
+				choices[info["name"]] = options[index % options.size()];
+				index /= options.size();
+			}
+			if (!permits_features(choices)) {
+				continue;
+			}
+			if (!feature_valid || resolve_features(choices).is_null()) {
+				failures.push_back(choices);
+			}
+			checked++;
+		}
+	}
+	stats = get_variant_stats();
+	stats["checked"] = checked;
+	stats["over_budget"] = total > budget;
+	stats["failed"] = failures;
+	return stats;
+}
+
+Ref<Shader> Shader::resolve_features(const Dictionary &p_choices) const {
+	String key;
+	bool use_default = true;
+	String snapshot;
+	String path;
+	uint64_t generation;
+	HashMap<StringName, HashMap<int, Ref<Texture>>> textures;
+	{
+		MutexLock lock(variant_mutex);
+		for (const Variant &entry : features) {
+			const Dictionary info = entry;
+			const String group_name = info["name"];
+			const Vector<String> options = info["options"];
+			const String value = p_choices.get(group_name, options[0]);
+			if (!options.has(value)) {
+				return Ref<Shader>();
+			}
+			key += value + ";";
+			use_default &= value == options[0];
+		}
+		if (use_default) {
+			return feature_valid ? Ref<Shader>(const_cast<Shader *>(this)) : Ref<Shader>();
+		}
+		generation = revision;
+	}
+	// Serialize competing misses for the same key without holding the cache
+	// mutex during ResourceLoader callbacks or server calls.
+	static Mutex build_locks[64];
+	MutexLock build_lock(build_locks[(uint64_t(get_instance_id()) ^ key.hash()) % 64]);
+	{
+		MutexLock lock(variant_mutex);
+		if (generation != revision) {
+			return Ref<Shader>();
+		}
+		const Ref<Shader> *cached = variants.getptr(key);
+		if (cached) {
+			variant_hits++;
+			recent_variants.erase(key);
+			recent_variants.push_back(key);
+			return *cached;
+		}
+		variant_misses++;
+		snapshot = valid_code;
+		path = get_path().is_empty() ? include_path : get_path();
+		textures = default_textures;
+	}
+	Ref<Shader> program;
+	program.instantiate();
+	program->selections = p_choices.duplicate();
+	program->set_include_path(path);
+	program->set_code(snapshot);
+	if (!program->feature_valid) {
+		return Ref<Shader>();
+	}
+	for (const KeyValue<StringName, HashMap<int, Ref<Texture>>> &maps : textures) {
+		for (const KeyValue<int, Ref<Texture>> &slot : maps.value) {
+			program->set_default_texture_parameter(maps.key, slot.value, slot.key);
+		}
+	}
+	const int limit = MAX(1, int(GLOBAL_GET("rendering/shader_compiler/variant_cache_limit")));
+	Vector<Ref<Shader>> retired;
+	MutexLock lock(variant_mutex);
+	if (generation != revision) {
+		return Ref<Shader>();
+	}
+	for (int i = 0; i < recent_variants.size() && int(variants.size()) >= limit;) {
+		const String oldest = recent_variants[i];
+		if (variants[oldest]->get_reference_count() > 1) {
+			i++;
+			continue;
+		}
+		retired.push_back(variants[oldest]);
+		variants.erase(oldest);
+		recent_variants.remove_at(i);
+		variant_evictions++;
+	}
+	variants.insert(key, program);
+	recent_variants.push_back(key);
+	return program;
+}
+
 void Shader::set_code(const String &p_code) {
 	for (const Ref<ShaderInclude> &E : include_dependencies) {
 		E->disconnect_changed(callable_mp(this, &Shader::_dependency_changed));
@@ -98,7 +266,45 @@ void Shader::set_code(const String &p_code) {
 		// 2) Server does not do interaction with Resource filetypes, this is a scene level feature.
 		HashSet<Ref<ShaderInclude>> new_include_dependencies;
 		ShaderPreprocessor preprocessor;
+		preprocessor.selections = selections;
 		Error result = preprocessor.preprocess(p_code, path, preprocessed_code, &new_include_dependencies);
+		feature_error = String();
+		if (result == OK && !preprocessor.features.is_empty()) {
+			ShaderLanguage language;
+			ShaderLanguage::ShaderCompileInfo info;
+			ShaderTypes *types = ShaderTypes::get_singleton();
+			info.functions = types->get_functions(RSE::SHADER_SPATIAL);
+			info.render_modes = types->get_modes(RSE::SHADER_SPATIAL);
+			info.stencil_modes = types->get_stencil_modes(RSE::SHADER_SPATIAL);
+			info.shader_types = types->get_types();
+			info.global_shader_uniform_type_func = [](const StringName &p_variable) {
+				return (ShaderLanguage::DataType)RS::global_shader_uniform_type_get_shader_datatype(RS::get_singleton()->global_shader_parameter_get_type(p_variable));
+			};
+			result = language.compile(preprocessed_code, info);
+			if (result != OK) {
+				feature_error = path + ":" + itos(language.get_error_line()) + " " + language.get_error_text();
+				ERR_PRINT(feature_error);
+				preprocessed_code.clear();
+			}
+		}
+		if (result != OK && feature_error.is_empty()) {
+			feature_error = "Shader preprocessing failed.";
+		}
+		if (result != OK && !features.is_empty() && !valid_code.is_empty()) {
+			// Keep the live program during an incomplete edit, and retain the
+			// original include subscriptions so a subsequent edit can recover.
+			for (const Ref<ShaderInclude> &dependency : include_dependencies) {
+				dependency->connect_changed(callable_mp(this, &Shader::_dependency_changed));
+			}
+			return;
+		}
+		MutexLock lock(variant_mutex);
+		revision++;
+		variants.clear();
+		recent_variants.clear();
+		feature_valid = result == OK;
+		valid_code = feature_valid && !preprocessor.features.is_empty() ? p_code : String();
+		features = preprocessor.features;
 		if (result == OK) {
 			// This ensures previous include resources are not freed and then re-loaded during parse (which would make compiling slower)
 			include_dependencies = new_include_dependencies;
@@ -218,23 +424,26 @@ RID Shader::get_rid() const {
 void Shader::set_default_texture_parameter(const StringName &p_name, const Ref<Texture> &p_texture, int p_index) {
 	_check_shader_rid();
 
-	if (p_texture.is_valid()) {
-		if (!default_textures.has(p_name)) {
-			default_textures[p_name] = HashMap<int, Ref<Texture>>();
-		}
-		default_textures[p_name][p_index] = p_texture;
-		RS::get_singleton()->shader_set_default_texture_parameter(shader_rid, p_name, p_texture->get_rid(), p_index);
-	} else {
-		if (default_textures.has(p_name) && default_textures[p_name].has(p_index)) {
+	Vector<Ref<Shader>> programs;
+	{
+		MutexLock lock(variant_mutex);
+		revision++;
+		if (p_texture.is_valid()) {
+			default_textures[p_name][p_index] = p_texture;
+		} else if (default_textures.has(p_name)) {
 			default_textures[p_name].erase(p_index);
-
 			if (default_textures[p_name].is_empty()) {
 				default_textures.erase(p_name);
 			}
 		}
-		RS::get_singleton()->shader_set_default_texture_parameter(shader_rid, p_name, RID(), p_index);
+		for (const KeyValue<String, Ref<Shader>> &entry : variants) {
+			programs.push_back(entry.value);
+		}
 	}
-
+	RS::get_singleton()->shader_set_default_texture_parameter(shader_rid, p_name, p_texture.is_valid() ? p_texture->get_rid() : RID(), p_index);
+	for (const Ref<Shader> &program : programs) {
+		program->set_default_texture_parameter(p_name, p_texture, p_index);
+	}
 	emit_changed();
 }
 
@@ -270,6 +479,9 @@ Array Shader::_get_shader_uniform_list(bool p_get_groups) {
 }
 
 void Shader::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("get_variant_stats"), &Shader::get_variant_stats);
+	ClassDB::bind_method(D_METHOD("validate_shader_variants"), &Shader::validate_shader_variants);
+	ClassDB::bind_method(D_METHOD("get_shader_feature_list"), &Shader::get_shader_feature_list);
 	ClassDB::bind_method(D_METHOD("get_mode"), &Shader::get_mode);
 
 	ClassDB::bind_method(D_METHOD("set_code", "code"), &Shader::set_code);

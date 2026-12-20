@@ -375,4 +375,58 @@ TEST_CASE("[ShaderPreprocessor] Invalid concatenations") {
 	CHECK_NE(preprocessor.preprocess("#define X(y) ## y", filename, result), Error::OK);
 }
 
+TEST_CASE("[ShaderPreprocessor] Static material groups and conditional uniforms") {
+	ShaderPreprocessor pp;
+	String result;
+	const String source = R"(shader_type spatial;
+#pragma shader_feature_fragment MODE FLAT TINT DETAIL
+#pragma multi_compile_vertex WIND OFF ON
+#ifdef MODE_DETAIL
+uniform sampler2D detail_map;
+#endif
+void vertex() {
+#ifdef WIND_ON
+	VERTEX.x += 0.5;
+#endif
+}
+void fragment() {
+#ifdef MODE_DETAIL
+	ALBEDO = texture(detail_map, UV).rgb;
+#endif
+}
+)";
+	REQUIRE(pp.preprocess(source, "test.gdshader", result) == OK);
+	CHECK(pp.features.size() == 2);
+	CHECK_FALSE(result.contains("detail_map"));
+	CHECK_FALSE(result.contains("VERTEX.x"));
+	pp.selections["MODE"] = "DETAIL";
+	pp.selections["WIND"] = "ON";
+	REQUIRE(pp.preprocess(source, "test.gdshader", result) == OK);
+	CHECK(pp.features.size() == 2);
+	CHECK(result.contains("detail_map"));
+	CHECK(result.contains("VERTEX.x"));
+}
+
+TEST_CASE("[ShaderPreprocessor] Reject invalid groups and cross-stage dependencies") {
+	ShaderPreprocessor pp;
+	String result;
+	const String header = "shader_type spatial;\n";
+	ERR_PRINT_OFF
+	CHECK_NE(pp.preprocess(header + "#pragma shader_feature A X X\n", "test.gdshader", result), OK);
+	CHECK_NE(pp.preprocess(header + "#pragma shader_feature A X Y : pass(color)\n", "test.gdshader", result), OK);
+	CHECK_NE(pp.preprocess(header + "#pragma shader_feature A_B C D\n#pragma multi_compile A B_C D\n", "test.gdshader", result), OK);
+	CHECK_NE(pp.preprocess(header + "#pragma shader_feature A X Y\n#define A_Y 1\n", "test.gdshader", result), OK);
+	CHECK_NE(pp.preprocess(header + R"(#pragma multi_compile_fragment QUALITY LOW HIGH
+float offset() {
+#if defined(QUALITY_HIGH)
+	return 1.0;
+#else
+	return 0.0;
+#endif
+}
+void vertex() { VERTEX.x += offset(); }
+)", "test.gdshader", result), OK);
+	ERR_PRINT_ON
+}
+
 } // namespace TestShaderPreprocessor

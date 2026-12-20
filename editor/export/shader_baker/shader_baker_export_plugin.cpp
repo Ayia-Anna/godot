@@ -100,8 +100,13 @@ bool ShaderBakerExportPlugin::_initialize_cache_directory() {
 }
 
 bool ShaderBakerExportPlugin::_begin_customize_resources(const Ref<EditorExportPlatform> &p_platform, const Vector<String> &p_features) {
+	feature_manifest.clear();
+	feature_failed = false;
+	stage_hits = 0;
+	stage_misses = 0;
+	strict_features = GLOBAL_GET("rendering/shader_compiler/strict_shader_features");
 	if (!_is_active(p_features)) {
-		return false;
+		return GLOBAL_GET("rendering/shader_compiler/strict_shader_features");
 	}
 
 	// The target capability override installed below applies inside this scope
@@ -233,7 +238,7 @@ bool ShaderBakerExportPlugin::_begin_customize_resources(const Ref<EditorExportP
 	// some versions the game will never ask for, which is a trade worth making only
 	// where an unbaked shader means a full GLSL->SPIR-V->WGSL compile on the main
 	// thread at load. Other platforms keep exactly their previous behavior.
-	if (RD::get_singleton()->shader_bake_feature_override_is_active()) {
+	if (!strict_features && RD::get_singleton()->shader_bake_feature_override_is_active()) {
 		LocalVector<ShaderRD *> shaders_seen;
 		ShaderRD::shaders_embedded_set_lock();
 		for (Pair<ShaderRD *, RID> pair : ShaderRD::shaders_embedded_set_get()) {
@@ -283,6 +288,16 @@ bool ShaderBakerExportPlugin::_begin_customize_scenes(const Ref<EditorExportPlat
 }
 
 void ShaderBakerExportPlugin::_end_customize_resources() {
+	if (GLOBAL_GET("rendering/shader_compiler/strict_shader_features")) {
+		StringBuilder manifest;
+		for (const String &tuple : feature_manifest) {
+			manifest.append(tuple + "\n");
+		}
+		add_file("res://.godot/shader_features.list", manifest.as_string().to_utf8_buffer(), false);
+	}
+	if (shader_container_format == nullptr) {
+		return;
+	}
 	// Restore the editor's own capability answers and put the shader defines back
 	// the way the running editor expects them; see the matching block in
 	// _begin_customize_resources().
@@ -292,7 +307,9 @@ void ShaderBakerExportPlugin::_end_customize_resources() {
 	}
 
 	if (!_initialize_cache_directory()) {
-		return;
+		feature_failed = true;
+		// Drain queued jobs before releasing their backing storage.
+		tasks_cancelled = true;
 	}
 
 	// Run a progress bar that waits for all shader baking tasks to finish.
@@ -355,6 +372,7 @@ void ShaderBakerExportPlugin::_end_customize_resources() {
 		}
 	};
 
+	uint64_t baked_bytes = 0;
 	String shader_cache_user_dir = ShaderRD::get_shader_cache_user_dir();
 	for (const ShaderGroupItem &group_item : shader_group_items) {
 		if (!tasks_cancelled) {
@@ -365,6 +383,7 @@ void ShaderBakerExportPlugin::_end_customize_resources() {
 			}
 
 			PackedByteArray cache_file_bytes = ShaderRD::save_shader_cache_bytes(group_item.variants, work_result.variant_data);
+			baked_bytes += cache_file_bytes.size();
 			ship_file(shader_cache_user_dir.path_join(group_item.cache_path), cache_file_bytes, group_item.extras, group_item.profile_bucket);
 
 			String cache_file_path = shader_cache_export_path.path_join(group_item.cache_path);
@@ -381,14 +400,18 @@ void ShaderBakerExportPlugin::_end_customize_resources() {
 
 	if (!tasks_cancelled) {
 		String file_cache_path = shader_cache_export_path.path_join("file_cache");
-		Ref<FileAccess> cache_list_access = FileAccess::open(file_cache_path, FileAccess::READ_WRITE);
+		Ref<FileAccess> cache_list_access = FileAccess::open(file_cache_path, strict_features ? FileAccess::WRITE : FileAccess::READ_WRITE);
 		if (cache_list_access.is_null()) {
 			cache_list_access = FileAccess::open(file_cache_path, FileAccess::WRITE);
 		}
 
 		if (cache_list_access.is_valid()) {
 			String cache_list_line;
-			while (cache_list_line = cache_list_access->get_line(), !cache_list_line.is_empty()) {
+			while (!strict_features) {
+				cache_list_line = cache_list_access->get_line();
+				if (cache_list_line.is_empty()) {
+					break;
+				}
 				// Only add if it wasn't already added, and not if this export pruned
 				// its group: a previous export may have baked it.
 				const String cache_group_dir = cache_list_line.get_slice("/", 1);
@@ -419,6 +442,24 @@ void ShaderBakerExportPlugin::_end_customize_resources() {
 		print_line(vformat("Shader baker: %d shader cache file(s) deferred to the shader extras.", extras_pack_files.size()));
 	}
 
+	const String summary = vformat("Shader baker: %d retained feature tuples, %d stage hits, %d stage requests after deduplication, %d cache bytes generated.", feature_manifest.size(), stage_hits.load(), stage_misses.load(), baked_bytes);
+	print_verbose(summary);
+	if (!tasks_cancelled && !feature_failed && !feature_manifest.is_empty()) {
+		Ref<FileAccess> report = FileAccess::open(shader_cache_export_path.path_join("variant_report.txt"), FileAccess::WRITE);
+		if (report.is_valid()) {
+			report->store_line(summary);
+			report->store_line(strict_features ? "Strict: no historical file cache or live version sweep." : "Permissive: historical cache entries may be included.");
+			for (const String &tuple : feature_manifest) {
+				report->store_line(tuple);
+			}
+		}
+	}
+	if (strict_features && tasks_cancelled) {
+		feature_failed = true;
+	}
+	for (StageCache &cache : stage_cache) {
+		cache.spirv.clear();
+	}
 	shader_paths_processed.clear();
 	pruned_group_dirs.clear();
 	group_dir_profile_buckets.clear();
@@ -439,8 +480,79 @@ void ShaderBakerExportPlugin::_flush_material_changes() {
 Ref<Resource> ShaderBakerExportPlugin::_customize_resource(const Ref<Resource> &p_resource, const String &p_path) {
 	RD::ShaderBakeFeatureOverrideScope override_scope;
 	RendererRD::MaterialStorage *singleton = RendererRD::MaterialStorage::get_singleton();
-	DEV_ASSERT(singleton != nullptr);
 
+	// Preserve complete shader_feature tuples. Expand only multi_compile dimensions.
+	Ref<ShaderMaterial> sm = p_resource;
+	Ref<Shader> source = sm.is_valid() ? sm->get_shader() : Ref<Shader>(p_resource);
+	if (strict_features && ((sm.is_valid() && sm->has_invalid_shader_features()) || (source.is_valid() && !source->get_feature_error().is_empty()))) {
+		feature_failed = true;
+		ERR_FAIL_V_MSG(Ref<Resource>(), "Invalid shader feature selection or source in " + p_path);
+	}
+	if (source.is_valid() && !source->get_features().is_empty()) {
+		const int budget = GLOBAL_GET("rendering/shader_compiler/variant_budget");
+		for (int seed = 0; seed < (sm.is_valid() ? 2 : 1); seed++) {
+			Dictionary choices;
+			String tuple;
+			int count = 1;
+			for (const Variant &item : source->get_features()) {
+				const Dictionary info = item;
+				const String group = info["name"];
+				if (String(info["policy"]) == "multi_compile") {
+					const Vector<String> options = info["options"];
+					if (count > budget / options.size()) {
+						feature_failed = true;
+						ERR_FAIL_V_MSG(Ref<Resource>(), "SF006: multi_compile budget exceeded at " + group + " in " + p_path);
+					}
+					count *= options.size();
+				} else {
+					const String choice = seed == 0 ? String(info["default"]) : String(sm->get_shader_feature(group));
+					choices[group] = choice;
+				}
+			}
+			tuple = source->get_feature_key(choices);
+			if (feature_manifest.has(tuple)) {
+				continue;
+			}
+			if (count > int(GLOBAL_GET("rendering/shader_compiler/variant_warning_threshold"))) {
+				WARN_PRINT(vformat("Shader %s expands to %d combinations for %s.", p_path, count, tuple));
+			}
+			for (int index = 0; index < count; index++) {
+				int remaining = index;
+				for (const Variant &item : source->get_features()) {
+					const Dictionary info = item;
+					if (String(info["policy"]) == "multi_compile") {
+						const Vector<String> options = info["options"];
+						choices[info["name"]] = options[remaining % options.size()];
+						remaining /= options.size();
+					}
+				}
+				Ref<Shader> program = source->resolve_features(choices);
+				if (program.is_null()) {
+					feature_failed = true;
+					ERR_FAIL_V_MSG(Ref<Resource>(), "Shader variant failed: " + p_path + " " + Variant(choices).stringify());
+				}
+				if (!shader_container_format) {
+					continue;
+				}
+				RendererRD::MaterialStorage::ShaderData *data = singleton->shader_get_data(program->get_rid());
+				if (!data) {
+					feature_failed = true;
+					ERR_FAIL_V(Ref<Resource>());
+				}
+				Pair<ShaderRD *, RID> native = data->get_native_shader_and_version();
+				if (!native.first || native.second.is_null()) {
+					feature_failed = true;
+					ERR_FAIL_V(Ref<Resource>());
+				}
+				_customize_shader_version(native.first, native.second, p_path);
+			}
+			feature_manifest.insert(tuple);
+		}
+	}
+
+	if (!shader_container_format) {
+		return Ref<Resource>();
+	}
 	Ref<Material> material = p_resource;
 	if (material.is_valid()) {
 		// BaseMaterial3D, CanvasItemMaterial and ParticleProcessMaterial do not
@@ -451,7 +563,7 @@ Ref<Resource> ShaderBakerExportPlugin::_customize_resource(const Ref<Resource> &
 		// lookup below finds nothing to bake -- silently, since there is no error
 		// to report. Static and idempotent: each drains every queued material of
 		// its class at once, so calling them per material is cheap after the first.
-		// See webgpu_notes/TASKS.md Task 32 (BaseMaterial3D) and §3 trap 77
+		// See webgpu_notes/TASKS.md Task 32 (BaseMaterial3D) and 搂3 trap 77
 		// (CanvasItemMaterial: a GPUParticles2D's particle animation material).
 		_flush_material_changes();
 
@@ -576,7 +688,7 @@ Node *ShaderBakerExportPlugin::_customize_scene(Node *p_root, const String &p_pa
 	return nullptr;
 }
 
-// Variant pruning (webgpu_notes/TASKS.md §2.27). Forward+'s advanced scene
+// Variant pruning (webgpu_notes/TASKS.md 搂2.27). Forward+'s advanced scene
 // shader group -- motion vectors, separate specular, lightmaps, VoxelGI and SDF
 // depth passes -- is about 70% of every material's baked shader bytes, and
 // render_forward_clustered.cpp enables it only when a frame needs one of:
@@ -917,8 +1029,40 @@ void ShaderBakerExportPlugin::_customize_shader_version(ShaderRD *p_shader, RID 
 void ShaderBakerExportPlugin::_process_work_item(WorkItem p_work_item) {
 	if (!tasks_cancelled) {
 		// Only process the item if the tasks haven't been cancelled by the user yet.
-		Vector<RD::ShaderStageSPIRVData> spirv_data = ShaderRD::compile_stages(p_work_item.stage_sources, p_work_item.dynamic_buffers, p_work_item.shader_name);
+		// A bake uses one compiler environment. Share only identical final sources
+		// of the same stage, never per-program binding metadata.
+		Vector<RD::ShaderStageSPIRVData> spirv_data;
+		for (int i = 0; i < p_work_item.stage_sources.size(); i++) {
+			const String &source = p_work_item.stage_sources[i];
+			if (source.is_empty()) {
+				continue;
+			}
+			const String key = itos(i) + ":" + source.sha256_text();
+			StageCache &cache = stage_cache[key.hash() % 64];
+			MutexLock lock(cache.mutex);
+			if (!cache.spirv.has(key) || !OS::get_singleton()->get_environment("GODOT_DUMP_SPIRV").is_empty()) {
+				stage_misses++;
+				Vector<String> single;
+				single.resize(p_work_item.stage_sources.size());
+				single.write[i] = source;
+				const Vector<RD::ShaderStageSPIRVData> compiled = ShaderRD::compile_stages(single, p_work_item.dynamic_buffers, p_work_item.shader_name);
+				if (compiled.is_empty()) {
+					spirv_data.clear();
+					break;
+				}
+				cache.spirv.insert(key, compiled[0].spirv);
+				spirv_data.push_back(compiled[0]);
+			} else {
+				stage_hits++;
+				RD::ShaderStageSPIRVData stage;
+				stage.shader_stage = RD::ShaderStage(i);
+				stage.dynamic_buffers = p_work_item.dynamic_buffers;
+				stage.spirv = cache.spirv[key];
+				spirv_data.push_back(stage);
+			}
+		}
 		if (unlikely(spirv_data.is_empty())) {
+			feature_failed = true;
 			ERR_PRINT("Unable to retrieve SPIR-V data for shader.");
 		} else if (batch_stage_baking) {
 			// The container is built in _bake_compiled_work_items(), after the
@@ -947,6 +1091,7 @@ void ShaderBakerExportPlugin::_build_container(const WorkItem &p_work_item, cons
 	// Compile shader binary from SPIR-V.
 	bool code_compiled = shader_container->set_code_from_spirv(p_work_item.shader_name, p_spirv_data);
 	if (unlikely(!code_compiled)) {
+		feature_failed = true;
 		ERR_PRINT("Failed to compile code to native for SPIR-V.");
 		return;
 	}

@@ -53,6 +53,18 @@ public:
 	};
 
 private:
+	Array features;
+	Dictionary selections;
+	mutable HashMap<String, Ref<Shader>> variants;
+	mutable Mutex variant_mutex;
+	mutable Vector<String> recent_variants;
+	mutable uint64_t variant_hits = 0;
+	mutable uint64_t variant_misses = 0;
+	mutable uint64_t variant_evictions = 0;
+	uint64_t revision = 0;
+	String valid_code;
+	String feature_error;
+	bool feature_valid = true;
 	mutable RID shader_rid;
 	mutable String preprocessed_code;
 	mutable Mutex shader_rid_mutex;
@@ -86,6 +98,15 @@ public:
 	virtual void set_path(const String &p_path, bool p_take_over = false) override;
 	void set_include_path(const String &p_path);
 
+	String get_feature_key(const Dictionary &p_values) const;
+	bool permits_features(const Dictionary &p_values) const;
+	uint64_t get_feature_revision() const { return revision; }
+	String get_feature_error() const { return feature_error; }
+	Dictionary get_variant_stats() const;
+	Dictionary validate_shader_variants() const;
+	Array get_shader_feature_list() const { return features.duplicate(true); }
+	const Array &get_features() const { return features; }
+	Ref<Shader> resolve_features(const Dictionary &p_choices) const;
 	void set_code(const String &p_code);
 	String get_code() const;
 

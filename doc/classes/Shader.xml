@@ -27,6 +27,12 @@
 				Returns the shader mode for the shader.
 			</description>
 		</method>
+		<method name="get_shader_feature_list" qualifiers="const">
+			<return type="Array" />
+			<description>
+				Returns the static feature declarations of a spatial shader in source order. Each dictionary contains [code]name[/code], [code]options[/code], [code]default[/code], [code]policy[/code], [code]stages[/code] and [code]source_line[/code]. For example, [code]#pragma shader_feature_fragment STYLE PLAIN TOON[/code] selects [code]STYLE_PLAIN[/code] by default. Use [method ShaderMaterial.set_shader_feature] to change a selection.
+			</description>
+		</method>
 		<method name="get_shader_uniform_list">
 			<return type="Array" />
 			<param index="0" name="get_groups" type="bool" default="false" />
@@ -57,6 +63,18 @@
 			<param index="0" name="path" type="String" />
 			<description>
 				Sets the include path for this shader. Used only if the shader does not have a resource path set, for example when created by code.
+			</description>
+		</method>
+		<method name="get_variant_stats" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Returns combinations, cached variants, cache hits, misses, evictions and the last source error. The default shader is not counted in the variant cache.
+			</description>
+		</method>
+		<method name="validate_shader_variants" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Checks all permitted static selections within the project budget synchronously. Returns checked, failed, over_budget and cache statistics. This does not compile every GPU pipeline.
 			</description>
 		</method>
 	</methods>

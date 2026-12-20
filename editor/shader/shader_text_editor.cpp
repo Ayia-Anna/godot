@@ -46,6 +46,11 @@
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/gui/panel_container.h"
 #include "scene/gui/popup_menu.h"
+#include "scene/gui/option_button.h"
+#include "scene/resources/shader_variant_collection.h"
+#include "editor/editor_interface.h"
+#include "scene/gui/label.h"
+#include "scene/gui/box_container.h"
 #include "scene/gui/rich_text_label.h"
 #include "scene/gui/split_container.h"
 #include "scene/gui/texture_rect.h"
@@ -786,6 +791,118 @@ void ShaderTextEditor::_notification(int p_what) {
 	}
 }
 
+void ShaderTextEditor::_refresh_feature_bar() {
+	Ref<Shader> source = edited_res;
+	while (feature_bar->get_child_count()) {
+		Node *child = feature_bar->get_child(0);
+		feature_bar->remove_child(child);
+		child->queue_free();
+	}
+	feature_status = nullptr;
+	if (source.is_null() || source->get_features().is_empty()) {
+		feature_bar->hide();
+		return;
+	}
+	feature_bar->show();
+	Dictionary selected;
+	for (const Variant &entry : source->get_features()) {
+		const Dictionary info = entry;
+		const String group = info["name"];
+		const Vector<String> options = info["options"];
+		OptionButton *menu = memnew(OptionButton);
+		menu->set_fit_to_longest_item(false);
+		menu->set_h_size_flags(SIZE_EXPAND_FILL);
+		feature_bar->add_child(menu);
+		for (const String &option : options) {
+			menu->add_item(group + " = " + option);
+		}
+		const int index = MAX(0, options.find(preview_features.get(group, options[0])));
+		selected[group] = options[index];
+		menu->select(index);
+		menu->set_tooltip_text(String(info["policy"]) + " / " + String(info["stages"]));
+		menu->connect(SNAME("item_selected"), callable_mp(this, &ShaderTextEditor::_select_feature).bind(group));
+	}
+	preview_features = selected;
+	Button *read = memnew(Button);
+	read->set_text(TTR("From Material"));
+	read->connect(SNAME("pressed"), callable_mp(this, &ShaderTextEditor::_preview_material_features));
+	feature_bar->add_child(read);
+	Button *reserve = memnew(Button);
+	reserve->set_text(TTR("Reserve"));
+	reserve->set_tooltip_text(TTR("Add the selection to the inspected ShaderVariantCollection or create a new collection in the Inspector. Save the collection to include it in the export."));
+	reserve->connect(SNAME("pressed"), callable_mp(this, &ShaderTextEditor::_reserve_features));
+	feature_bar->add_child(reserve);
+	Button *validate = memnew(Button);
+	validate->set_text(TTR("Validate All"));
+	validate->connect(SNAME("pressed"), callable_mp(this, &ShaderTextEditor::_validate_features));
+	feature_bar->add_child(validate);
+	feature_status = memnew(Label);
+	feature_bar->add_child(feature_status);
+	const Dictionary stats = source->get_variant_stats();
+	feature_status->set_text(vformat(TTR("%d variants"), stats["combinations"]));
+	feature_status->set_tooltip_text(Variant(stats).stringify());
+}
+
+void ShaderTextEditor::_select_feature(int p_index, String p_group) {
+	Ref<Shader> source = edited_res;
+	if (source.is_null()) {
+		return;
+	}
+	for (const Variant &entry : source->get_features()) {
+		const Dictionary info = entry;
+		if (String(info["name"]) == p_group) {
+			const Vector<String> options = info["options"];
+			ERR_FAIL_INDEX(p_index, options.size());
+			preview_features[p_group] = options[p_index];
+			_validate_script();
+			return;
+		}
+	}
+}
+
+void ShaderTextEditor::_preview_material_features() {
+	Ref<Shader> source = edited_res;
+	const ShaderMaterial *source_material = Object::cast_to<ShaderMaterial>(InspectorDock::get_inspector_singleton()->get_edited_object());
+	if (!source_material || source_material->get_shader() != source || source.is_null()) {
+		WARN_PRINT(TTR("Select a ShaderMaterial using this shader in the Inspector."));
+		return;
+	}
+	for (const Variant &entry : source->get_features()) {
+		const Dictionary info = entry;
+		preview_features[info["name"]] = String(source_material->get_shader_feature(String(info["name"])));
+	}
+	_refresh_feature_bar();
+	_validate_script();
+}
+
+void ShaderTextEditor::_reserve_features() {
+	Ref<Shader> source = edited_res;
+	ERR_FAIL_COND(source.is_null());
+	Ref<ShaderMaterial> selection;
+	selection.instantiate();
+	selection->set_shader(source);
+	ERR_FAIL_COND(selection->set_shader_features(preview_features) != OK);
+	Ref<ShaderVariantCollection> collection = Object::cast_to<ShaderVariantCollection>(InspectorDock::get_inspector_singleton()->get_edited_object());
+	if (collection.is_null()) {
+		collection.instantiate();
+	}
+	TypedArray<ShaderMaterial> items = collection->get_materials().duplicate();
+	items.push_back(selection);
+	collection->set_materials(items);
+	collection->set_edited(true);
+	EditorInterface::get_singleton()->edit_resource(collection);
+}
+
+void ShaderTextEditor::_validate_features() {
+	Ref<Shader> source = edited_res;
+	if (source.is_valid() && feature_status) {
+		const Dictionary report = source->validate_shader_variants();
+		const Array failed = report["failed"];
+		feature_status->set_text(bool(report["over_budget"]) ? TTR("Over budget") : vformat(TTR("%d checked, %d failed"), report["checked"], failed.size()));
+		feature_status->set_tooltip_text(Variant(report).stringify());
+	}
+}
+
 void ShaderTextEditor::_shader_changed() {
 	// This function is used for dependencies (include changing changes main shader and forces it to revalidate)
 	if (block_shader_changed) {
@@ -953,6 +1070,7 @@ void ShaderTextEditor::_code_complete_script(const String &p_code, List<EditorLa
 	if (!complete_from_path.ends_with("/")) {
 		complete_from_path += "/";
 	}
+	preprocessor.selections = preview_features;
 	preprocessor.preprocess_for_editor(p_code, resource_path, code, nullptr, nullptr, nullptr, &pp_options, &pp_defines, _complete_include_paths);
 	complete_from_path = String();
 	if (pp_options.size()) {
@@ -1077,6 +1195,7 @@ void ShaderTextEditor::_validate_script() {
 		code_editor->get_text_editor()->set_draw_breakpoints_gutter(false);
 	}
 	String filename = edited_res->get_path();
+	preprocessor.selections = preview_features;
 	last_compile_result = preprocessor.preprocess_for_editor(code, filename, code_pp, &error_pp, &err_positions, &regions);
 
 	for (int i = 0; i < code_editor->get_text_editor()->get_line_count(); i++) {
@@ -1284,6 +1403,8 @@ void ShaderTextEditor::set_edited_resource(const Ref<Resource> &p_res) {
 	}
 
 	edited_res = p_res;
+	preview_features.clear();
+	_refresh_feature_bar();
 	_load_theme_settings();
 
 	String code;
@@ -1320,6 +1441,7 @@ void ShaderTextEditor::set_code_block_changed(const String &p_code) {
 	block_shader_changed = true;
 	if (shader.is_valid()) {
 		shader->set_code(p_code);
+		_refresh_feature_bar();
 	} else if (shader_inc.is_valid()) {
 		shader_inc->set_code(p_code);
 	}
@@ -1475,6 +1597,9 @@ ShaderTextEditor::ShaderTextEditor() {
 	main_box->add_child(preview_box);
 	main_box->add_child(code_editor);
 
+	feature_bar = memnew(HBoxContainer);
+	feature_bar->hide();
+	editor_box->add_child(feature_bar);
 	editor_box->add_child(main_box);
 	editor_box->add_child(warnings_panel);
 

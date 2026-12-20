@@ -95,6 +95,14 @@ public:
 class ShaderMaterial : public Material {
 	GDCLASS(ShaderMaterial, Material);
 	Ref<Shader> shader;
+	Ref<Shader> active_shader;
+	Dictionary feature_values;
+	int64_t feature_request = 0;
+	Error _resolve_selection(const Dictionary &p_changes, Dictionary &r_values) const;
+	void _finish_feature_request(int64_t p_id, int64_t p_task, int64_t p_revision, const Dictionary &p_values, const Ref<Shader> &p_program);
+	static void _prepare_feature_request(Ref<ShaderMaterial> p_owner, int64_t p_id, int64_t p_revision, Ref<Shader> p_shader, Dictionary p_values);
+	HashSet<StringName> stored_feature_params;
+	void _apply_features(const Dictionary &p_values, const Ref<Shader> &p_active);
 
 	mutable HashMap<StringName, StringName> remap_cache;
 	mutable HashMap<StringName, Variant> param_cache;
@@ -120,6 +128,13 @@ protected:
 	void _check_material_rid() const;
 
 public:
+	Error set_shader_feature(const StringName &p_group, const StringName &p_option);
+	int64_t request_shader_features(const Dictionary &p_changes);
+	bool has_invalid_shader_features() const;
+	Error set_shader_features(const Dictionary &p_changes);
+	Error reset_shader_feature(const StringName &p_group);
+	StringName get_shader_feature(const StringName &p_group) const;
+	Array get_active_shader_uniform_list() const;
 	void set_shader(const Ref<Shader> &p_shader);
 	Ref<Shader> get_shader() const;
 
