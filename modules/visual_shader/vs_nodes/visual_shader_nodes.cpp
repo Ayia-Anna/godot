@@ -7020,6 +7020,128 @@ VisualShaderNodeIf::VisualShaderNodeIf() {
 	set_input_port_default_value(5, Vector3(0.0, 0.0, 0.0));
 }
 
+////////////// Static Switch
+
+static bool _valid_feature_word(const String &p_word) {
+	return p_word.is_valid_ascii_identifier() && p_word == p_word.to_upper() && !p_word.begins_with("_") && !p_word.begins_with("GD_");
+}
+
+VisualShaderNodeStaticSwitch::VisualShaderNodeStaticSwitch() {
+	simple_decl = false;
+	set_input_port_default_value(0, 0.0);
+	set_input_port_default_value(1, 1.0);
+}
+
+String VisualShaderNodeStaticSwitch::get_declaration() const {
+	const char *suffix[] = { "", "_vertex", "_fragment" };
+	return String("#pragma ") + (policy ? "multi_compile" : "shader_feature") + suffix[stage] + " " + group + " " + String(" ").join(options) + "\n";
+}
+
+String VisualShaderNodeStaticSwitch::generate_code(Shader::Mode p_mode, VisualShader::Type p_type, int p_id, const String *p_inputs, const String *p_outputs, bool p_for_preview) const {
+	if (p_for_preview || p_mode != Shader::MODE_SPATIAL || p_type == VisualShader::TYPE_MAX) {
+		return "\t" + p_outputs[0] + " = " + p_inputs[0] + ";\n";
+	}
+	String code;
+	for (int i = 0; i < options.size(); i++) {
+		code += "#ifdef " + get_macro(i) + "\n\t" + p_outputs[0] + " = " + p_inputs[i] + ";\n#endif\n";
+	}
+	return code;
+}
+
+Vector<StringName> VisualShaderNodeStaticSwitch::get_editable_properties() const {
+	return { "feature_group", "options", "policy", "stage", "port_type" };
+}
+
+void VisualShaderNodeStaticSwitch::set_feature_group(const String &p_value) {
+	ERR_FAIL_COND(!_valid_feature_word(p_value));
+	if (group == p_value) {
+		return;
+	}
+	group = p_value;
+	emit_changed();
+}
+
+void VisualShaderNodeStaticSwitch::set_options(const Vector<String> &p_value) {
+	ERR_FAIL_COND(p_value.size() < 2);
+	HashSet<String> seen;
+	Vector<String> names = p_value;
+	for (int i = 0; i < names.size(); i++) {
+		// The Inspector appends an empty string when growing a packed array.
+		if (names[i].is_empty() && i >= options.size()) {
+			int index = i;
+			do {
+				names.write[i] = "OPTION_" + itos(index++);
+			} while (seen.has(names[i]) || p_value.has(names[i]));
+		}
+		ERR_FAIL_COND(!_valid_feature_word(names[i]) || seen.has(names[i]));
+		seen.insert(names[i]);
+	}
+	if (options == names) {
+		return;
+	}
+	const int old_count = options.size();
+	options = names;
+	const Variant defaults[] = { 0.0, 0, 0, Vector2(), Vector3(), Quaternion(0, 0, 0, 0), false, Transform3D() };
+	for (int i = old_count; i < options.size(); i++) {
+		// ResourceLoader restores default_input_values before options and port_type.
+		if (get_input_port_default_value(i).get_type() == Variant::NIL) {
+			set_input_port_default_value(i, defaults[port_type]);
+		}
+	}
+	emit_changed();
+}
+
+void VisualShaderNodeStaticSwitch::set_policy(int p_value) {
+	ERR_FAIL_INDEX(p_value, 2);
+	if (policy == p_value) {
+		return;
+	}
+	policy = p_value;
+	emit_changed();
+}
+
+void VisualShaderNodeStaticSwitch::set_stage(int p_value) {
+	ERR_FAIL_INDEX(p_value, 3);
+	if (stage == p_value) {
+		return;
+	}
+	stage = p_value;
+	emit_changed();
+}
+
+void VisualShaderNodeStaticSwitch::set_port_type(int p_value) {
+	ERR_FAIL_INDEX(p_value, int(PORT_TYPE_SAMPLER));
+	if (port_type == p_value) {
+		return;
+	}
+	port_type = PortType(p_value);
+	const Variant defaults[] = { 0.0, 0, 0, Vector2(), Vector3(), Quaternion(0, 0, 0, 0), false, Transform3D() };
+	for (int i = 0; i < options.size(); i++) {
+		if (get_input_port_default_value(i).get_type() != defaults[port_type].get_type()) {
+			set_input_port_default_value(i, defaults[port_type]);
+		}
+	}
+	emit_changed();
+}
+
+void VisualShaderNodeStaticSwitch::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_feature_group", "value"), &VisualShaderNodeStaticSwitch::set_feature_group);
+	ClassDB::bind_method(D_METHOD("get_feature_group"), &VisualShaderNodeStaticSwitch::get_feature_group);
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "feature_group"), "set_feature_group", "get_feature_group");
+	ClassDB::bind_method(D_METHOD("set_options", "value"), &VisualShaderNodeStaticSwitch::set_options);
+	ClassDB::bind_method(D_METHOD("get_options"), &VisualShaderNodeStaticSwitch::get_options);
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_STRING_ARRAY, "options"), "set_options", "get_options");
+	ClassDB::bind_method(D_METHOD("set_policy", "value"), &VisualShaderNodeStaticSwitch::set_policy);
+	ClassDB::bind_method(D_METHOD("get_policy"), &VisualShaderNodeStaticSwitch::get_policy);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "policy", PROPERTY_HINT_ENUM, "Shader Feature,Multi Compile"), "set_policy", "get_policy");
+	ClassDB::bind_method(D_METHOD("set_stage", "value"), &VisualShaderNodeStaticSwitch::set_stage);
+	ClassDB::bind_method(D_METHOD("get_stage"), &VisualShaderNodeStaticSwitch::get_stage);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "stage", PROPERTY_HINT_ENUM, "All,Vertex,Fragment"), "set_stage", "get_stage");
+	ClassDB::bind_method(D_METHOD("set_port_type", "value"), &VisualShaderNodeStaticSwitch::set_port_type);
+	ClassDB::bind_method(D_METHOD("get_port_type"), &VisualShaderNodeStaticSwitch::get_port_type);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "port_type", PROPERTY_HINT_ENUM, "Float,Int,UInt,Vector2,Vector3,Vector4,Boolean,Transform"), "set_port_type", "get_port_type");
+}
+
 ////////////// Switch
 
 String VisualShaderNodeSwitch::get_caption() const {

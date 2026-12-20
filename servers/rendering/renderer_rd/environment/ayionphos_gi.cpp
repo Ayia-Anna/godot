@@ -352,6 +352,11 @@ void AyionphosGI::RenderBuffersAyionphosGI::ensure_buffers(const Size2i &p_inter
 	ping_pong = 0;
 }
 
+bool AyionphosGI::is_supported() {
+	// The temporal denoiser writes two histories, two outputs and current depth.
+	return RD::get_singleton() && RD::get_singleton()->limit_get(RD::LIMIT_MAX_STORAGE_IMAGES_PER_SHADER_STAGE) >= 5;
+}
+
 void AyionphosGI::init(SkyRD *p_sky) {
 	sky = p_sky;
 	bool use_octarr = sky && sky->sky_use_octmap_array;
@@ -362,7 +367,7 @@ void AyionphosGI::init(SkyRD *p_sky) {
 	debug_mode = RSE::EnvironmentAyionphosGIDebugMode(CLAMP(int(GLOBAL_GET("rendering/global_illumination/ayionphos_gi/debug_mode")), 0, RSE::ENV_AYIONPHOS_GI_DEBUG_MAX - 1));
 	// Register all embedded ShaderRD versions upfront so ShaderBakerExportPlugin bakes 100% of AyionphosGI
 	// variants even during headless CLI exports (WebGPU still defers pipeline compilation until first use).
-	if (RD::get_singleton() != nullptr) {
+	if (is_supported()) {
 		_ensure_initialized();
 		world_live.ensure_initialized();
 		world_baked.ensure_initialized();

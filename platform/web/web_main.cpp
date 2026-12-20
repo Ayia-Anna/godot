@@ -63,9 +63,25 @@ void exit_callback() {
 	if (!shutdown_complete) {
 		return; // Still waiting.
 	}
+#if defined(WEBGPU_ENABLED) && !defined(PROXY_TO_PTHREAD_ENABLED)
+	// The exit loop holds one keepalive. Drain pipeline callbacks while the
+	// driver still exists, then drain any final queue submissions before exit.
+	static const double deadline = emscripten_get_now() + 5000.0;
+	if (emscripten_get_now() < deadline && EM_ASM_INT({
+			return !!Module['preinitializedWebGPUDevice'] && typeof runtimeKeepaliveCounter !== 'undefined' && runtimeKeepaliveCounter > 1;
+		})) {
+		return;
+	}
+#endif
 	if (main_started) {
+#if defined(WEBGPU_ENABLED) && !defined(PROXY_TO_PTHREAD_ENABLED)
+		EM_ASM({ Module['godotWebGPUShuttingDown'] = true; });
+#endif
 		Main::cleanup();
 		main_started = false;
+#if defined(WEBGPU_ENABLED) && !defined(PROXY_TO_PTHREAD_ENABLED)
+		return;
+#endif
 	}
 	int exit_code = OS_Web::get_singleton()->get_exit_code();
 	delete os; // We used a normal new, so it needs a normal delete.

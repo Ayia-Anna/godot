@@ -78,6 +78,7 @@ def get_doc_classes():
         "VisualShaderNodeSDFToScreenUV",
         "VisualShaderNodeSmoothStep",
         "VisualShaderNodeStep",
+        "VisualShaderNodeStaticSwitch",
         "VisualShaderNodeSwitch",
         "VisualShaderNodeTexture",
         "VisualShaderNodeTexture2DArray",

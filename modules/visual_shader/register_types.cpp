@@ -149,6 +149,7 @@ void initialize_visual_shader_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_CLASS(VisualShaderNodeWorldPositionFromDepth);
 		GDREGISTER_CLASS(VisualShaderNodeScreenNormalWorldSpace);
 		GDREGISTER_CLASS(VisualShaderNodeIf);
+		GDREGISTER_CLASS(VisualShaderNodeStaticSwitch);
 		GDREGISTER_CLASS(VisualShaderNodeSwitch);
 		GDREGISTER_CLASS(VisualShaderNodeFresnel);
 		GDREGISTER_CLASS(VisualShaderNodeExpression);

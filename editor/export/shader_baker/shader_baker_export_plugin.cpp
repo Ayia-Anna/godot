@@ -484,6 +484,9 @@ Ref<Resource> ShaderBakerExportPlugin::_customize_resource(const Ref<Resource> &
 	// Preserve complete shader_feature tuples. Expand only multi_compile dimensions.
 	Ref<ShaderMaterial> sm = p_resource;
 	Ref<Shader> source = sm.is_valid() ? sm->get_shader() : Ref<Shader>(p_resource);
+	if (source.is_valid() && !source->is_text_shader()) {
+		(void)source->get_code();
+	}
 	if (strict_features && ((sm.is_valid() && sm->has_invalid_shader_features()) || (source.is_valid() && !source->get_feature_error().is_empty()))) {
 		feature_failed = true;
 		ERR_FAIL_V_MSG(Ref<Resource>(), "Invalid shader feature selection or source in " + p_path);

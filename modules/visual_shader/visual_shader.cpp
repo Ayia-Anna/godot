@@ -1800,8 +1800,8 @@ void VisualShader::_write_node(
 		int p_node,
 		HashSet<int> &r_processed,
 		bool p_for_preview,
-		HashSet<StringName> &r_classes) const {
-	graph[p_type]->write_node(p_global_code, p_global_code_per_node, p_global_code_per_func, r_code, r_def_tex_params, p_input_connections, p_output_connections, p_node, r_processed, p_for_preview, r_classes, p_type, get_mode());
+		HashSet<StringName> &r_classes, Vector<int> *r_static_order) const {
+	graph[p_type]->write_node(p_global_code, p_global_code_per_node, p_global_code_per_func, r_code, r_def_tex_params, p_input_connections, p_output_connections, p_node, r_processed, p_for_preview, r_classes, p_type, get_mode(), r_static_order);
 }
 
 bool VisualShader::_has_func_name(RSE::ShaderMode p_mode, const String &p_func_name) const {
@@ -1833,7 +1833,10 @@ void VisualShader::_update_shader() const {
 	HashMap<int, int> insertion_pos;
 	static const char *shader_mode_str[Shader::MODE_MAX] = { "spatial", "canvas_item", "particles", "sky", "fog", "texture_blit" };
 
-	global_code += String() + "shader_type " + shader_mode_str[shader_mode] + ";\n";
+	String header = String("shader_type ") + shader_mode_str[shader_mode] + ";\n";
+	StringBuilder static_guards;
+	HashMap<String, String> declarations;
+	HashSet<int> static_stages;
 
 	String render_mode;
 
@@ -1963,6 +1966,9 @@ void VisualShader::_update_shader() const {
 				expr = expr.replace("\n", "\n	");
 				expr += "\n";
 				global_expressions += expr;
+			}
+			if (shader_mode == Shader::MODE_SPATIAL && Object::cast_to<VisualShaderNodeStaticSwitch>(E.value.node.ptr())) {
+				static_stages.insert(i);
 			}
 			Ref<VisualShaderNodeParameterRef> parameter_ref = E.value.node;
 			if (parameter_ref.is_valid()) {
@@ -2143,18 +2149,60 @@ void VisualShader::_update_shader() const {
 		}
 		insertion_pos.insert(i, shader_code.get_string_length() + func_code.get_string_length());
 
-		_write_node(ShaderGraph::Type(i), &global_code, &global_code_per_node, &global_code_per_func, func_code, default_tex_params, input_connections, output_connections, ShaderGraph::NODE_ID_OUTPUT, processed, false, classes);
+		Vector<int> order;
+		Vector<int> *static_order = static_stages.has(i) ? &order : nullptr;
+		_write_node(ShaderGraph::Type(i), &global_code, &global_code_per_node, &global_code_per_func, func_code, default_tex_params, input_connections, output_connections, ShaderGraph::NODE_ID_OUTPUT, processed, false, classes, static_order);
 
 		if (varying_setters.has(i)) {
 			for (int &E : varying_setters[i]) {
-				_write_node(ShaderGraph::Type(i), &global_code, &global_code_per_node, nullptr, func_code, default_tex_params, input_connections, output_connections, E, processed, false, classes);
+				_write_node(ShaderGraph::Type(i), &global_code, &global_code_per_node, nullptr, func_code, default_tex_params, input_connections, output_connections, E, processed, false, classes, static_order);
 			}
 		}
 
 		if (emitters.has(i)) {
 			for (int &E : emitters[i]) {
-				_write_node(ShaderGraph::Type(i), &global_code, &global_code_per_node, &global_code_per_func, func_code, default_tex_params, input_connections, output_connections, E, processed, false, classes);
+				_write_node(ShaderGraph::Type(i), &global_code, &global_code_per_node, &global_code_per_func, func_code, default_tex_params, input_connections, output_connections, E, processed, false, classes, static_order);
 			}
+		}
+
+		// Walk consumers before producers. Each selected edge marks its source
+		// as needed. A shared source is emitted once even for nested switches.
+		for (int n = order.size() - 1; n >= 0; n--) {
+			const int id = order[n];
+			Ref<VisualShaderNode> node = graph[i]->get_node(id);
+			Ref<VisualShaderNodeStaticSwitch> sw = node;
+			if (sw.is_valid()) {
+				const String group_name = sw->get_feature_group();
+				const String declaration = sw->get_declaration();
+				if (!declarations.has(group_name)) {
+					declarations[group_name] = declaration;
+					header += declaration;
+				} else if (declarations[group_name] != declaration) {
+					header += vformat("#error Conflicting static group %s at stage %d node %d\n", group_name, i, id);
+				}
+			}
+			const String flag = vformat("GD_VSN_%d_%d", i, id);
+			if (id == ShaderGraph::NODE_ID_OUTPUT || Object::cast_to<VisualShaderNodeVaryingSetter>(node.ptr())) {
+				static_guards += "#define " + flag + " 1\n";
+			}
+			static_guards += "#ifdef " + flag + "\n";
+			for (int port = 0; port < node->get_input_port_count(); port++) {
+				ShaderGraph::ConnectionKey key;
+				key.node = id;
+				key.port = port;
+				if (!input_connections.has(key)) {
+					continue;
+				}
+				const String source = vformat("GD_VSN_%d_%d", i, input_connections[key]->get().from_node);
+				if (sw.is_valid()) {
+					static_guards += "#ifdef " + sw->get_macro(port) + "\n";
+				}
+				static_guards += "#ifndef " + source + "\n#define " + source + " 1\n#endif\n";
+				if (sw.is_valid()) {
+					static_guards += "#endif\n";
+				}
+			}
+			static_guards += "#endif\n";
 		}
 
 		if (shader_mode == Shader::MODE_PARTICLES) {
@@ -2281,7 +2329,7 @@ void VisualShader::_update_shader() const {
 
 	//set code secretly
 	global_code += "\n\n";
-	String final_code = global_code;
+	String final_code = header + static_guards.as_string() + global_code.as_string();
 	final_code += global_compute_code;
 	final_code += global_code_per_node;
 	final_code += global_expressions;

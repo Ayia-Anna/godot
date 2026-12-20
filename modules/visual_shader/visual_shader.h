@@ -146,7 +146,7 @@ private:
 			int p_node,
 			HashSet<int> &r_processed,
 			bool p_for_preview,
-			HashSet<StringName> &r_classes) const;
+			HashSet<StringName> &r_classes, Vector<int> *r_static_order) const;
 
 	void _input_type_changed(Type p_type, int p_id);
 	bool _has_func_name(RSE::ShaderMode p_mode, const String &p_func_name) const;

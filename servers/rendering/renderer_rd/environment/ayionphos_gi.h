@@ -386,6 +386,7 @@ private:
 	void _ensure_initialized();
 
 public:
+	static bool is_supported();
 	void init(SkyRD *p_sky);
 	void free();
 

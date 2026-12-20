@@ -172,7 +172,8 @@ public:
 			bool p_for_preview,
 			HashSet<StringName> &r_classes,
 			Type p_type = TYPE_MAX, // TYPE_MAX for group bodies, which become GDShader functions and can't use non-global built-ins like UV.
-			Shader::Mode p_mode = Shader::MODE_MAX // Only used for VisualShader.
+			Shader::Mode p_mode = Shader::MODE_MAX,
+			Vector<int> *r_static_order = nullptr
 	) const;
 
 	String validate_port_name(const String &p_port_name, VisualShaderNode *p_node, int p_port_id, bool p_output) const;

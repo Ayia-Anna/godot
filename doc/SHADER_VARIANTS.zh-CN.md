@@ -1,6 +1,6 @@
 # Godot 材质静态变体设计 · shader_feature 与 multi_compile
 
-**状态**　A、B、C1、C2 已有首版实现。当前可用范围见路线图，后续章节描述完整目标。C3 为跨平台验收，D 为 VisualShader 静态开关节点。所有 `: pass(...)` 和 `GD_PASS_*` 示例均留到最后的 E 阶段。
+**状态**　文本 spatial Shader 和 VisualShader 已接入静态变体。C3 的验证范围见下文，D 已有首版实现。所有 `: pass(...)` 和 `GD_PASS_*` 示例均留到最后的 E 阶段。
 
 **基线**　Godot 4.8.1 RC，分支 `4.8-webgpu-forward-plus`，提交 `413653a036`。首个完整交付目标是文本 `spatial` Shader、Forward+ 和本分支的 WebGPU 导出。分阶段交付见 [实施顺序](#delivery)。
 
@@ -13,8 +13,8 @@
 | B2 · 导出与阶段复用 | Baker 展开 multi_compile，复用阶段产物，支持预留集合与严格清单 | 验证浏览器产物 |
 | C1 · 正确性与导出 | 首版已实现。统一严格校验、迁移兼容选项、语义失败回退、更新清单身份、传递导出错误 | 复测条件依赖、增量导出及冷启动 |
 | C2 · 编译和编辑器 | 首版已实现。调用图检查、异步切换、预热、缓存淘汰、预算、报告和编辑器工具 | 补齐来源追踪、性能数据和交互验收 |
-| C3 · 跨平台验收 | 待执行。独立模板、WebGPU High / Compact 和已有后端 | 发布不分 Pass 的支持矩阵、冷暖缓存和切换数据 |
-| D · VisualShader 静态开关节点 | 待实现。二选一和枚举多选一共用文本 Shader 的组和选项 | 图资源往返、预览、分支裁剪及导出一致 |
+| C3 · 跨平台验收 | 已验证 Windows 独立调试模板三条路径、Chrome WebGPU High / Compact 与并发切换 | 补充移动实体设备、发布模板和长时间内存追踪 |
+| D · VisualShader 静态开关节点 | 已接入二选一、枚举多选一、嵌套选择、共享依赖和材质预留 | 扩展组函数、参数引用和节点预览 |
 | E · 分 Pass 变体及各后端适配（最后） | 待实现。当前解析器拒绝 Pass 限定 | 先接入 Forward+，再验证 Mobile、GLES3 及各导出目标 |
 
 ### C1、C2 实现边界
@@ -25,11 +25,17 @@
 - 同一 Shader 的相同组合并发构建通过分组锁复用，版本变化时丢弃旧结果。材质缓存按条目数淘汰，活跃引用可能使其暂时超限。[RD 阶段缓存](../servers/rendering/rendering_device.cpp)在进程内复用符合条件的 SPIR-V，尚无统一的 GPU 内存预算或 PSO 统计。
 - [Shader 编辑器](../editor/shader/shader_text_editor.cpp)提供逐组预览、From Material、Validate All 和 Reserve。读取材质时在 Inspector 中选中使用同一 Shader 的材质。预留时可选中已有集合，或检查新建的集合并手动保存。全组合检查同步执行，大组合数可能阻塞编辑器。
 
-### D · VisualShader 静态开关节点（规划）
+### D · VisualShader 静态开关节点
 
-在 spatial 图中先支持 OFF / ON 两输入，再支持枚举选项与对应输入。节点记录组名、策略、阶段和选项顺序，首项为默认。相同组复用一次声明，冲突时定位到节点。代码生成应让仅被未选分支引用的计算和资源声明一同裁剪，保留多分支共享依赖。生成结果沿用 ShaderMaterial、预留集合及 Baker。用等价文本 Shader 对照检查每种选择的输出、uniform 列表与清单，并验证撤销、重开和复制后选项不变。
+在 spatial 主图的 Conditional / Functions 中添加 `StaticSwitch`。默认组为 FEATURE，选项为 OFF、ON。将 Feature Group 改为 STYLE，Options 改为 RED、GREEN、BLUE，Port Type 设为 Vector3，然后按顺序接入颜色并连接到 Albedo。在 ShaderMaterial 的 Shader Features 中切换，或调用 `mat.set_shader_feature("STYLE", "BLUE")`。端口按索引连接，重排选项时一并检查连线。
 
-**范围说明**　当前支持文本 spatial Shader。其他 Shader 类型、全局关键字覆盖和自由定义绘制任务仍在范围外。E 只负责既有渲染任务的变体选择。
+Policy 选 Shader Feature 或 Multi Compile，Stage 选 All、Vertex 或 Fragment。名称规则与文本指令相同。相同组只生成一条声明，策略、阶段或选项顺序冲突时报告节点编号。首项为默认，单节点缩略图也使用首项，完整材质预览反映实际选择。
+
+[图生成器](../modules/visual_shader/visual_shader.cpp)按消费者到输入的顺序传播条件。任一已选路径需要某输入时保留该输入，并只生成一次。节点局部计算与直接生成的 uniform 一起裁剪。独立的全局表达式、ParameterRef 提前生成的声明和共享函数定义仍可能保留。首版只支持主图，端口允许标量、向量、布尔和变换，采样器可在上游采样后接入。预留和导出沿用 ShaderMaterial 与 ShaderVariantCollection。
+
+使用调试编辑器在空工程运行 `godot --headless --path <工程目录> --script <仓库>/modules/visual_shader/tests/test_static_switch.gd --quit-after 10`。成功时输出 `PASS static switch`。脚本检查嵌套开关、同名组复用、参数裁剪、共享分支和材质重载。
+
+**范围说明**　当前支持 spatial 文本和可视化 Shader。其他 Shader 类型、全局关键字覆盖和自由定义绘制任务仍在范围外。E 只负责既有渲染任务的变体选择。
 
 ### 现版本可直接使用的例子
 
@@ -96,6 +102,24 @@ func select_detail(mat: ShaderMaterial) -> void:
 - 在 RTX 3080 Ti 上复测 Vulkan Forward+、Vulkan Mobile、OpenGL Compatibility，三条路径的中心像素均依次为红、绿、蓝、白、红。
 - Windows Vulkan 严格导出成功。本次 variant_report.txt 记录 5 个保留元组、65 次阶段命中、752 个去重后请求和 6,028,576 字节缓存。编辑器加载 ZIP 后，公开接口和存储属性均拒绝未预留选项，保留 DETAIL。另用预算 1 导出包含两个 QUALITY 选项的项目，收到 SF006，进程按预期返回 1。
 - 以上未覆盖独立模板、浏览器、长时间并发压力或编辑器按钮的人工交互验收。
+
+### C3、D 验证矩阵
+
+用同一份 spatial 主图测试嵌套组合。STYLE 为片元四选一，WHITE 为 multi_compile 二选一。编辑器检查 8 个组合，严格包只预留 RED、GREEN、BLUE，仍允许两种 WHITE 值。每条路径重载绿色材质，连续两轮读取红、绿、蓝、白、红，再请求未预留的 EXTRA，预期返回 ERR_UNAVAILABLE 并报告 SF005。
+
+| 调试模板与设备 | 观测 |
+|---|---|
+| Windows x86_64 · RTX 3080 Ti · Vulkan Forward+ | 10 次中心像素正确。首轮 359 ms，第二轮 331 ms |
+| 同机 Vulkan Mobile | 10 次正确。首轮 702 ms，第二轮 331 ms |
+| 同机 OpenGL Compatibility | 10 次正确。首轮 1166 ms，第二轮 333 ms |
+| Chrome 159 · WebGPU High | 协商 48 个采样纹理、16 个存储缓冲、8 个存储纹理。下载共享包和 High 包，10 次截图采样正确 |
+| Chrome 159 · WebGPU Compact | 强制 compact 后协商 16、8、4。下载共享包和 Compact 包，10 次截图采样正确 |
+
+Windows 每轮执行 5 次切换，每次等待 4 帧并读回像素。计时包含呈现和读回，首轮未清空驱动缓存，不能视为纯编译时间。Forward+ 首轮程序缓存未命中 3 次、命中 1 次，第二轮新增 3 次命中、未命中数不变。默认选择不占用额外缓存条目。并发脚本向共享同一张图的 128 个材质各提交 4 次请求，128 个最新请求生效，384 个返回 ERR_SKIP。
+
+Web 使用单线程、无扩展的调试模板与双档导出，在同一台 Windows 机器上通过 `?webgpu_profile=high` 和 `?webgpu_profile=compact` 验证。另有共用的延迟加载资源文件。Compact 测试暴露出 AyionphosGI 降噪管线需要 5 个存储纹理的问题。设备上限不足时跳过初始化和绘制，主动请求该效果时输出一次警告。尚未测试低端实体设备、发布模板、长时间内存增长与完整编辑器撤销流程。
+
+WebGPU 退出回归覆盖异步预热和队列完成回调。单线程模板销毁驱动前等待在途回调，最长 5 秒，清理阶段不再启动预热或注册新的帧完成回调。同步对象按未完成回调数释放。两档各重跑两次，每次在测试完成后继续观察 6.2 秒，未再出现 WebGPU 校验异常或 WASM 退出断言。退出等待使用当前 Emscripten 的 runtimeKeepaliveCounter，升级工具链后需复验。
 
 ## 1. 设计结论
 

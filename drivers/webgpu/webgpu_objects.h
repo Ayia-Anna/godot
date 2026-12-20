@@ -637,7 +637,7 @@ struct WGCommandBuffer {
 struct WGFence {
 	bool signaled = false;
 	uint64_t submission_id = 0;
-	bool work_done_pending = false; // True while wgpuQueueOnSubmittedWorkDone callback is in flight.
+	uint32_t pending_callbacks = 0; // A force-signaled fence can be reused before an earlier callback arrives.
 	bool freed = false; // Freed while callback pending; callback will delete.
 };
 

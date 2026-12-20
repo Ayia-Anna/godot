@@ -2090,9 +2090,13 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		if (p_render_data->environment.is_valid()) {
 			if (environment_get_ayionphos_gi_enabled(p_render_data->environment) && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_UNSHADED) {
-				using_ayionphos_gi = true;
-				using_sdfgi = false;
-				using_voxelgi = false;
+				if (ayionphos_gi.is_supported()) {
+					using_ayionphos_gi = true;
+					using_sdfgi = false;
+					using_voxelgi = false;
+				} else {
+					WARN_PRINT_ONCE("AyionphosGI requires at least 5 storage textures per shader stage. Skipping AyionphosGI on this device.");
+				}
 			}
 			if (!using_ayionphos_gi && environment_get_sdfgi_enabled(p_render_data->environment) && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_UNSHADED) {
 				if (compact_layout) {
@@ -4370,7 +4374,7 @@ void RenderForwardClustered::sdfgi_update(const Ref<RenderSceneBuffers> &p_rende
 	}
 
 	bool needs_ayionphos_live = false;
-	if (p_environment.is_valid() && environment_get_ayionphos_gi_enabled(p_environment)) {
+	if (p_environment.is_valid() && environment_get_ayionphos_gi_enabled(p_environment) && ayionphos_gi.is_supported()) {
 		RSE::EnvironmentAyionphosGIMode mode = environment_get_ayionphos_gi_mode(p_environment);
 		needs_ayionphos_live = (mode == RSE::ENV_AYIONPHOS_GI_MODE_LIVE || mode == RSE::ENV_AYIONPHOS_GI_MODE_HYBRID);
 	}

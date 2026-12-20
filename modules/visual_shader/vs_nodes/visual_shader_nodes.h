@@ -2655,6 +2655,44 @@ public:
 /// SWITCH
 ///////////////////////////////////////
 
+class VisualShaderNodeStaticSwitch : public VisualShaderNode {
+	GDCLASS(VisualShaderNodeStaticSwitch, VisualShaderNode);
+
+	String group = "FEATURE";
+	Vector<String> options = { "OFF", "ON" };
+	int policy = 0;
+	int stage = 0;
+	PortType port_type = PORT_TYPE_SCALAR;
+
+protected:
+	static void _bind_methods();
+
+public:
+	String get_caption() const override { return "StaticSwitch"; }
+	int get_input_port_count() const override { return options.size(); }
+	PortType get_input_port_type(int p_port) const override { return port_type; }
+	String get_input_port_name(int p_port) const override { return options[p_port]; }
+	int get_output_port_count() const override { return 1; }
+	PortType get_output_port_type(int p_port) const override { return port_type; }
+	String get_output_port_name(int p_port) const override { return "result"; }
+	Category get_category() const override { return CATEGORY_CONDITIONAL; }
+	Vector<StringName> get_editable_properties() const override;
+	String get_macro(int p_index) const { return group + "_" + options[p_index]; }
+	String get_declaration() const;
+	String generate_code(Shader::Mode p_mode, VisualShader::Type p_type, int p_id, const String *p_inputs, const String *p_outputs, bool p_for_preview = false) const override;
+	VisualShaderNodeStaticSwitch();
+	void set_feature_group(const String &p_value);
+	String get_feature_group() const { return group; }
+	void set_options(const Vector<String> &p_value);
+	Vector<String> get_options() const { return options; }
+	void set_policy(int p_value);
+	int get_policy() const { return policy; }
+	void set_stage(int p_value);
+	int get_stage() const { return stage; }
+	void set_port_type(int p_value);
+	int get_port_type() const { return port_type; }
+};
+
 class VisualShaderNodeSwitch : public VisualShaderNode {
 	GDCLASS(VisualShaderNodeSwitch, VisualShaderNode);
 

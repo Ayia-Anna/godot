@@ -205,7 +205,8 @@ void ShaderGraph::write_node(
 		bool p_for_preview,
 		HashSet<StringName> &r_classes,
 		Type p_type,
-		Shader::Mode p_mode) const {
+		Shader::Mode p_mode,
+		Vector<int> *r_static_order) const {
 	const Ref<VisualShaderNode> vsnode = nodes[p_node].node;
 
 	if (vsnode->is_disabled()) {
@@ -227,11 +228,16 @@ void ShaderGraph::write_node(
 				continue;
 			}
 
-			write_node(p_global_code, p_global_code_per_node, p_global_code_per_func, r_code, r_def_tex_params, p_input_connections, p_output_connections, from_node, r_processed, p_for_preview, r_classes, p_type, p_mode);
+			write_node(p_global_code, p_global_code_per_node, p_global_code_per_func, r_code, r_def_tex_params, p_input_connections, p_output_connections, from_node, r_processed, p_for_preview, r_classes, p_type, p_mode, r_static_order);
 		}
 	}
 
-	// Then this node.
+	// Record postorder to combine all consumers of shared dependencies.
+	String guard;
+	if (r_static_order) {
+		r_static_order->push_back(p_node);
+		guard = vformat("#ifdef GD_VSN_%d_%d\n", int(p_type), p_node);
+	}
 
 	Vector<ShaderGraph::DefaultTextureParam> params = vsnode->get_default_texture_parameters((VisualShader::Type)p_type, p_node);
 	for (int i = 0; i < params.size(); i++) {
@@ -245,7 +251,12 @@ void ShaderGraph::write_node(
 		Ref<VisualShaderNodeParameter> parameter = vsnode;
 		if (!parameter.is_valid() || !parameter->is_global_code_generated()) {
 			if (p_global_code) {
-				*p_global_code += vsnode->generate_global(p_mode, (VisualShader::Type)p_type, p_node);
+				const String declaration = vsnode->generate_global(p_mode, (VisualShader::Type)p_type, p_node);
+				if (r_static_order && !declaration.is_empty()) {
+					*p_global_code += guard + declaration + "\n#endif\n";
+				} else {
+					*p_global_code += declaration;
+				}
 			}
 		}
 
@@ -279,6 +290,9 @@ void ShaderGraph::write_node(
 	if (!vsnode->is_code_generated()) { // Just generate globals and ignore locals.
 		r_processed.insert(p_node);
 		return;
+	}
+	if (r_static_order) {
+		r_code += guard;
 	}
 
 	String node_name = "// " + vsnode->get_caption() + ":" + itos(p_node) + "\n";
@@ -782,6 +796,9 @@ void ShaderGraph::write_node(
 		r_code += "\n\n";
 	}
 
+	if (r_static_order) {
+		r_code += "\n#endif\n";
+	}
 	r_processed.insert(p_node);
 }
 

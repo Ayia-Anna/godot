@@ -118,6 +118,7 @@ bool Shader::permits_features(const Dictionary &p_values) const {
 }
 
 Dictionary Shader::get_variant_stats() const {
+	_update_shader();
 	MutexLock lock(variant_mutex);
 	Dictionary stats;
 	int64_t total = 1;

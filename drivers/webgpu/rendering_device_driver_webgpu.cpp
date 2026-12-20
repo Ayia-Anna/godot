@@ -85,7 +85,9 @@ static void _fence_work_done_callback(WGPUQueueWorkDoneStatus p_status, WGPUStri
 		return;
 	}
 
-	fence->work_done_pending = false;
+	if (--fence->pending_callbacks != 0) {
+		return;
+	}
 
 	// Fence was freed while this callback was in flight — clean up.
 	if (fence->freed) {
@@ -3975,7 +3977,7 @@ void RenderingDeviceDriverWebGPU::fence_free(FenceID p_fence) {
 
 	// If an async work-done callback is in flight, mark freed and let
 	// the callback handle deletion (use-after-free prevention).
-	if (fence->work_done_pending) {
+	if (fence->pending_callbacks != 0) {
 		fence->freed = true;
 		return;
 	}
@@ -4061,9 +4063,12 @@ Error RenderingDeviceDriverWebGPU::command_queue_execute_and_present(CommandQueu
 #endif // WEBGPU_VERBOSE
 	}
 
+	// Teardown submits work but destroys the WebGPU instance before another
+	// event-loop tick. Do not register callbacks against that instance.
+	const bool shutting_down = EM_ASM_INT({ return !!Module['godotWebGPUShuttingDown']; });
 	// One latency sample per frame (the submit that carries the frame fence), unless the FIFO is full, which only a
 	// stalled queue does: then the samples resume when it drains.
-	if (p_cmd_fence && wgpu_cmd_buffers.size() > 0 && submit_latency != nullptr && submit_latency->wanted && submit_latency->head - submit_latency->tail < WGSubmitLatency::RING) {
+	if (!shutting_down && p_cmd_fence && wgpu_cmd_buffers.size() > 0 && submit_latency != nullptr && submit_latency->wanted && submit_latency->head - submit_latency->tail < WGSubmitLatency::RING) {
 		submit_latency->submit_usec[submit_latency->head % WGSubmitLatency::RING] = OS::get_singleton()->get_ticks_usec();
 		submit_latency->head++;
 		WGPUQueueWorkDoneCallbackInfo latency_cb = {};
@@ -4076,9 +4081,11 @@ Error RenderingDeviceDriverWebGPU::command_queue_execute_and_present(CommandQueu
 	// Signal fence when GPU work completes via async callback.
 	if (p_cmd_fence) {
 		WGFence *fence = (WGFence *)(p_cmd_fence.id);
-		if (fence) {
+		if (fence && shutting_down) {
+			fence->signaled = true;
+		} else if (fence) {
 			fence->signaled = false;
-			fence->work_done_pending = true;
+			fence->pending_callbacks++;
 			WGPUQueueWorkDoneCallbackInfo cb = {};
 			cb.mode = WGPUCallbackMode_AllowSpontaneous;
 			cb.callback = _fence_work_done_callback;
@@ -10748,6 +10755,10 @@ static constexpr uint32_t PREWARM_MAX_IN_FLIGHT = 2;
 
 void RenderingDeviceDriverWebGPU::_prewarm_compute_pipelines() {
 	if (prewarm_queue.is_empty()) {
+		return;
+	}
+	// Final cleanup can begin another segment after the last rendered frame.
+	if (EM_ASM_INT({ return !!Module['godotWebGPUShuttingDown']; })) {
 		return;
 	}
 	if (prewarm_segments_seen < PREWARM_START_SEGMENT) {

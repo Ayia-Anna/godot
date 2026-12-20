@@ -490,6 +490,10 @@ bool ShaderMaterial::_property_get_revert(const StringName &p_name, Variant &r_p
 }
 
 void ShaderMaterial::set_shader(const Ref<Shader> &p_shader) {
+	// Flush deferred graph generation before migrating or loading selections.
+	if (p_shader.is_valid() && !p_shader->is_text_shader()) {
+		(void)p_shader->get_code();
+	}
 	if (shader.is_valid() && shader->is_connected(SNAME("changed"), callable_mp(this, &ShaderMaterial::_shader_changed))) {
 		shader->disconnect_changed(callable_mp(this, &ShaderMaterial::_shader_changed));
 	}

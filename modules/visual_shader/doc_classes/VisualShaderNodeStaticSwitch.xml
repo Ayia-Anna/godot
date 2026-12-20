@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VisualShaderNodeStaticSwitch" inherits="VisualShaderNode" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Selects one input at compile time in a spatial visual shader.
+	</brief_description>
+	<description>
+		Connect each alternative to its named port. Use [method ShaderMaterial.set_shader_feature] to choose an option. The first input is the default and is used in individual node previews. Matching groups share a declaration and must agree on policy, stage and option order.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="feature_group" type="String" setter="set_feature_group" getter="get_feature_group" default="&quot;FEATURE&quot;">
+			Uppercase group identifier used by the material.
+		</member>
+		<member name="options" type="PackedStringArray" setter="set_options" getter="get_options" default="PackedStringArray(&quot;OFF&quot;, &quot;ON&quot;)">
+			Two or more distinct uppercase identifiers. Connections follow port indices.
+		</member>
+		<member name="policy" type="int" setter="set_policy" getter="get_policy" default="0">
+			Use 0 for shader_feature or 1 for multi_compile.
+		</member>
+		<member name="port_type" type="int" setter="set_port_type" getter="get_port_type" default="0">
+			Input and output [enum VisualShaderNode.PortType]. Samplers are unsupported. Changing this resets input defaults.
+		</member>
+		<member name="stage" type="int" setter="set_stage" getter="get_stage" default="0">
+			Use 0 for all stages, 1 for vertex or 2 for fragment and light.
+		</member>
+	</members>
+</class>
