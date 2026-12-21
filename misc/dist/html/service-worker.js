@@ -18,6 +18,9 @@ const CACHED_FILES = ___GODOT_CACHE___;
 // Files that we might not want the user to preload, and will only be cached on first load.
 /** @type {string[]} */
 const CACHEABLE_FILES = ___GODOT_OPT_CACHE___;
+// Optional/profile-specific files cached on demand without being required for FULL_CACHE completeness.
+/** @type {string[]} */
+const OPTIONAL_CACHEABLE_FILES = ___GODOT_OPTIONAL_CACHE___;
 const FULL_CACHE = CACHED_FILES.concat(CACHEABLE_FILES);
 
 self.addEventListener('install', (event) => {
@@ -98,8 +101,13 @@ self.addEventListener(
 		const url = event.request.url || '';
 		const referrer = event.request.referrer || '';
 		const base = referrer.slice(0, referrer.lastIndexOf('/') + 1);
-		const local = url.startsWith(base) ? url.replace(base, '') : '';
-		const isCacheable = FULL_CACHE.some((v) => v === local) || (base === referrer && base.endsWith(CACHED_FILES[0]));
+		const scope = (self.registration && self.registration.scope) ? self.registration.scope : base;
+		const local = url.startsWith(scope)
+			? url.replace(scope, '')
+			: (url.startsWith(base) ? url.replace(base, '') : '');
+		const isCacheable = FULL_CACHE.some((v) => v === local)
+			|| OPTIONAL_CACHEABLE_FILES.some((v) => v === local)
+			|| (base === referrer && base.endsWith(CACHED_FILES[0]));
 		if (isNavigate || isCacheable) {
 			event.respondWith((async () => {
 				// Try to use cache first

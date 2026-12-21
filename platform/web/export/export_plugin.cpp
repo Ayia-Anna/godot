@@ -675,6 +675,21 @@ Error EditorExportPlatformWeb::_build_pwa(const Ref<EditorExportPreset> &p_prese
 		name + ".wasm" + gz_suffix,
 		name + ".pck" + gz_suffix
 	};
+	auto add_existing_file = [&](Array &r_target, const String &p_logical_name) {
+		if (!gz_suffix.is_empty() && FileAccess::exists(dir.path_join(p_logical_name + gz_suffix))) {
+			r_target.push_back(p_logical_name + gz_suffix);
+		} else if (FileAccess::exists(dir.path_join(p_logical_name))) {
+			r_target.push_back(p_logical_name);
+		}
+	};
+	// Shared shader pack is fetched by all WebGPU clients when present.
+	add_existing_file(opt_cache_files, name + ".shaders.pck");
+	// Profile-specific and deferred shader packs are cached on demand without
+	// being required in FULL_CACHE (each browser only fetches one binding profile).
+	Array optional_cache_files;
+	add_existing_file(optional_cache_files, name + ".shaders_high.pck");
+	add_existing_file(optional_cache_files, name + ".shaders_compact.pck");
+	add_existing_file(optional_cache_files, name + ".shaders_extra.bin");
 	if (extensions) {
 		opt_cache_files.push_back(name + ".side.wasm");
 		for (int i = 0; i < p_shared_objects.size(); i++) {
@@ -682,6 +697,7 @@ Error EditorExportPlatformWeb::_build_pwa(const Ref<EditorExportPreset> &p_prese
 		}
 	}
 	replaces["___GODOT_OPT_CACHE___"] = Variant(opt_cache_files).to_json_string();
+	replaces["___GODOT_OPTIONAL_CACHE___"] = Variant(optional_cache_files).to_json_string();
 
 	const String sw_path = dir.path_join(name + ".service.worker.js");
 	Vector<uint8_t> sw;

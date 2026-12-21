@@ -29,6 +29,7 @@ const Engine = (function () {
 	function Engine(initConfig) { // eslint-disable-line no-shadow
 		this.config = new InternalConfig(initConfig);
 		this.rtenv = null;
+		this.initialBaseURI = (typeof document !== 'undefined' && document.baseURI) ? document.baseURI : '';
 	}
 
 	/**
@@ -176,14 +177,32 @@ const Engine = (function () {
 							+ 'Enable "Extensions Support" for your export preset and/or build your custom template with "dlink_enabled=yes".'));
 					}
 					return new Promise(function (resolve, reject) {
-						for (const file of preloader.preloadedFiles) {
-							me.rtenv['copyToFS'](file.path, file.buffer);
+						const runMain = function () {
+							for (const file of preloader.preloadedFiles) {
+								me.rtenv['copyToFS'](file.path, file.buffer);
+							}
+							preloader.preloadedFiles.length = 0; // Clear memory
+							me.rtenv['callMain'](me.config.args);
+							initPromise = null;
+							me.installServiceWorker();
+							resolve();
+						};
+						// Yield one frame (bounded so background tabs do not stall) so the HTML shell
+						// can paint its post-download "initializing" status before synchronous callMain().
+						let started = false;
+						const startOnce = function () {
+							if (started) {
+								return;
+							}
+							started = true;
+							runMain();
+						};
+						if (typeof requestAnimationFrame === 'function') {
+							requestAnimationFrame(startOnce);
+							setTimeout(startOnce, 50);
+						} else {
+							setTimeout(startOnce, 0);
 						}
-						preloader.preloadedFiles.length = 0; // Clear memory
-						me.rtenv['callMain'](me.config.args);
-						initPromise = null;
-						me.installServiceWorker();
-						resolve();
 					});
 				});
 			},
@@ -342,7 +361,15 @@ const Engine = (function () {
 			installServiceWorker: function () {
 				if (this.config.serviceWorker && 'serviceWorker' in navigator) {
 					try {
-						return navigator.serviceWorker.register(this.config.serviceWorker);
+						let swUrl = this.config.serviceWorker;
+						if (this.initialBaseURI) {
+							try {
+								swUrl = new URL(swUrl, this.initialBaseURI).href;
+							} catch (urlErr) {
+								// Fall back to the configured relative URL.
+							}
+						}
+						return navigator.serviceWorker.register(swUrl);
 					} catch (e) {
 						return Promise.reject(e);
 					}

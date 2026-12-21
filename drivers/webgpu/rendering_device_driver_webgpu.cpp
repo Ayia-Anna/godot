@@ -32,9 +32,14 @@
 
 #include "rendering_device_driver_webgpu.h"
 
+#include "core/crypto/crypto_core.h"
+#include "core/io/compression.h"
+#include "core/io/dir_access.h"
+#include "core/io/file_access.h"
 #include "core/os/os.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/hashfuncs.h"
+#include "core/version.h"
 #include "drivers/webgpu/pixel_formats_webgpu.h"
 #include "drivers/webgpu/rendering_context_driver_webgpu.h"
 #include "drivers/webgpu/rendering_shader_container_webgpu.h"
@@ -374,8 +379,194 @@ static char *_translate_spirv_to_wgsl(const uint8_t *p_spv_ptr, int p_spv_size) 
 	return webgpu::spirv_to_wgsl(p_spv_ptr, p_spv_size);
 }
 
+// Persistent disk cache for runtime-translated WGSL under user://webgpu_wgsl_cache/
+// (backed by IndexedDB via Emscripten IDBFS on Web when persistence is available).
+// Versioned by GODOT_VERSION_HASH so any engine/converter rebuild invalidates old
+// entries automatically, and stale version folders are swept on first access.
+static constexpr uint32_t WGSL_DISK_CACHE_MAGIC = 0x4C534757u; // "WGSL"
+static constexpr uint32_t WGSL_DISK_CACHE_VERSION = 1u;
+static constexpr uint32_t WGSL_DISK_CACHE_FLAG_ZSTD = 1u << 0;
+static constexpr uint32_t WGSL_DISK_CACHE_HEADER_BYTES = 24u;
+static constexpr uint32_t WGSL_DISK_CACHE_MAX_BYTES = 4u * 1024u * 1024u;
+static constexpr uint32_t WGSL_DISK_CACHE_MAX_ENTRIES = 512u;
+
+static bool _wgsl_disk_cache_initialized = false;
+static bool _wgsl_disk_cache_available = false;
+static String _wgsl_disk_cache_dir;
+static uint32_t _wgsl_disk_cache_entries = 0;
+
+static bool _wgsl_disk_cache_init() {
+	if (_wgsl_disk_cache_initialized) {
+		return _wgsl_disk_cache_available;
+	}
+	_wgsl_disk_cache_initialized = true;
+
+	OS *os = OS::get_singleton();
+	if (!os || !os->is_userfs_persistent()) {
+		return false;
+	}
+	const String user_dir = os->get_user_data_dir();
+	if (user_dir.is_empty()) {
+		return false;
+	}
+
+	String version_tag = String(GODOT_VERSION_HASH);
+	if (version_tag.is_empty()) {
+		version_tag = String(GODOT_VERSION_NUMBER);
+	}
+	const String bucket_name = vformat("v1-%s", version_tag.left(16).validate_filename());
+	const String root_dir = user_dir.path_join("webgpu_wgsl_cache");
+	const String bucket_dir = root_dir.path_join(bucket_name);
+
+	if (DirAccess::make_dir_recursive_absolute(bucket_dir) != OK) {
+		return false;
+	}
+
+	// Reclaim stale buckets from previous engine commits so IndexedDB doesn't accumulate dead data.
+	for (const String &dir_name : DirAccess::get_directories_at(root_dir)) {
+		if (dir_name.begins_with("v1-") && dir_name != bucket_name) {
+			const String stale_dir = root_dir.path_join(dir_name);
+			Ref<DirAccess> stale_da = DirAccess::open(stale_dir);
+			if (stale_da.is_valid()) {
+				stale_da->erase_contents_recursive();
+			}
+			DirAccess::remove_absolute(stale_dir);
+		}
+	}
+
+	_wgsl_disk_cache_entries = (uint32_t)DirAccess::get_files_at(bucket_dir).size();
+	_wgsl_disk_cache_dir = bucket_dir;
+	_wgsl_disk_cache_available = true;
+	return true;
+}
+
+static String _wgsl_disk_cache_key(const uint8_t *p_spv_ptr, int p_spv_size) {
+	if (!p_spv_ptr || p_spv_size <= 0) {
+		return String();
+	}
+	unsigned char digest[32];
+	if (CryptoCore::sha256(p_spv_ptr, (size_t)p_spv_size, digest) != OK) {
+		return String();
+	}
+	return String::hex_encode_buffer(digest, 32);
+}
+
+static bool _wgsl_disk_cache_load(const String &p_key, String &r_wgsl) {
+	if (!_wgsl_disk_cache_init() || p_key.is_empty()) {
+		return false;
+	}
+	const String path = _wgsl_disk_cache_dir.path_join(p_key + ".wgslbin");
+	Ref<FileAccess> f = FileAccess::open(path, FileAccess::READ);
+	if (f.is_null()) {
+		return false;
+	}
+
+	const uint64_t file_len = f->get_length();
+	bool valid = false;
+	if (file_len > WGSL_DISK_CACHE_HEADER_BYTES && file_len <= (uint64_t)WGSL_DISK_CACHE_HEADER_BYTES + WGSL_DISK_CACHE_MAX_BYTES) {
+		const uint32_t magic = f->get_32();
+		const uint32_t version = f->get_32();
+		const uint32_t flags = f->get_32();
+		const uint32_t raw_size = f->get_32();
+		const uint32_t payload_size = f->get_32();
+		const uint32_t expected_hash = f->get_32();
+
+		if (magic == WGSL_DISK_CACHE_MAGIC &&
+				version == WGSL_DISK_CACHE_VERSION &&
+				raw_size > 0 && raw_size <= WGSL_DISK_CACHE_MAX_BYTES &&
+				payload_size > 0 && payload_size <= WGSL_DISK_CACHE_MAX_BYTES &&
+				file_len == (uint64_t)WGSL_DISK_CACHE_HEADER_BYTES + payload_size) {
+			Vector<uint8_t> payload;
+			payload.resize((int)payload_size);
+			if (f->get_buffer(payload.ptrw(), payload_size) == payload_size) {
+				Vector<uint8_t> raw;
+				const uint8_t *raw_ptr = nullptr;
+				if (flags & WGSL_DISK_CACHE_FLAG_ZSTD) {
+					raw.resize((int)raw_size);
+					const int64_t dec_len = Compression::decompress(raw.ptrw(), raw_size, payload.ptr(), payload_size, Compression::MODE_ZSTD);
+					if (dec_len == (int64_t)raw_size) {
+						raw_ptr = raw.ptr();
+					}
+				} else if (payload_size == raw_size) {
+					raw_ptr = payload.ptr();
+				}
+
+				if (raw_ptr && hash_murmur3_buffer(raw_ptr, raw_size) == expected_hash) {
+					r_wgsl = String::utf8(reinterpret_cast<const char *>(raw_ptr), (int)raw_size);
+					valid = !r_wgsl.is_empty();
+				}
+			}
+		}
+	}
+
+	f.unref();
+	if (!valid) {
+		DirAccess::remove_absolute(path);
+		if (_wgsl_disk_cache_entries > 0) {
+			_wgsl_disk_cache_entries--;
+		}
+	}
+	return valid;
+}
+
+static void _wgsl_disk_cache_save(const String &p_key, const char *p_wgsl_str) {
+	if (!_wgsl_disk_cache_init() || p_key.is_empty() || !p_wgsl_str) {
+		return;
+	}
+	if (_wgsl_disk_cache_entries >= WGSL_DISK_CACHE_MAX_ENTRIES) {
+		return;
+	}
+	const size_t raw_size = strlen(p_wgsl_str);
+	if (raw_size == 0 || raw_size > WGSL_DISK_CACHE_MAX_BYTES) {
+		return;
+	}
+
+	const uint8_t *raw_bytes = reinterpret_cast<const uint8_t *>(p_wgsl_str);
+	const uint32_t wgsl_hash = hash_murmur3_buffer(raw_bytes, raw_size);
+
+	uint32_t flags = 0;
+	Vector<uint8_t> compressed;
+	const uint8_t *payload_ptr = raw_bytes;
+	uint32_t payload_size = (uint32_t)raw_size;
+
+	const int64_t max_comp = Compression::get_max_compressed_buffer_size((int64_t)raw_size, Compression::MODE_ZSTD);
+	if (max_comp > 0) {
+		compressed.resize((int)max_comp);
+		const int64_t comp_size = Compression::compress(compressed.ptrw(), raw_bytes, (int64_t)raw_size, Compression::MODE_ZSTD);
+		if (comp_size > 0 && (size_t)comp_size < raw_size) {
+			flags |= WGSL_DISK_CACHE_FLAG_ZSTD;
+			payload_ptr = compressed.ptr();
+			payload_size = (uint32_t)comp_size;
+		}
+	}
+
+	const String path = _wgsl_disk_cache_dir.path_join(p_key + ".wgslbin");
+	const bool existed = FileAccess::exists(path);
+	Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE);
+	if (f.is_null()) {
+		return;
+	}
+	f->store_32(WGSL_DISK_CACHE_MAGIC);
+	f->store_32(WGSL_DISK_CACHE_VERSION);
+	f->store_32(flags);
+	f->store_32((uint32_t)raw_size);
+	f->store_32(payload_size);
+	f->store_32(wgsl_hash);
+	f->store_buffer(payload_ptr, payload_size);
+	const Error err = f->get_error();
+	f.unref();
+	if (err != OK) {
+		DirAccess::remove_absolute(path);
+		return;
+	}
+	if (!existed) {
+		_wgsl_disk_cache_entries++;
+	}
+}
+
 // Returns a malloc'd null-terminated WGSL string (caller must free), or nullptr on
-// failure. Checks: (1) in-memory cache, (2) precompiled table, (3) runtime conversion.
+// failure. Checks: (1) in-memory cache, (2) precompiled table, (3) persistent
+// user:// disk cache, (4) runtime conversion.
 //
 // p_spec_reconvert marks the caller as _create_module_with_spec_constants(), whose
 // SPIR-V was patched with specialization values at pipeline-creation time. Such a
@@ -423,7 +614,24 @@ static char *_spv_to_wgsl_cached(const uint8_t *p_spv_ptr, int p_spv_size, bool 
 		return out;
 	}
 
-	// 3. Convert at runtime (for specialized shaders and shaders not in the table).
+	// 3. Check persistent user:// disk cache (IndexedDB via IDBFS on Web).
+	const String disk_key = _wgsl_disk_cache_key(p_spv_ptr, p_spv_size);
+	String disk_wgsl;
+	if (_wgsl_disk_cache_load(disk_key, disk_wgsl)) {
+		_spv_to_wgsl_cache_hits++;
+		_publish_shader_stats();
+		_spv_to_wgsl_cache[spv_hash] = disk_wgsl;
+		CharString cs = disk_wgsl.utf8();
+		size_t len = (size_t)cs.length() + 1;
+		char *out = (char *)malloc(len);
+		if (!out) {
+			return nullptr;
+		}
+		memcpy(out, cs.get_data(), len);
+		return out;
+	}
+
+	// 4. Convert at runtime (for specialized shaders and shaders not in the table or disk cache).
 	if (p_spec_reconvert) {
 		_spv_to_wgsl_spec_reconvert_hits++;
 	} else {
@@ -456,6 +664,7 @@ static char *_spv_to_wgsl_cached(const uint8_t *p_spv_ptr, int p_spv_size, bool 
 
 	if (wgsl_str) {
 		_spv_to_wgsl_cache[spv_hash] = String(wgsl_str);
+		_wgsl_disk_cache_save(disk_key, wgsl_str);
 	}
 
 	_notify_js_shader_compile_activity();

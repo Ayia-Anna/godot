@@ -85,7 +85,7 @@ body {
 	image-rendering: pixelated;
 }
 
-#status-progress, #status-notice {
+#status-progress, #status-label, #status-notice {
 	display: none;
 }
 
@@ -93,6 +93,18 @@ body {
 	bottom: 10%;
 	width: 50%;
 	margin: 0 auto;
+}
+
+#status-label {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: calc(10% - 1.75rem);
+	color: #d0d0d0;
+	font-family: 'Noto Sans', 'Droid Sans', Arial, sans-serif;
+	font-size: 0.9rem;
+	text-align: center;
+	z-index: 1;
 }
 
 #status-notice {
@@ -123,6 +135,7 @@ body {
 		<div id="status">
 			<img id="status-splash" class="$GODOT_SPLASH_CLASSES" src="$GODOT_SPLASH" alt="">
 			<progress id="status-progress"></progress>
+			<div id="status-label"></div>
 			<div id="status-notice"></div>
 		</div>
 
@@ -135,10 +148,16 @@ const engine = new Engine(GODOT_CONFIG);
 (function () {
 	const statusOverlay = document.getElementById('status');
 	const statusProgress = document.getElementById('status-progress');
+	const statusLabel = document.getElementById('status-label');
 	const statusNotice = document.getElementById('status-notice');
 
 	let initializing = true;
 	let statusMode = '';
+
+	function setStatusLabel(text) {
+		statusLabel.textContent = text;
+		statusLabel.style.display = (statusMode === 'progress' && text) ? 'block' : 'none';
+	}
 
 	function setStatusMode(mode) {
 		if (statusMode === mode || !initializing) {
@@ -151,6 +170,7 @@ const engine = new Engine(GODOT_CONFIG);
 		}
 		statusOverlay.style.visibility = 'visible';
 		statusProgress.style.display = mode === 'progress' ? 'block' : 'none';
+		statusLabel.style.display = (mode === 'progress' && statusLabel.textContent) ? 'block' : 'none';
 		statusNotice.style.display = mode === 'notice' ? 'block' : 'none';
 		statusMode = mode;
 	}
@@ -257,21 +277,81 @@ const engine = new Engine(GODOT_CONFIG);
 			displayFailureNotice(missingMsg + missing.join('\n'));
 		}
 	} else {
+		const DOWNLOAD_PROGRESS_SHARE = 0.85;
+		let firstFramePresented = false;
+		let gameStarted = false;
+		let firstFrameFallbackTimer = 0;
+
+		function finishLoading() {
+			if (!initializing) {
+				return;
+			}
+			if (firstFrameFallbackTimer) {
+				clearTimeout(firstFrameFallbackTimer);
+				firstFrameFallbackTimer = 0;
+			}
+			window.removeEventListener('godot-webgpu-first-frame', onWebGPUFirstFrame);
+			window.removeEventListener('godot-webgpu-shader-compile', onWebGPUShaderCompile);
+			statusProgress.max = 100;
+			statusProgress.value = 100;
+			setStatusMode('hidden');
+		}
+
+		function onWebGPUFirstFrame() {
+			firstFramePresented = true;
+			if (gameStarted) {
+				finishLoading();
+			}
+		}
+
+		function onWebGPUShaderCompile(ev) {
+			if (!initializing) {
+				return;
+			}
+			const misses = ev && ev.detail && typeof ev.detail.misses === 'number' ? ev.detail.misses : 0;
+			setStatusLabel(misses > 0 ? `Compiling WebGPU shaders (${misses})...` : 'Compiling WebGPU shaders...');
+		}
+
+		// Register WebGPU lifecycle listeners before startGame(): in single-threaded
+		// builds, godot-webgpu-first-frame fires synchronously inside callMain() before
+		// startGame() resolves.
+		if (isWebGPU) {
+			window.addEventListener('godot-webgpu-first-frame', onWebGPUFirstFrame);
+			window.addEventListener('godot-webgpu-shader-compile', onWebGPUShaderCompile);
+		}
+
 		setStatusMode('progress');
+		setStatusLabel('Downloading...');
 		engine.startGame({
 			'onWebGPUDeviceLost': displayDeviceLostNotice,
 			'onProgress': function (current, total) {
 				if (current > 0 && total > 0) {
-					statusProgress.value = current;
-					statusProgress.max = total;
+					const ratio = Math.min(current / total, 1);
+					statusProgress.max = 100;
+					statusProgress.value = Math.round(ratio * DOWNLOAD_PROGRESS_SHARE * 100);
+					if (ratio >= 1) {
+						setStatusLabel(isWebGPU ? 'Initializing WebGPU & shaders...' : 'Starting engine...');
+					}
 				} else {
 					statusProgress.removeAttribute('value');
 					statusProgress.removeAttribute('max');
 				}
 			},
 		}).then(() => {
-			setStatusMode('hidden');
+			gameStarted = true;
+			if (!isWebGPU || firstFramePresented) {
+				finishLoading();
+			} else {
+				setStatusLabel('Preparing first frame...');
+				firstFrameFallbackTimer = setTimeout(finishLoading, 5000);
+			}
 		}, (err) => {
+			if (firstFrameFallbackTimer) {
+				clearTimeout(firstFrameFallbackTimer);
+				firstFrameFallbackTimer = 0;
+			}
+			window.removeEventListener('godot-webgpu-first-frame', onWebGPUFirstFrame);
+			window.removeEventListener('godot-webgpu-shader-compile', onWebGPUShaderCompile);
 			const msg = err instanceof Error ? err.message : String(err);
 			if (!tryWebGLFallbackRedirect(msg)) {
 				displayFailureNotice(err);

@@ -173,6 +173,7 @@ module.exports = [
 				'___GODOT_CACHE___': true,
 				'___GODOT_ENSURE_CROSSORIGIN_ISOLATION_HEADERS___': true,
 				'___GODOT_OPT_CACHE___': true,
+				'___GODOT_OPTIONAL_CACHE___': true,
 			},
 		},
 	},
