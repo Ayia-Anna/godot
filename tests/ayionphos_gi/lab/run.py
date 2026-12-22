@@ -189,6 +189,8 @@ def capture_group(args, group, dest):
     cases = {"history":checks.HISTORY,"lifecycle":checks.STATES,"dynamic":checks.DYNAMIC,
              "perf":checks.PERF,"stress":[]}[group]
     extra = ["--ay-gi-profile","--ay-ray-stats"] if args.diag else []
+    if group == "lifecycle":
+        extra.append("--ay-bake-stats")
     cmd = [str(args.engine.resolve()),"--path",str(ROOT),"--resolution",args.size,
            "--rendering-driver","vulkan","--disable-vsync","--fixed-fps","60",
            "--script",str(ROOT/(group+".gd")),"--",str(dest.resolve()),*cases,*extra]

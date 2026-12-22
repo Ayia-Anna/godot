@@ -32,6 +32,7 @@
 
 #include "core/config/project_settings.h"
 #include "core/io/image.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/shaders/decal_data_inc.glsl.gen.h"
@@ -1728,6 +1729,14 @@ TypedArray<Image> RendererSceneRenderRD::bake_render_uv2(RID p_base, const Typed
 	}
 	cull_argument[0] = gi_inst;
 	_render_uv2(cull_argument, fb, Rect2i(0, 0, p_image_size.width, p_image_size.height));
+
+#ifdef DEBUG_ENABLED
+	// Sample while the temporary render targets and geometry are still live.
+	static const bool report_uv2_memory = OS::get_singleton()->get_cmdline_user_args().find(String("--ay-bake-stats")) != nullptr;
+	if (report_uv2_memory) {
+		print_line("UV2_MEMORY ", RD::get_singleton()->get_memory_usage(RD::MEMORY_TOTAL));
+	}
+#endif
 
 	geometry_instance_free(gi_inst);
 

@@ -3363,6 +3363,11 @@ void RenderForwardClustered::_render_uv2(const PagedArray<RenderGeometryInstance
 		RD::get_singleton()->draw_list_end();
 	}
 
+	// bake_render_uv2 synchronously reads back the targets before another
+	// pass can use this slot. Batches may run without a scene render to
+	// reset the cursor, so return only the slot acquired by this capture.
+	scene_state.used_uniform_buffer_count = uniform_buffer_index;
+
 	RD::get_singleton()->draw_command_end_label();
 }
 

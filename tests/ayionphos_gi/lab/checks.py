@@ -27,6 +27,9 @@ def write_report(folder, report):
     page = ['<!doctype html><meta charset=utf-8><style>body{font:15px system-ui;background:#121923;color:#edf4ff;margin:3%}td,th{padding:6px;border-bottom:1px solid #344252;text-align:right}summary{cursor:pointer;padding:10px}img{width:48%}a{color:#81cbff}</style>',
             '<h2>' + html.escape(report["device"]) + '</h2>', html.escape(" / ".join(failures) or "MEASURED"),
             ' · <a href="report.json">JSON</a> · <a href="engine.log">原始记录</a>']
+    if "bake_cost" in report:
+        page.append("<h3>静态材质烘焙</h3><pre>" + json.dumps(
+            {k: report.get(k) for k in ("bake_cost", "uv2_peak_bytes", "receivers")}, indent=2) + "</pre>")
     if "room-hold-off" in report["cases"]:
         page.append("<table><tr><th>场景</th>" + "".join(f"<th>{k}</th>" for k in report["cases"]["room-hold-off"] if k != "rounds") + "</tr>")
         for name, row in report["cases"].items():
@@ -206,8 +209,79 @@ STATES = "empty red green blue ab ba remaining scaled outside red2 hidden cleare
 DYNAMIC = "wall_empty_rc behind_wall_rc after_handoff_before_wall_rc before_handoff_rc wall_empty_norc behind_wall_norc before_wall_norc nowall_empty_rc nowall_far_rc nowall_near_rc nowall_empty_norc nowall_far_norc multi_a_clean multi_b_clean multi_a_injected multi_b_isolated multi_a_after_b_free multi_a_after_churn".split()
 
 
+def bake_checks(folder, lines, report, ref):
+    failures = report["failures"]
+    costs = {}
+    for line in lines:
+        if not line.startswith("BAKE_COST "):
+            continue
+        kind, before, samples = json.loads(line[10:])
+        if len(samples) != 32 or kind in costs:
+            raise ValueError("Incomplete or duplicate bake sequence")
+        elapsed = np.array([row[0] for row in samples], dtype=float)[8:] / 1000
+        memory = np.array([row[1:] for row in samples], dtype=float)
+        if memory.shape != (32, 2, 5) or not np.isfinite(memory).all() or np.min(memory[:, :, 2]) <= 0:
+            raise ValueError("Missing memory counters")
+        if kind != "idle" and (elapsed <= 0).any():
+            raise ValueError("Missing bake time")
+        # Measure after deferred releases. A steadily growing buffer pool is
+        # significant even when its total is small compared to the scene.
+        steady = memory[7:, 1]
+        delta = steady[-1] - steady[0]
+        costs[kind] = dict(ms50=float(np.median(elapsed)), ms95=float(np.percentile(elapsed, 95)),
+                           peak_bytes=float(memory[:, :, 2].max()), before_bytes=before[2],
+                           growth=delta.tolist())
+        if np.any(delta > [8, 2 * 1024**2, 4 * 1024**2, 65536, 65536]):
+            failures.append(kind + " bake resource growth")
+        if ref and kind != "idle":
+            old = ref["bake_cost"][kind]
+            if costs[kind]["ms50"] > old["ms50"] * 1.3 + 1:
+                failures.append(kind + " bake time")
+    if list(costs) != ["standard", "shader", "idle"]:
+        raise ValueError("Missing bake benchmark")
+    report["bake_cost"] = costs
+    start = lines.index("BAKE_BEGIN shader")
+    end = lines.index("BAKE_BEGIN idle")
+    readings = [int(s.split()[1]) for s in lines[start:end] if s.startswith("UV2_MEMORY ")]
+    if len(readings) >= 64:
+        report["uv2_peak_bytes"] = max(readings)
+        if ref and max(readings) > ref["uv2_peak_bytes"] * 1.25 + 8 * 1024**2:
+            failures.append("UV2 peak memory growth")
+    else:
+        failures.append("missing UV2 allocation samples")
+
+    def receiver(name):
+        with Image.open(folder / ("receiver-" + name + ".png")) as img:
+            return np.asarray(img.convert("RGB"), dtype=np.float32)
+
+    dark = receiver("dark")
+    h, w = dark.shape[:2]
+    rows = {}
+    for name in ("custom", "standard", "clear"):
+        delta = receiver(name) - dark
+        signal = delta[..., 0] - delta[..., 1]
+        # The emitter is excluded from the camera. Ignore the center divider
+        # and measure the back wall of each bay independently.
+        lit = float(signal[h*2//9:h*5//9, w*3//16:w*7//16].mean())
+        leak = float(signal[h*2//9:h*5//9, w*10//16:w*13//16].mean())
+        rows[name] = dict(lit=lit, leak=leak, mae=float(np.abs(delta).mean()))
+        if name == "clear":
+            if rows[name]["mae"] > .25 or max(abs(lit), abs(leak)) > .25:
+                failures.append("static emission residual")
+        elif lit < 1 or abs(leak) > .8:
+            failures.append(name + " missing indirect light or wall leak")
+        if ref and any(abs(rows[name][k] - ref["receivers"][name][k]) > .4 for k in ("lit", "leak")):
+            failures.append(name + " receiver drift")
+    if any(abs(rows["custom"][k] - rows["standard"][k]) > .25 for k in ("lit", "leak")):
+        failures.append("custom receiver disagrees with standard")
+    report["receivers"] = rows
+
+
 def lifecycle(folder, baseline=None):
     lines, ref, report = load_run(folder, baseline, ["transitions"])
+    bake_checks(folder, lines, report, ref)
+    if lines.count("SHADER_BAKE_OK") != 1 or any("ShaderMaterial capture unavailable" in s for s in lines):
+        raise ValueError("Missing shader bake checks or unexpected material fallback")
     if [s[6:] for s in lines if s.startswith("STATE ")] != STATES:
         raise ValueError("Incomplete lifecycle test")
     def image(k, i=111):

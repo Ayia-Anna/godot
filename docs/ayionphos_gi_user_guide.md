@@ -60,6 +60,14 @@ AyionphosGI 提供实时漫反射间接光和间接反射。这份指南适用�
 
 如果半烘焙灯光缺少反弹贡献，检查灯光是否把 **Bake Mode** 设为 **Disabled**，以及 **Indirect Energy** 是否为零。自发光材质在场景中会先显示出来，半烘焙世界中的材质变化需要重新烘焙才会反映到 Volume 数据。
 
+### 自定义 Shader 的静态烘焙
+
+在 Forward+ 中，把体积内可见的 MeshInstance3D 设为 **GI Mode → Static**，使用 spatial ShaderMaterial，再点击 **Bake**。烘焙器会在 GPU 上执行材质，读取线性 `ALBEDO`、HDR `EMISSION` 和 `ALPHA`。纹理和普通材质 uniform 可直接使用，不要求特定参数名。修改后需要重新烘焙。内置 StandardMaterial3D 和 ORMMaterial3D 沿用原有提取方式。
+
+- 无需为网格展开 UV2。烘焙会临时用 UV2 定位每个三角形，保留原始 UV、顶点色和局部坐标。依赖原始 UV2、实例参数、世界变换、相机、屏幕纹理或时间的效果可能与场景不同。体素位置与朝向仍来自原始网格，顶点位移不会改变遮挡形状。
+- 体素只记录有无覆盖。丢弃的片元和输出透明度低于 0.5 的采样点不写入遮挡、颜色或自发光。半透明透射无法连续表达。若全部采样都被裁掉，Volume 会解除旧数据的关联。
+- GPU 回读会增加烘焙时间。大网格按批采样，细小纹理可能丢失。无法使用 RenderingDevice 时会警告并采用默认灰色、无自发光材质。动态注入仍沿用原有材质路径。
+
 ## 项目设置和 WebGPU 导出
 
 在 **Project Settings → Rendering → Global Illumination → AyionphosGI** 中选择 **Quality** 和 **Debug Mode**。这两个设置作用于渲染器。

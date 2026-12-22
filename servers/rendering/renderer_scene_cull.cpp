@@ -4462,6 +4462,9 @@ bool RendererSceneCull::free(RID p_rid) {
 }
 
 TypedArray<Image> RendererSceneCull::bake_render_uv2(RID p_base, const TypedArray<RID> &p_material_overrides, const Size2i &p_image_size) {
+	// Baking can be requested immediately after setting shader parameters,
+	// before the normal frame update has uploaded material uniform sets.
+	RSG::utilities->update_dirty_resources();
 	return scene_render->bake_render_uv2(p_base, p_material_overrides, p_image_size);
 }
 

@@ -514,6 +514,115 @@ static BakedMatSample _extract_material(const Ref<Material> &p_mat) {
 	return s;
 }
 
+// Give each triangle its own UV2 chart. The original UVs may overlap, repeat,
+// or be absent altogether. Keep vertex attributes for the spatial shader.
+template <typename T>
+static Vector<T> _bake_triangle_stream(const Vector<T> &p_src, int p_vertices, const PackedInt32Array &p_indices, int p_first, int p_count) {
+	const int stride = p_src.size() / p_vertices;
+	ERR_FAIL_COND_V(stride == 0 || p_src.size() % p_vertices != 0, Vector<T>());
+	if (p_indices.is_empty()) {
+		return p_src.slice(p_first * stride, (p_first + p_count) * stride);
+	}
+	Vector<T> dst;
+	dst.resize(p_count * stride);
+	T *out = dst.ptrw();
+	for (int i = 0; i < p_count; i++) {
+		const int vertex = p_indices[p_first + i];
+		ERR_FAIL_INDEX_V(vertex, p_vertices, Vector<T>());
+		memcpy(out + i * stride, p_src.ptr() + vertex * stride, sizeof(T) * stride);
+	}
+	return dst;
+}
+
+struct ShaderBakeAtlas {
+	Ref<Image> albedo;
+	Ref<Image> emission;
+	int first = 0;
+	int end = 0;
+	int columns = 0;
+	int tile = 0;
+
+	Vector2i origin(int p_triangle) const {
+		int index = p_triangle - first;
+		return Vector2i(index % columns, index / columns) * tile;
+	}
+
+	bool render(const Array &p_arrays, uint64_t p_format, RID p_material, int p_first, int p_total) {
+		// Bound readback memory on dense meshes. Leave a gutter for the
+		// material pass's one-pixel conservative wireframe draws.
+		constexpr int max_size = 1024;
+		tile = 128;
+		while (tile > 8 && p_total > (max_size / tile) * (max_size / tile)) {
+			tile /= 2;
+		}
+		first = p_first;
+		columns = MIN(max_size / tile, int(Math::ceil(Math::sqrt(float(p_total - first)))));
+		end = MIN(p_total, first + columns * (max_size / tile));
+		const int count = end - first;
+		Size2i size(columns * tile, ((count + columns - 1) / columns) * tile);
+		const PackedVector3Array vertices = p_arrays[Mesh::ARRAY_VERTEX];
+		const PackedInt32Array indices = p_arrays[Mesh::ARRAY_INDEX];
+		Array arrays;
+		arrays.resize(Mesh::ARRAY_MAX);
+		for (int i = 0; i < Mesh::ARRAY_INDEX; i++) {
+			if (i == Mesh::ARRAY_TEX_UV2 || p_arrays[i].get_type() == Variant::NIL) {
+				continue;
+			}
+			auto copy_stream = [&](auto p_stream) {
+				arrays[i] = _bake_triangle_stream(p_stream, vertices.size(), indices, first * 3, count * 3);
+			};
+			switch (p_arrays[i].get_type()) {
+				case Variant::PACKED_VECTOR3_ARRAY: copy_stream(PackedVector3Array(p_arrays[i])); break;
+				case Variant::PACKED_VECTOR2_ARRAY: copy_stream(PackedVector2Array(p_arrays[i])); break;
+				case Variant::PACKED_COLOR_ARRAY: copy_stream(PackedColorArray(p_arrays[i])); break;
+				case Variant::PACKED_FLOAT32_ARRAY: copy_stream(PackedFloat32Array(p_arrays[i])); break;
+				case Variant::PACKED_INT32_ARRAY: copy_stream(PackedInt32Array(p_arrays[i])); break;
+				case Variant::PACKED_BYTE_ARRAY: copy_stream(PackedByteArray(p_arrays[i])); break;
+				default: return false;
+			}
+		}
+		PackedVector2Array charts;
+		charts.resize(count * 3);
+		for (int t = first; t < end; t++) {
+			Vector2 base = Vector2(origin(t)) + Vector2(1, 1);
+			int i = (t - first) * 3;
+			charts.write[i] = base / Vector2(size);
+			charts.write[i + 1] = (base + Vector2(tile - 2, 0)) / Vector2(size);
+			charts.write[i + 2] = (base + Vector2(0, tile - 2)) / Vector2(size);
+		}
+		arrays[Mesh::ARRAY_TEX_UV2] = charts;
+		Ref<ArrayMesh> mesh;
+		mesh.instantiate();
+		mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, Array(), Dictionary(), p_format & ~(Mesh::ARRAY_FORMAT_INDEX | Mesh::ARRAY_FLAG_COMPRESS_ATTRIBUTES));
+		if (!mesh->get_surface_count()) {
+			return false;
+		}
+		TypedArray<RID> materials;
+		materials.push_back(p_material);
+		TypedArray<Image> images = RS::get_singleton()->bake_render_uv2(mesh->get_rid(), materials, size);
+		if (images.size() < 4) {
+			return false;
+		}
+		albedo = images[0];
+		emission = images[3];
+		return albedo.is_valid() && emission.is_valid() && albedo->get_size() == size && emission->get_size() == size;
+	}
+
+	bool sample(int p_triangle, float p_b, float p_c, Color &r_albedo, Color &r_emission) const {
+		// Stay inside the hypotenuse even for samples exactly on an edge.
+		const int span = tile - 2;
+		int x = CLAMP(int(p_b * span), 0, span - 2);
+		int y = CLAMP(int(p_c * span), 0, span - 2 - x);
+		Vector2i pixel = origin(p_triangle) + Vector2i(x + 1, y + 1);
+		r_albedo = albedo->get_pixelv(pixel);
+		if (r_albedo.a < 0.5f) {
+			return false;
+		}
+		r_emission = emission->get_pixelv(pixel);
+		return true;
+	}
+};
+
 struct BakeVoxel6Face {
 	float albedo[6][3] = {};
 	float weight[6] = {};
@@ -570,6 +679,7 @@ void AyionphosGIVolume::bake(Node *p_from_node) {
 
 		// Sparse hash map from linear voxel index -> 6-face accumulated surface properties
 		HashMap<uint32_t, BakeVoxel6Face> surface_map;
+		bool clipped_shader_samples = false;
 		LocalVector<float> sdf_grid;
 		sdf_grid.resize(total_voxels);
 		for (uint32_t i = 0; i < total_voxels; i++) {
@@ -632,6 +742,9 @@ void AyionphosGIVolume::bake(Node *p_from_node) {
 				bool has_uvs = uvs.size() == verts.size();
 				bool has_indices = !indices.is_empty();
 				int tri_count = has_indices ? (indices.size() / 3) : (verts.size() / 3);
+				Ref<ShaderMaterial> shader = mat;
+				bool use_shader = shader.is_valid() && shader->get_shader().is_valid() && shader->get_shader_mode() == Shader::MODE_SPATIAL;
+				ShaderBakeAtlas atlas;
 
 				for (int t = 0; t < tri_count; t++) {
 					int i0 = has_indices ? indices[t * 3 + 0] : (t * 3 + 0);
@@ -661,6 +774,13 @@ void AyionphosGIVolume::bake(Node *p_from_node) {
 					}
 					geo_n.normalize();
 
+					if (use_shader && t >= atlas.end) {
+						if (!RS::get_singleton()->get_rendering_device() || !atlas.render(arrays, pm.mesh->surface_get_format(s), shader->get_rid(), t, tri_count)) {
+							WARN_PRINT("AyionphosGIVolume: ShaderMaterial capture unavailable, using default material.");
+							use_shader = false;
+						}
+					}
+
 					Vector3 n0 = has_normals ? normal_basis.xform(norms[i0]).normalized() : geo_n;
 					Vector3 n1 = has_normals ? normal_basis.xform(norms[i1]).normalized() : geo_n;
 					Vector3 n2 = has_normals ? normal_basis.xform(norms[i2]).normalized() : geo_n;
@@ -688,9 +808,17 @@ void AyionphosGIVolume::bake(Node *p_from_node) {
 									n = geo_n;
 								}
 
-								Vector2 uv = uv0 * bu + uv1 * bv + uv2 * bw;
-								Color alb = ms->sample_albedo(uv);
-								Color em = ms->sample_emission(uv);
+								Color alb, em;
+								if (use_shader) {
+									if (!atlas.sample(t, bv, bw, alb, em)) {
+										clipped_shader_samples = true;
+										continue;
+									}
+								} else {
+									Vector2 uv = uv0 * bu + uv1 * bv + uv2 * bw;
+									alb = ms->sample_albedo(uv);
+									em = ms->sample_emission(uv);
+								}
 								bool has_em = (em.r > 1e-4f || em.g > 1e-4f || em.b > 1e-4f);
 
 								uint32_t lin = uint32_t((vz * gy + vy) * gx + vx);
@@ -731,7 +859,12 @@ void AyionphosGIVolume::bake(Node *p_from_node) {
 		}
 
 		if (surface_map.is_empty()) {
-			WARN_PRINT("AyionphosGIVolume: No GI_MODE_STATIC meshes found inside volume bounds.");
+			if (clipped_shader_samples) {
+				// A fully transparent rebake must not keep the old opaque volume.
+				set_data(Ref<AyionphosGIData>());
+			} else {
+				WARN_PRINT("AyionphosGIVolume: No GI_MODE_STATIC meshes found inside volume bounds.");
+			}
 			break;
 		}
 
