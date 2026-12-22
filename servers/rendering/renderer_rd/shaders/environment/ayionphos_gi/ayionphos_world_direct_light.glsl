@@ -191,26 +191,24 @@ float trace_sdf_shadow(vec3 p_origin_scaled, vec3 p_dir_scaled, float p_max_dist
 
 
 // O(1) World Radiance Cache lookup for true infinite multi-bounce GI across ALL 3 cascades!
+vec3 sample_rc_tap(uint p_pool_idx, vec3 dir) {
+	vec2 uv = ay_rc_probe_oct_border_uv(p_pool_idx, dir);
+	vec4 rc_val = textureLod(sampler2D(rc_radiance_atlas, linear_sampler), uv, 0.0);
+	float sky_vis = clamp(rc_val.a, 0.0, 1.0);
+	vec3 sky_contrib = (sky_vis > 0.001) ? (sample_world_sky(dir) * sky_vis) : vec3(0.0);
+	return (rc_val.rgb + sky_contrib);
+}
+
 vec3 sample_rc_hemisphere_bounce(uint p_pool_idx, vec3 p_normal) {
 	vec3 t1 = (abs(p_normal.y) < 0.9) ? normalize(cross(p_normal, vec3(0.0, 1.0, 0.0))) : vec3(1.0, 0.0, 0.0);
 	vec3 t2 = cross(p_normal, t1);
 
-	vec3 dirs[5] = vec3[](
-			p_normal,
-			normalize(p_normal + t1 * 0.75),
-			normalize(p_normal - t1 * 0.75),
-			normalize(p_normal + t2 * 0.75),
-			normalize(p_normal - t2 * 0.75));
-	const float weights[5] = float[](0.28, 0.18, 0.18, 0.18, 0.18);
-
-	vec3 irr = vec3(0.0);
-	for (int s = 0; s < 5; s++) {
-		vec2 uv = ay_rc_probe_oct_border_uv(p_pool_idx, dirs[s]);
-		vec4 rc_val = textureLod(sampler2D(rc_radiance_atlas, linear_sampler), uv, 0.0);
-		float sky_vis = clamp(rc_val.a, 0.0, 1.0);
-		vec3 sky_contrib = (sky_vis > 0.001) ? (sample_world_sky(dirs[s]) * sky_vis) : vec3(0.0);
-		irr += (rc_val.rgb + sky_contrib) * weights[s];
-	}
+	// Fixed taps keep the basis and weights in registers on drivers that leave indexed loops intact.
+	vec3 irr = sample_rc_tap(p_pool_idx, p_normal) * 0.28;
+	irr += sample_rc_tap(p_pool_idx, normalize(p_normal + t1 * 0.75)) * 0.18;
+	irr += sample_rc_tap(p_pool_idx, normalize(p_normal - t1 * 0.75)) * 0.18;
+	irr += sample_rc_tap(p_pool_idx, normalize(p_normal + t2 * 0.75)) * 0.18;
+	irr += sample_rc_tap(p_pool_idx, normalize(p_normal - t2 * 0.75)) * 0.18;
 	return ay_clamp_firefly(irr, 16.0);
 }
 
@@ -236,9 +234,6 @@ vec3 sample_rc_trilinear_bounce(vec3 p_world_pos, vec3 p_face_normal) {
 			for (int dy = 0; dy < 2; dy++) {
 				for (int dx = 0; dx < 2; dx++) {
 					ivec3 wc = base_cell + ivec3(dx, dy, dz);
-					if (!ay_rc_world_cell_in_clipmap(rc, c, wc)) {
-						continue;
-					}
 					uint raw = rc_indirection.pool_idx[ay_rc_toroidal_cell_index(c, wc)];
 					if (!ay_rc_is_probe_ready(raw)) {
 						continue;
@@ -251,6 +246,10 @@ vec3 sample_rc_trilinear_bounce(vec3 p_world_pos, vec3 p_face_normal) {
 					vec3 rc_pos = ay_rc_cell_world_pos(rc, c, wc);
 					vec3 d = rc_pos - p_world_pos;
 					float side_w = smoothstep(-0.02, sp * 0.20, dot(d, p_face_normal));
+					// Only coarser levels use the unweighted fallback.
+					if (c == 0u && tw * side_w <= 1e-4) {
+						continue;
+					}
 					float vis_w = 1.0;
 					vec3 mid_p = mix(p_world_pos, rc_pos, 0.5);
 					vec3 mid_g = (vec3(mid_p.x, mid_p.y * wdata.y_mult, mid_p.z) - wdata.cascade_offset_tocell[0].xyz) * wdata.cascade_offset_tocell[0].w;
