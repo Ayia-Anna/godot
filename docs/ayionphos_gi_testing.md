@@ -106,3 +106,19 @@ perf 在各组之间轮换起点，连跑三轮，每项先执行 96 帧，再�
 3. **桌面诊断验证（`--diag`）**：
    - `dynamic` 与 `history` 共 3,734 条 `AY_*` 统计全部满足 `conserved=1`（0 条违规）。
    - `L_MainRoom` `room-wide-hybrid` 实测 `AY_GI_PROFILE` 揭示 `live_relight`（`0.54–1.28 ms`）+ `baked_relight`（`0.32 ms`）为头号 GPU 热点，`AY_RC_STATS_RAYS` 实测 Hybrid RC 中 Baked 覆写 Live 占比为 **27.3%–28.6%**，`AY_DYN_STATS` 准确记录单次提交 `442,376 B`。
+
+## 8. 阶段 2 降低重复工作验收记录（2026-12-22）
+
+按路线图将两项优化分别实现并独立计量（RTX 3080 Ti，Vulkan Forward+，960×540）：
+
+1. **阶段 2A · Hybrid RC 方向分流与未命中回退**：
+   - `ayionphos_radiance_cache.glsl` 改为 Baked 优先追踪、写出每探针 64-bit 命中掩码（`hybrid_mask_buf`）并按探针到体积 AABB 距离剔除，Live（`MODE_TRACE_LIVE_HYBRID`）跳过已命中方向并统一更新探针元数据。
+   - 对照阶段 1 运行 `history --diag`：**PASS（0 漂移，0 条守恒违规）**。`L_MainRoom` Hybrid RC 中 `hybrid_overwrote_live` 由 `5,167 / 21,312`（首帧 24.24%）与 `579–748 / 2,688`（稳态 21.5%–27.8%）降至 **0（0.00%）**，Live RC 射线量同步减少 ~25%–31%。
+2. **阶段 2B · 刚体局部表面缓存 + 12³ 脏砖重放 + `AYDP` 批量区间上传**：
+   - `AyionphosGIVolume::inject_dynamic_meshes` 按 `(mesh_id, surface, step_bucket)` 缓存局部保守采样点（纯平移/旋转零三角形提取，静止帧零重投影、零上传；支持 `Mesh.changed` 失效与 `--ay-dyn-full` 回退），按 12×12×12 脏砖维护成员并确定性重放重叠实例，合并连续脏区间上传。
+   - 画质对照：`dynamic`（对照阶段 1 全量基线）、`lifecycle`（含负非均匀缩放、重叠顺序无关、部分删除、清空）、`lab`、`room`、`wide` 全部 **PASS**。
+   - 性能与带宽实测（配对阶段 1 参考 `aygi_p1` vs 阶段 2 `aygi`）：
+     - `lab-inject1-hybrid`：`inject_us50` `452.0 → 72.0 µs`（**6.3×**），`inject_us95` `581.0 → 92.0 µs`（优于第 8.2 节目标 ≤ 200 / 350 µs）；
+     - `lab-inject10-hybrid`：`inject_us50` `1,910.5 → 467.0 µs`（**4.1×**），`frame_ms50` `2.521 → 1.911 ms`；
+     - `lab-inject50-hybrid`：`inject_us50` `8,784.5 → 2,201.0 µs`（**4.0×**），`frame_ms50` `9.584 → 2.806 ms`（**3.4×**）；
+     - `AY_DYN_STATS` 增量更新上传量由 `442,376 B` 降至 **`17,160 B`（−96.1%）**，静止/重复提交为 **0 B**。

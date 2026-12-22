@@ -81,6 +81,7 @@ void AyionphosGIRadianceCache::State::free_data() {
 	_rc_free_rid(probe_meta_buf);
 	_rc_free_rid(update_queue_buf);
 	_rc_free_rid(indirect_buf);
+	_rc_free_rid(hybrid_mask_buf);
 	_rc_free_rid(radiance_atlas);
 	_rc_free_rid(depth_atlas);
 	_rc_free_rid(trace_scratch_tex);
@@ -113,6 +114,7 @@ void AyionphosGIRadianceCache::_ensure_initialized() {
 	modes.push_back("\n#define MODE_COMMIT_BORDER\n");
 	modes.push_back("\n#define MODE_TRACE_BAKED\n");
 	modes.push_back("\n#define MODE_TRACE_BAKED_HYBRID\n");
+	modes.push_back("\n#define MODE_TRACE_AND_FILTER\n#define MODE_TRACE_LIVE_HYBRID\n");
 	String defines;
 #ifdef DEBUG_ENABLED
 	if (enable_ray_stats) {
@@ -182,6 +184,7 @@ void AyionphosGIRadianceCache::ensure_state(State &r_state) {
 	r_state.probe_meta_buf = RD::get_singleton()->storage_buffer_create(POOL_SIZE * sizeof(ProbeMetaGPU));
 	r_state.update_queue_buf = RD::get_singleton()->storage_buffer_create((4u + MAX_UPDATES_PER_FRAME) * sizeof(uint32_t));
 	r_state.indirect_buf = RD::get_singleton()->storage_buffer_create(4u * sizeof(uint32_t), Vector<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+	r_state.hybrid_mask_buf = RD::get_singleton()->storage_buffer_create(MAX_UPDATES_PER_FRAME * 4u * sizeof(uint32_t));
 
 	r_state.radiance_atlas = _rc_create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, ATLAS_GRID * BORDER_RES, ATLAS_GRID * BORDER_RES);
 	r_state.depth_atlas = _rc_create_tex_2d(RD::DATA_FORMAT_R32_SFLOAT, ATLAS_GRID * PROBE_RES, ATLAS_GRID * PROBE_RES);
@@ -314,51 +317,8 @@ void AyionphosGIRadianceCache::update_cache(
 		RD::get_singleton()->compute_list_add_barrier(r_cl);
 	}
 
-	// Stage 4A: Trace 8x8 Rays against Tier 1 Live Clipmap (LIVE or HYBRID)
-	if (has_live) {
-#ifdef DEBUG_ENABLED
-		_rc_profile_stage(r_cl, p_profile_stages, "AyionphosGI RC Trace Live");
-#endif
-		RID s = shader.version_get_shader(shader_version, MODE_TRACE_AND_FILTER);
-		LocalVector<RD::Uniform> u0;
-		_rc_add_uniform(u0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, r_state.ubo);
-		_rc_add_uniform(u0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 1, p_world_trace_ubo);
-		_rc_add_uniform(u0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, r_state.probe_meta_buf);
-		_rc_add_uniform(u0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, r_state.update_queue_buf);
-		_rc_add_uniform(u0, RD::UNIFORM_TYPE_TEXTURE, 4, r_state.radiance_atlas);
-		_rc_add_uniform(u0, RD::UNIFORM_TYPE_SAMPLER, 5, p_linear_sampler);
-		_rc_add_uniform(u0, RD::UNIFORM_TYPE_IMAGE, 6, r_state.trace_scratch_tex);
-		_rc_add_uniform(u0, RD::UNIFORM_TYPE_IMAGE, 7, r_state.depth_atlas);
-		_rc_add_uniform(u0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, r_state.indirection_buf);
-		_rc_add_uniform(u0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 9, p_frame_ubo);
-		_rc_add_uniform(u0, RD::UNIFORM_TYPE_TEXTURE, 10, p_depth_tex);
-		_rc_add_uniform(u0, RD::UNIFORM_TYPE_TEXTURE, 11, p_normal_roughness_tex);
-		_rc_add_uniform(u0, RD::UNIFORM_TYPE_SAMPLER, 12, p_point_sampler);
-
-		uint32_t cascade_count = MIN(uint32_t(p_live_world->cascades.size()), AyionphosGIWorldLive::MAX_CASCADES);
-		LocalVector<RD::Uniform> u1;
-		for (uint32_t c = 0; c < AyionphosGIWorldLive::MAX_CASCADES; c++) {
-			uint32_t src = MIN(c, cascade_count - 1);
-			_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, c, p_live_world->cascades[src].sdf_tex);
-			_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 3u + c, p_live_world->cascades[src].light_tex);
-			_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 6u + c, p_live_world->cascades[src].light_aniso_0_tex);
-			_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 9u + c, p_live_world->cascades[src].light_aniso_1_tex);
-		}
-
-		RD::get_singleton()->compute_list_bind_compute_pipeline(r_cl, pipelines[MODE_TRACE_AND_FILTER]);
-		RD::get_singleton()->compute_list_bind_uniform_set(r_cl, usc->get_cache_vec(s, 0, u0), 0);
-		RD::get_singleton()->compute_list_bind_uniform_set(r_cl, usc->get_cache_vec(s, 1, u1), 1);
-#ifdef DEBUG_ENABLED
-		if (enable_ray_stats && r_state.rc_stats_buf.is_valid()) {
-			RD::Uniform stats(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, { r_state.rc_stats_buf });
-			RD::get_singleton()->compute_list_bind_uniform_set(r_cl, usc->get_cache(s, 2, stats), 2);
-		}
-#endif
-		RD::get_singleton()->compute_list_dispatch_indirect(r_cl, r_state.indirect_buf, 0);
-		RD::get_singleton()->compute_list_add_barrier(r_cl);
-	}
-
-	// Stage 4B: Trace 8x8 Rays against Tier 2 Sparse Baked Bricks (SEMI_BAKED full pass, or HYBRID interior hit override)
+	// Stage 4A: Trace 8x8 Rays against Tier 2 Sparse Baked Bricks FIRST in HYBRID (and sole pass in SEMI_BAKED).
+	// In HYBRID, Baked writes crisp interior hits and records a 64-bit hit mask per probe so Live skips already-resolved directions!
 	if (has_baked) {
 #ifdef DEBUG_ENABLED
 		_rc_profile_stage(r_cl, p_profile_stages, "AyionphosGI RC Trace Baked");
@@ -380,6 +340,9 @@ void AyionphosGIRadianceCache::update_cache(
 		_rc_add_uniform(u0, RD::UNIFORM_TYPE_TEXTURE, 11, p_depth_tex);
 		_rc_add_uniform(u0, RD::UNIFORM_TYPE_TEXTURE, 12, p_normal_roughness_tex);
 		_rc_add_uniform(u0, RD::UNIFORM_TYPE_SAMPLER, 13, p_point_sampler);
+		if (has_live) {
+			_rc_add_uniform(u0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 14, r_state.hybrid_mask_buf);
+		}
 
 		LocalVector<RD::Uniform> u1;
 		_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 0, p_baked_vol->coarse_sdf_tex);
@@ -389,6 +352,54 @@ void AyionphosGIRadianceCache::update_cache(
 		_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 4, p_baked_vol->aniso1_atlas_tex);
 
 		RD::get_singleton()->compute_list_bind_compute_pipeline(r_cl, pipelines[trace_mode]);
+		RD::get_singleton()->compute_list_bind_uniform_set(r_cl, usc->get_cache_vec(s, 0, u0), 0);
+		RD::get_singleton()->compute_list_bind_uniform_set(r_cl, usc->get_cache_vec(s, 1, u1), 1);
+#ifdef DEBUG_ENABLED
+		if (enable_ray_stats && r_state.rc_stats_buf.is_valid()) {
+			RD::Uniform stats(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, { r_state.rc_stats_buf });
+			RD::get_singleton()->compute_list_bind_uniform_set(r_cl, usc->get_cache(s, 2, stats), 2);
+		}
+#endif
+		RD::get_singleton()->compute_list_dispatch_indirect(r_cl, r_state.indirect_buf, 0);
+		RD::get_singleton()->compute_list_add_barrier(r_cl);
+	}
+
+	// Stage 4B: Trace 8x8 Rays against Tier 1 Live Clipmap (LIVE full pass, or HYBRID unresolved-directions fallback)
+	if (has_live) {
+#ifdef DEBUG_ENABLED
+		_rc_profile_stage(r_cl, p_profile_stages, "AyionphosGI RC Trace Live");
+#endif
+		Mode live_mode = has_baked ? MODE_TRACE_LIVE_HYBRID : MODE_TRACE_AND_FILTER;
+		RID s = shader.version_get_shader(shader_version, live_mode);
+		LocalVector<RD::Uniform> u0;
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, r_state.ubo);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 1, p_world_trace_ubo);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, r_state.probe_meta_buf);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, r_state.update_queue_buf);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_TEXTURE, 4, r_state.radiance_atlas);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_SAMPLER, 5, p_linear_sampler);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_IMAGE, 6, r_state.trace_scratch_tex);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_IMAGE, 7, r_state.depth_atlas);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, r_state.indirection_buf);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 9, p_frame_ubo);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_TEXTURE, 10, p_depth_tex);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_TEXTURE, 11, p_normal_roughness_tex);
+		_rc_add_uniform(u0, RD::UNIFORM_TYPE_SAMPLER, 12, p_point_sampler);
+		if (has_baked) {
+			_rc_add_uniform(u0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 13, r_state.hybrid_mask_buf);
+		}
+
+		uint32_t cascade_count = MIN(uint32_t(p_live_world->cascades.size()), AyionphosGIWorldLive::MAX_CASCADES);
+		LocalVector<RD::Uniform> u1;
+		for (uint32_t c = 0; c < AyionphosGIWorldLive::MAX_CASCADES; c++) {
+			uint32_t src = MIN(c, cascade_count - 1);
+			_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, c, p_live_world->cascades[src].sdf_tex);
+			_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 3u + c, p_live_world->cascades[src].light_tex);
+			_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 6u + c, p_live_world->cascades[src].light_aniso_0_tex);
+			_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 9u + c, p_live_world->cascades[src].light_aniso_1_tex);
+		}
+
+		RD::get_singleton()->compute_list_bind_compute_pipeline(r_cl, pipelines[live_mode]);
 		RD::get_singleton()->compute_list_bind_uniform_set(r_cl, usc->get_cache_vec(s, 0, u0), 0);
 		RD::get_singleton()->compute_list_bind_uniform_set(r_cl, usc->get_cache_vec(s, 1, u1), 1);
 #ifdef DEBUG_ENABLED

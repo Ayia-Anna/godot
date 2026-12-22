@@ -107,9 +107,15 @@ private:
 		Transform3D local_xform;
 	};
 
+	struct DynamicGridState;
+	DynamicGridState *dynamic_state = nullptr;
+
 	void _find_meshes(Node *p_at_node, const AABB &p_bounds, List<PlotMesh> &r_plot_meshes);
 	void _sync_data_to_server();
 	void _on_data_changed();
+	void _on_dynamic_mesh_changed(ObjectID p_mesh_id);
+	void _clear_dynamic_state();
+	void _inject_dynamic_meshes_full(const TypedArray<MeshInstance3D> &p_meshes);
 	void _update_server_state();
 
 protected:

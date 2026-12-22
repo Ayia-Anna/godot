@@ -267,6 +267,12 @@ rc_indirection;
 layout(set = 0, binding = 10) uniform texture2D depth_buffer;
 layout(set = 0, binding = 11) uniform texture2D normal_roughness_buffer;
 layout(set = 0, binding = 12) uniform sampler point_sampler;
+#ifdef MODE_TRACE_LIVE_HYBRID
+layout(set = 0, binding = 13, std430) restrict readonly buffer RCHybridMaskBuf {
+	uvec4 masks[];
+}
+rc_hybrid_mask;
+#endif
 
 // Set 1: 3 Live Clipmap Cascades (12 sampled textures -> total 15 <= 16 WebGPU Core minimum)
 layout(set = 1, binding = 0) uniform texture3D sdf_cascade_0;
@@ -406,6 +412,19 @@ void main() {
 		}
 	}
 
+#ifdef MODE_TRACE_LIVE_HYBRID
+	uvec4 hmask = active_probe ? rc_hybrid_mask.masks[queue_idx] : uvec4(0u);
+	if (lid == 0u) {
+		shared_reset_history = hmask.z;
+		shared_final_probe_pos = cur_probe_pos;
+		if (active_probe && hmask.w != 0u) {
+			vec3 pushed = push_probe_out_of_wall(base_probe_pos, spacing * 0.45);
+			rc_meta.meta[pool_idx].world_offset = vec4(pushed - base_probe_pos, 0.0);
+			shared_final_probe_pos = pushed;
+		}
+	}
+	barrier();
+#else
 	// UE 5.9 LumenRadianceCache.usf (L158-246) OFFSET_USING_GBUFFER:
 	// Pull probes that landed behind a roof/wall onto the camera-visible indoor side using scalar shared atomics (WebGPU-safe).
 	// All barrier() calls stay in top-level uniform control flow for strict WGSL uniformity analysis.
@@ -479,6 +498,7 @@ void main() {
 		}
 	}
 	barrier();
+#endif
 
 	if (!active_probe) {
 		return;
@@ -488,6 +508,12 @@ void main() {
 		trace_count = 0u;
 	}
 	vec3 probe_world_pos = shared_final_probe_pos;
+
+#ifdef MODE_TRACE_LIVE_HYBRID
+	uint dir_word = (lid < 32u) ? hmask.x : hmask.y;
+	bool already_resolved = (dir_word & (1u << (lid & 31u))) != 0u;
+	if (!already_resolved) {
+#endif
 
 	// Deterministic texel centers (matches UE 5.9 LumenRadianceCache.usf JITTER_TRACE_DIRECTION=0).
 	// Temporal direction jitter on amortized world probes creates low-frequency breathing across window/wall edges.
@@ -604,6 +630,9 @@ void main() {
 	// Write parallax hit distance directly into rc_depth_atlas (no read/write hazard here)
 	ivec2 depth_probe = ay_rc_pool_to_atlas_xy(pool_idx);
 	imageStore(dst_depth_atlas, depth_probe * int(AY_RC_PROBE_RES) + tid, vec4(hit_dist, 0.0, 0.0, 0.0));
+#ifdef MODE_TRACE_LIVE_HYBRID
+	}
+#endif
 
 	if (tid.x == 0 && tid.y == 0) {
 		rc_meta.meta[pool_idx].state.y = rc.frame_index;
@@ -709,6 +738,12 @@ brick_indirection;
 layout(set = 0, binding = 11) uniform texture2D depth_buffer;
 layout(set = 0, binding = 12) uniform texture2D normal_roughness_buffer;
 layout(set = 0, binding = 13) uniform sampler point_sampler;
+#ifdef MODE_TRACE_BAKED_HYBRID
+layout(set = 0, binding = 14, std430) restrict writeonly buffer RCHybridMaskBuf {
+	uvec4 masks[];
+}
+rc_hybrid_mask;
+#endif
 
 layout(set = 1, binding = 0) uniform texture3D baked_coarse_sdf;
 layout(set = 1, binding = 1) uniform texture3D baked_sdf_atlas;
@@ -781,6 +816,11 @@ shared uint shared_off_w;
 shared uint shared_probe_hidden;
 shared uint shared_reset_history;
 shared vec3 shared_final_probe_pos;
+#ifdef MODE_TRACE_BAKED_HYBRID
+shared uint shared_hit_mask_lo;
+shared uint shared_hit_mask_hi;
+shared uint shared_needs_live_push;
+#endif
 
 void main() {
 	uint queue_idx = gl_WorkGroupID.x;
@@ -808,15 +848,6 @@ void main() {
 		}
 	}
 
-#ifdef MODE_TRACE_BAKED_HYBRID
-	if (!active_probe) {
-		return;
-	}
-	// In hybrid mode, MODE_TRACE_AND_FILTER already computed world_offset and incremented trace_count by 1
-	uint prev_trace_count = (trace_count > 0u) ? (trace_count - 1u) : 0u;
-	vec3 probe_world_pos = ay_rc_cell_world_pos(rc, clipmap, world_cell) + rc_meta.meta[pool_idx].world_offset.xyz;
-	vec3 local_origin = (vol.world_to_volume * vec4(probe_world_pos, 1.0)).xyz;
-#else
 	uint prev_trace_count = trace_count;
 	vec3 base_probe_pos = active_probe ? ay_rc_cell_world_pos(rc, clipmap, world_cell) : vec3(0.0);
 	vec4 prev_offset = active_probe ? rc_meta.meta[pool_idx].world_offset : vec4(0.0);
@@ -830,6 +861,11 @@ void main() {
 		shared_probe_hidden = 0u;
 		shared_reset_history = 0u;
 		shared_final_probe_pos = cur_probe_pos;
+#ifdef MODE_TRACE_BAKED_HYBRID
+		shared_hit_mask_lo = 0u;
+		shared_hit_mask_hi = 0u;
+		shared_needs_live_push = 0u;
+#endif
 	}
 	barrier();
 
@@ -884,19 +920,23 @@ void main() {
 			}
 		} else if (prev_offset.w < 0.5) {
 			vec3 base_local = (vol.world_to_volume * vec4(base_probe_pos, 1.0)).xyz;
-			vec3 pushed_local = push_probe_out_of_baked_wall(base_local, spacing * 0.45);
-			vec3 pushed_world = (vol.volume_to_world * vec4(pushed_local, 1.0)).xyz;
-			rc_meta.meta[pool_idx].world_offset = vec4(pushed_world - base_probe_pos, 0.0);
-			shared_final_probe_pos = pushed_world;
+			bool inside_baked = all(greaterThanEqual(base_local, vol.local_min_voxel.xyz)) && all(lessThan(base_local, vol.local_max_inv_voxel.xyz));
+			if (inside_baked) {
+				vec3 pushed_local = push_probe_out_of_baked_wall(base_local, spacing * 0.45);
+				vec3 pushed_world = (vol.volume_to_world * vec4(pushed_local, 1.0)).xyz;
+				rc_meta.meta[pool_idx].world_offset = vec4(pushed_world - base_probe_pos, 0.0);
+				shared_final_probe_pos = pushed_world;
+			} else {
+				shared_final_probe_pos = base_probe_pos;
+#ifdef MODE_TRACE_BAKED_HYBRID
+				shared_needs_live_push = 1u;
+#endif
+			}
 		} else {
 			shared_final_probe_pos = cur_probe_pos;
 		}
 	}
 	barrier();
-
-	if (!active_probe) {
-		return;
-	}
 
 	if (shared_reset_history != 0u) {
 		prev_trace_count = 0u;
@@ -904,6 +944,18 @@ void main() {
 	}
 	vec3 probe_world_pos = shared_final_probe_pos;
 	vec3 local_origin = (vol.world_to_volume * vec4(probe_world_pos, 1.0)).xyz;
+
+	bool probe_can_hit_baked = active_probe;
+#ifdef MODE_TRACE_BAKED_HYBRID
+	if (probe_can_hit_baked) {
+		vec3 closest_local = clamp(local_origin, vol.local_min_voxel.xyz, vol.local_max_inv_voxel.xyz);
+		probe_can_hit_baked = dot(local_origin - closest_local, local_origin - closest_local) < (64.0 * 64.0);
+	}
+	if (probe_can_hit_baked) {
+#else
+	if (!active_probe) {
+		return;
+	}
 #endif
 
 	vec2 oct_uv = (vec2(tid) + 0.5) / float(AY_RC_PROBE_RES);
@@ -993,9 +1045,6 @@ void main() {
 		atomicAdd(rc_stats.values[2], 1u);
 		if (b_hit) {
 			atomicAdd(rc_stats.values[3], 1u);
-#ifdef MODE_TRACE_BAKED_HYBRID
-			atomicAdd(rc_stats.values[4], 1u);
-#endif
 		} else {
 #ifndef MODE_TRACE_BAKED_HYBRID
 			atomicAdd(rc_stats.values[5], 1u);
@@ -1005,12 +1054,34 @@ void main() {
 #endif
 
 #ifdef MODE_TRACE_BAKED_HYBRID
-	// Only override Tier 1 scratch result when Tier 2 Baked Bricks got a crisp interior hit!
-	if (!b_hit) {
-		return;
+	if (b_hit) {
+		if (lid < 32u) {
+			atomicOr(shared_hit_mask_lo, 1u << lid);
+		} else {
+			atomicOr(shared_hit_mask_hi, 1u << (lid - 32u));
+		}
+		vec3 new_rad = ay_clamp_firefly(sample_baked_rc_radiance(hit_bid, hit_gpos, hit_bcell, local_dir), 24.0);
+		float hit_dist = clamp(hit_t, spacing * 0.25, 64.0);
+		vec4 out_val = vec4(new_rad, 0.0);
+		if (prev_trace_count > 0u) {
+			ivec2 probe_xy = ay_rc_pool_to_atlas_xy(pool_idx);
+			vec2 prev_uv = (vec2(probe_xy * int(AY_RC_BORDER_RES) + ivec2(1) + tid) + 0.5) * (1.0 / float(AY_RC_ATLAS_GRID * AY_RC_BORDER_RES));
+			vec4 prev_val = textureLod(sampler2D(rc_radiance_atlas_prev, linear_sampler), prev_uv, 0.0);
+			prev_val.rgb *= rc.prev_exposure_to_current;
+			float alpha = (prev_trace_count < 4u) ? (1.0 / float(prev_trace_count + 1u)) : 0.20;
+			out_val = mix(prev_val, out_val, alpha);
+		}
+		ivec2 scratch_probe = ivec2(int(queue_idx & 63u), int(queue_idx >> 6u));
+		imageStore(dst_scratch_radiance, scratch_probe * int(AY_RC_PROBE_RES) + tid, out_val);
+		ivec2 depth_probe = ay_rc_pool_to_atlas_xy(pool_idx);
+		imageStore(dst_depth_atlas, depth_probe * int(AY_RC_PROBE_RES) + tid, vec4(hit_dist, 0.0, 0.0, 0.0));
 	}
-#endif
-
+	}
+	barrier();
+	if (active_probe && lid == 0u) {
+		rc_hybrid_mask.masks[queue_idx] = uvec4(shared_hit_mask_lo, shared_hit_mask_hi, shared_reset_history, shared_needs_live_push);
+	}
+#else
 	vec3 new_rad = b_hit ? ay_clamp_firefly(sample_baked_rc_radiance(hit_bid, hit_gpos, hit_bcell, local_dir), 24.0) : vec3(0.0);
 	float new_sky_vis = b_hit ? 0.0 : 1.0;
 	float hit_dist = b_hit ? clamp(hit_t, spacing * 0.25, 64.0) : 64.0;
@@ -1031,7 +1102,6 @@ void main() {
 	ivec2 depth_probe = ay_rc_pool_to_atlas_xy(pool_idx);
 	imageStore(dst_depth_atlas, depth_probe * int(AY_RC_PROBE_RES) + tid, vec4(hit_dist, 0.0, 0.0, 0.0));
 
-#ifndef MODE_TRACE_BAKED_HYBRID
 	if (tid.x == 0 && tid.y == 0) {
 		rc_meta.meta[pool_idx].state.y = rc.frame_index;
 		rc_meta.meta[pool_idx].state.z = min(trace_count + 1u, 1024u);

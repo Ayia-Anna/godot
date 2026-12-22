@@ -63,6 +63,7 @@ public:
 		MODE_COMMIT_BORDER,
 		MODE_TRACE_BAKED,
 		MODE_TRACE_BAKED_HYBRID,
+		MODE_TRACE_LIVE_HYBRID,
 		MODE_MAX,
 	};
 
@@ -88,6 +89,7 @@ public:
 		RID probe_meta_buf;
 		RID update_queue_buf;
 		RID indirect_buf;
+		RID hybrid_mask_buf; // MAX_UPDATES_PER_FRAME x uvec4 (64-bit Baked hit mask + reset/push flags for Hybrid RC)
 		RID radiance_atlas; // 640x640 RGBA16F (64x64 probes x 10x10 bordered oct)
 		RID depth_atlas; // 512x512 R32F (64x64 probes x 8x8 parallax hit dist)
 		RID trace_scratch_tex; // 512x64 RGBA16F (512 updated probes x 8x8 interior)

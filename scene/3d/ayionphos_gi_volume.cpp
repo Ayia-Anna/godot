@@ -36,6 +36,7 @@
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
+#include "core/templates/hash_set.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/multimesh_instance_3d.h"
 #include "scene/resources/material.h"
@@ -45,6 +46,9 @@
 
 #include <cmath>
 #include <cstring>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 
 // ============================================================================
 // Compression & Encoding Helpers
@@ -947,6 +951,7 @@ void AyionphosGIVolume::bake(Node *p_from_node) {
 }
 
 void AyionphosGIVolume::_sync_data_to_server() {
+	_clear_dynamic_state();
 	if (!volume_rid.is_valid() || !RS::get_singleton()) {
 		return;
 	}
@@ -993,11 +998,236 @@ void AyionphosGIVolume::_update_server_state() {
 	RS::get_singleton()->ayionphos_gi_volume_set_enabled(volume_rid, active);
 }
 
-// Replace the entire transient layer. Meshes can be low-poly GI proxies, independent
-// of camera visibility. The two header words bound the occupied cells for ray culling.
-void AyionphosGIVolume::inject_dynamic_meshes(const TypedArray<MeshInstance3D> &p_meshes) {
-	ERR_FAIL_COND(!is_inside_tree() || !volume_rid.is_valid() || data.is_null() || !data->is_valid_data());
-	constexpr int dim = 48;
+// ============================================================================
+// Dynamic Rigid-Body Surface Cache + 12x12x12 Dirty-Brick Replay + Batched Upload
+// ============================================================================
+
+namespace {
+
+constexpr int DYN_DIM = 48;
+constexpr int DYN_BRICK_DIM = 4;
+constexpr int DYN_BRICKS_AXIS = DYN_DIM / DYN_BRICK_DIM; // 12
+constexpr int DYN_TOTAL_BRICKS = DYN_BRICKS_AXIS * DYN_BRICKS_AXIS * DYN_BRICKS_AXIS; // 1728
+constexpr int DYN_TOTAL_CELLS = DYN_DIM * DYN_DIM * DYN_DIM; // 110592
+constexpr uint32_t DYN_PATCH_MAGIC = 0x41594450u; // "AYDP"
+
+struct DynSurfaceCacheKey {
+	ObjectID mesh_id;
+	int surface = 0;
+	int step_bucket = 0;
+
+	bool operator==(const DynSurfaceCacheKey &p_other) const {
+		return mesh_id == p_other.mesh_id && surface == p_other.surface && step_bucket == p_other.step_bucket;
+	}
+};
+
+struct DynSurfaceCacheKeyHasher {
+	static uint32_t hash(const DynSurfaceCacheKey &p_key) {
+		uint64_t h = uint64_t(p_key.mesh_id) * 0x9e3779b97f4a7c15ULL;
+		h ^= uint64_t(uint32_t(p_key.surface)) * 0xbf58476d1ce4e5b9ULL;
+		h ^= uint64_t(uint32_t(p_key.step_bucket)) * 0x94d049bb133111ebULL;
+		return uint32_t(h ^ (h >> 32));
+	}
+};
+
+struct DynSurfaceBinding {
+	ObjectID mesh_id;
+	int surface = 0;
+	int step_bucket = 0;
+	uint32_t encoded_rgbe = 0;
+	uint64_t mesh_gen = 0;
+
+	bool operator==(const DynSurfaceBinding &p_other) const {
+		return mesh_id == p_other.mesh_id && surface == p_other.surface && step_bucket == p_other.step_bucket &&
+				encoded_rgbe == p_other.encoded_rgbe && mesh_gen == p_other.mesh_gen;
+	}
+};
+
+static _FORCE_INLINE_ bool _dyn_surfaces_equal(const LocalVector<DynSurfaceBinding> &p_a, const LocalVector<DynSurfaceBinding> &p_b) {
+	if (p_a.size() != p_b.size()) {
+		return false;
+	}
+	for (uint32_t i = 0; i < p_a.size(); i++) {
+		if (!(p_a[i] == p_b[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+struct DynBrickVoxel {
+	uint16_t brick = 0;
+	uint32_t cell = 0;
+	uint32_t value = 0;
+
+	bool operator<(const DynBrickVoxel &p_other) const {
+		if (brick != p_other.brick) {
+			return brick < p_other.brick;
+		}
+		return cell < p_other.cell;
+	}
+};
+
+struct DynBrickSpan {
+	uint16_t brick = 0;
+	uint32_t begin = 0;
+	uint32_t end = 0;
+};
+
+struct DynTrackedInstance {
+	Transform3D local_xform;
+	LocalVector<DynSurfaceBinding> surfaces;
+	LocalVector<DynBrickVoxel> voxels;
+	LocalVector<DynBrickSpan> brick_spans;
+	uint32_t seen_epoch = 0;
+};
+
+struct DynRange {
+	uint32_t begin = 0;
+	uint32_t end = 0;
+
+	bool operator<(const DynRange &p_other) const {
+		return begin < p_other.begin;
+	}
+};
+
+static _FORCE_INLINE_ uint32_t _dyn_ctz64(uint64_t p_v) {
+#ifdef _MSC_VER
+	unsigned long idx = 0;
+	_BitScanForward64(&idx, p_v);
+	return uint32_t(idx);
+#else
+	return uint32_t(__builtin_ctzll(p_v));
+#endif
+}
+
+static _FORCE_INLINE_ uint16_t _dyn_cell_to_brick(int x, int y, int z) {
+	return uint16_t((x >> 2) + DYN_BRICKS_AXIS * ((y >> 2) + DYN_BRICKS_AXIS * (z >> 2)));
+}
+
+static _FORCE_INLINE_ bool _dyn_force_full_path() {
+#ifdef DEBUG_ENABLED
+	static int cached = -1;
+	if (cached < 0) {
+		cached = (OS::get_singleton() && OS::get_singleton()->get_cmdline_user_args().find("--ay-dyn-full") != nullptr) ? 1 : 0;
+	}
+	return cached == 1;
+#else
+	return false;
+#endif
+}
+
+static LocalVector<Vector3> _sample_mesh_surface_local(const Ref<Mesh> &p_mesh, int p_surface, float p_step) {
+	LocalVector<Vector3> out;
+	Array arrays = p_mesh->surface_get_arrays(p_surface);
+	if (arrays.size() <= Mesh::ARRAY_VERTEX) {
+		return out;
+	}
+	PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
+	if (verts.is_empty()) {
+		return out;
+	}
+	PackedInt32Array indices = (arrays.size() > Mesh::ARRAY_INDEX) ? PackedInt32Array(arrays[Mesh::ARRAY_INDEX]) : PackedInt32Array();
+	const bool has_indices = !indices.is_empty();
+	const int tri_count = has_indices ? (indices.size() / 3) : (verts.size() / 3);
+	const float step = MAX(p_step, 1e-3f);
+	const float dedup_inv = 1.0f / (step * 0.45f);
+
+	HashSet<Vector3i> seen;
+	auto emit_point = [&](const Vector3 &p) {
+		Vector3i key(int(Math::floor(p.x * dedup_inv)), int(Math::floor(p.y * dedup_inv)), int(Math::floor(p.z * dedup_inv)));
+		if (!seen.has(key)) {
+			seen.insert(key);
+			out.push_back(p);
+		}
+	};
+
+	const Vector3 *vp = verts.ptr();
+	const int32_t *ip = has_indices ? indices.ptr() : nullptr;
+	for (int t = 0; t < tri_count; t++) {
+		int i0 = has_indices ? ip[t * 3 + 0] : (t * 3 + 0);
+		int i1 = has_indices ? ip[t * 3 + 1] : (t * 3 + 1);
+		int i2 = has_indices ? ip[t * 3 + 2] : (t * 3 + 2);
+		if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= verts.size() || i1 >= verts.size() || i2 >= verts.size()) {
+			continue;
+		}
+		const Vector3 a = vp[i0];
+		const Vector3 b = vp[i1];
+		const Vector3 c = vp[i2];
+		const float e0 = a.distance_to(b);
+		const float e1 = b.distance_to(c);
+		const float e2 = c.distance_to(a);
+		const float max_e = MAX(e0, MAX(e1, e2));
+		const int n = CLAMP(int(std::ceil(max_e / step)), 1, 64);
+		const float inv_n = 1.0f / float(n);
+		const Vector3 ab = b - a;
+		const Vector3 ac = c - a;
+		for (int iu = 0; iu <= n; iu++) {
+			float u = float(iu) * inv_n;
+			Vector3 row_base = a + ab * u;
+			int max_v = n - iu;
+			for (int iv = 0; iv <= max_v; iv++) {
+				float v = float(iv) * inv_n;
+				emit_point(row_base + ac * v);
+			}
+		}
+	}
+	return out;
+}
+
+} // namespace
+
+struct AyionphosGIVolume::DynamicGridState {
+	bool gpu_allocated = false;
+	uint32_t epoch = 0;
+	LocalVector<uint32_t> cells;
+	uint16_t brick_nonempty[DYN_TOTAL_BRICKS] = {};
+	LocalVector<ObjectID> brick_members[DYN_TOTAL_BRICKS];
+	HashMap<ObjectID, DynTrackedInstance> instances;
+	HashMap<ObjectID, uint64_t> mesh_generations;
+	HashMap<DynSurfaceCacheKey, LocalVector<Vector3>, DynSurfaceCacheKeyHasher> surface_cache;
+
+	DynamicGridState() {
+		cells.resize(DYN_TOTAL_CELLS);
+		memset(cells.ptr(), 0, DYN_TOTAL_CELLS * sizeof(uint32_t));
+	}
+};
+
+void AyionphosGIVolume::_on_dynamic_mesh_changed(ObjectID p_mesh_id) {
+	if (!dynamic_state) {
+		return;
+	}
+	if (uint64_t *gen = dynamic_state->mesh_generations.getptr(p_mesh_id)) {
+		(*gen)++;
+	}
+	LocalVector<DynSurfaceCacheKey> to_erase;
+	for (const KeyValue<DynSurfaceCacheKey, LocalVector<Vector3>> &E : dynamic_state->surface_cache) {
+		if (E.key.mesh_id == p_mesh_id) {
+			to_erase.push_back(E.key);
+		}
+	}
+	for (const DynSurfaceCacheKey &k : to_erase) {
+		dynamic_state->surface_cache.erase(k);
+	}
+}
+
+void AyionphosGIVolume::_clear_dynamic_state() {
+	if (!dynamic_state) {
+		return;
+	}
+	for (const KeyValue<ObjectID, uint64_t> &E : dynamic_state->mesh_generations) {
+		Mesh *m = ObjectDB::get_instance<Mesh>(E.key);
+		if (m) {
+			m->disconnect_changed(callable_mp(this, &AyionphosGIVolume::_on_dynamic_mesh_changed).bind(E.key));
+		}
+	}
+	memdelete(dynamic_state);
+	dynamic_state = nullptr;
+}
+
+// Reference full-rebuild path (used when --ay-dyn-full is enabled for A/B verification).
+void AyionphosGIVolume::_inject_dynamic_meshes_full(const TypedArray<MeshInstance3D> &p_meshes) {
+	constexpr int dim = DYN_DIM;
 	const AABB bounds = data->get_local_bounds();
 	const Transform3D to_local = get_global_transform().affine_inverse();
 	const Vector3 scale = Vector3(dim, dim, dim) / bounds.size;
@@ -1067,6 +1297,355 @@ void AyionphosGIVolume::inject_dynamic_meshes(const TypedArray<MeshInstance3D> &
 		cells[1] = hi.x | (hi.y << 10) | (hi.z << 20);
 	}
 	RS::get_singleton()->ayionphos_gi_volume_set_dynamic_voxels(volume_rid, bytes);
+}
+
+// Cached object-space surface sampling + 12x12x12 dirty-brick replay + batched contiguous upload.
+// Pure transforms skip triangle extraction; stationary frames do zero re-projection and zero GPU upload.
+void AyionphosGIVolume::inject_dynamic_meshes(const TypedArray<MeshInstance3D> &p_meshes) {
+	ERR_FAIL_COND(!is_inside_tree() || !volume_rid.is_valid() || data.is_null() || !data->is_valid_data());
+	if (_dyn_force_full_path()) {
+		_clear_dynamic_state();
+		_inject_dynamic_meshes_full(p_meshes);
+		return;
+	}
+	if (!dynamic_state) {
+		if (p_meshes.is_empty()) {
+			return;
+		}
+		dynamic_state = memnew(DynamicGridState);
+	}
+
+	DynamicGridState &st = *dynamic_state;
+	st.epoch++;
+	const uint32_t epoch = st.epoch;
+
+	const AABB bounds = data->get_local_bounds();
+	const Transform3D to_local = get_global_transform().affine_inverse();
+	const Vector3 cell_size = bounds.size / float(DYN_DIM);
+	const Vector3 inv_cell = Vector3(float(DYN_DIM), float(DYN_DIM), float(DYN_DIM)) / bounds.size;
+	const float min_cell = MIN(cell_size.x, MIN(cell_size.y, cell_size.z));
+
+	uint64_t dirty_bits[DYN_TOTAL_BRICKS / 64] = {};
+	bool any_dirty = false;
+	auto mark_brick_dirty = [&](uint16_t p_b) {
+		dirty_bits[p_b >> 6] |= (1ULL << (p_b & 63u));
+		any_dirty = true;
+	};
+	auto detach_instance_bricks = [&](ObjectID p_id, const DynTrackedInstance &p_ti) {
+		for (const DynBrickSpan &sp : p_ti.brick_spans) {
+			mark_brick_dirty(sp.brick);
+			LocalVector<ObjectID> &members = st.brick_members[sp.brick];
+			for (uint32_t m = 0; m < members.size(); m++) {
+				if (members[m] == p_id) {
+					members[m] = members[members.size() - 1];
+					members.resize(members.size() - 1);
+					break;
+				}
+			}
+		}
+	};
+
+	LocalVector<DynSurfaceBinding> cur_surfaces;
+	LocalVector<DynBrickVoxel> scratch_voxels;
+
+	for (int i = 0; i < p_meshes.size(); i++) {
+		MeshInstance3D *instance = Object::cast_to<MeshInstance3D>(p_meshes[i]);
+		if (!instance || !instance->is_visible_in_tree() || instance->get_mesh().is_null()) {
+			continue;
+		}
+		const Transform3D local_xform = to_local * instance->get_global_transform();
+		const Ref<Mesh> mesh = instance->get_mesh();
+		if (!bounds.intersects_inclusive(local_xform.xform(mesh->get_aabb()))) {
+			continue;
+		}
+
+		const float sx = local_xform.basis.get_column(0).length();
+		const float sy = local_xform.basis.get_column(1).length();
+		const float sz = local_xform.basis.get_column(2).length();
+		const float max_scale = MAX(sx, MAX(sy, sz));
+		if (max_scale <= 1e-5f) {
+			continue;
+		}
+		const float target_local_step = 0.45f * min_cell / max_scale;
+		const int step_bucket = int(std::floor(std::log2(MAX(target_local_step, 1e-4f)) * 4.0f));
+		const float bucket_step = std::exp2(float(step_bucket) * 0.25f);
+
+		const ObjectID mesh_id = mesh->get_instance_id();
+		uint64_t *gen_ptr = st.mesh_generations.getptr(mesh_id);
+		if (!gen_ptr) {
+			st.mesh_generations[mesh_id] = 1u;
+			gen_ptr = st.mesh_generations.getptr(mesh_id);
+			mesh->connect_changed(callable_mp(this, &AyionphosGIVolume::_on_dynamic_mesh_changed).bind(mesh_id));
+		}
+		const uint64_t mesh_gen = *gen_ptr;
+
+		cur_surfaces.clear();
+		const int surf_count = mesh->get_surface_count();
+		for (int surface = 0; surface < surf_count; surface++) {
+			if (mesh->surface_get_primitive_type(surface) != Mesh::PRIMITIVE_TRIANGLES) {
+				continue;
+			}
+			Ref<BaseMaterial3D> material = instance->get_active_material(surface);
+			uint32_t value = 0;
+			if (material.is_valid() && material->get_feature(BaseMaterial3D::FEATURE_EMISSION)) {
+				value = (material->get_emission().srgb_to_linear() * material->get_emission_energy_multiplier()).to_rgbe9995();
+			}
+			if (!value) {
+				value = 1u << 27;
+			}
+			DynSurfaceBinding sb;
+			sb.mesh_id = mesh_id;
+			sb.surface = surface;
+			sb.step_bucket = step_bucket;
+			sb.encoded_rgbe = value;
+			sb.mesh_gen = mesh_gen;
+			cur_surfaces.push_back(sb);
+		}
+		if (cur_surfaces.is_empty()) {
+			continue;
+		}
+
+		const ObjectID inst_id = instance->get_instance_id();
+		DynTrackedInstance *ti = st.instances.getptr(inst_id);
+		if (ti && ti->seen_epoch == epoch) {
+			continue; // Deduplicate repeated instance in input array
+		}
+		if (ti && ti->local_xform == local_xform && _dyn_surfaces_equal(ti->surfaces, cur_surfaces)) {
+			ti->seen_epoch = epoch;
+			continue; // Unchanged rigid body: zero re-projection!
+		}
+
+		if (ti) {
+			detach_instance_bricks(inst_id, *ti);
+		} else {
+			st.instances[inst_id] = DynTrackedInstance();
+			ti = st.instances.getptr(inst_id);
+		}
+
+		ti->local_xform = local_xform;
+		ti->surfaces = cur_surfaces;
+		ti->seen_epoch = epoch;
+		ti->voxels.clear();
+		ti->brick_spans.clear();
+
+		// Fold volume bounds offset & scale into a single affine transform (local -> grid space).
+		const Basis grid_basis(
+				local_xform.basis.get_column(0) * inv_cell,
+				local_xform.basis.get_column(1) * inv_cell,
+				local_xform.basis.get_column(2) * inv_cell);
+		const Vector3 grid_origin = (local_xform.origin - bounds.position) * inv_cell;
+
+		scratch_voxels.clear();
+		for (const DynSurfaceBinding &sb : cur_surfaces) {
+			DynSurfaceCacheKey key{ sb.mesh_id, sb.surface, sb.step_bucket };
+			LocalVector<Vector3> *pts = st.surface_cache.getptr(key);
+			if (!pts) {
+				st.surface_cache[key] = _sample_mesh_surface_local(mesh, sb.surface, bucket_step);
+				pts = st.surface_cache.getptr(key);
+			}
+			const Vector3 *pp = pts->ptr();
+			const uint32_t pcount = pts->size();
+			for (uint32_t pi = 0; pi < pcount; pi++) {
+				const Vector3 gp = grid_basis.xform(pp[pi]) + grid_origin;
+				const int x = int(Math::floor(gp.x));
+				const int y = int(Math::floor(gp.y));
+				const int z = int(Math::floor(gp.z));
+				if (uint32_t(x) >= DYN_DIM || uint32_t(y) >= DYN_DIM || uint32_t(z) >= DYN_DIM) {
+					continue;
+				}
+				DynBrickVoxel bv;
+				bv.brick = _dyn_cell_to_brick(x, y, z);
+				bv.cell = uint32_t(x + DYN_DIM * (y + DYN_DIM * z));
+				bv.value = sb.encoded_rgbe;
+				scratch_voxels.push_back(bv);
+			}
+		}
+
+		if (scratch_voxels.is_empty()) {
+			st.instances.erase(inst_id);
+			continue;
+		}
+
+		scratch_voxels.sort();
+		uint32_t write = 0;
+		for (uint32_t r = 0; r < scratch_voxels.size(); r++) {
+			if (write > 0 && scratch_voxels[write - 1].cell == scratch_voxels[r].cell) {
+				scratch_voxels[write - 1].value = MAX(scratch_voxels[write - 1].value, scratch_voxels[r].value);
+			} else {
+				scratch_voxels[write++] = scratch_voxels[r];
+			}
+		}
+		scratch_voxels.resize(write);
+		ti->voxels = scratch_voxels;
+
+		// Build per-brick spans and register membership.
+		uint32_t idx = 0;
+		while (idx < ti->voxels.size()) {
+			uint16_t b = ti->voxels[idx].brick;
+			uint32_t start = idx;
+			while (idx < ti->voxels.size() && ti->voxels[idx].brick == b) {
+				idx++;
+			}
+			ti->brick_spans.push_back(DynBrickSpan{ b, start, idx });
+			st.brick_members[b].push_back(inst_id);
+			mark_brick_dirty(b);
+		}
+	}
+
+	// Remove instances no longer present (or hidden / out of bounds).
+	LocalVector<ObjectID> removed_ids;
+	for (const KeyValue<ObjectID, DynTrackedInstance> &E : st.instances) {
+		if (E.value.seen_epoch != epoch) {
+			removed_ids.push_back(E.key);
+		}
+	}
+	for (ObjectID rid : removed_ids) {
+		if (DynTrackedInstance *ti = st.instances.getptr(rid)) {
+			detach_instance_bricks(rid, *ti);
+		}
+		st.instances.erase(rid);
+	}
+
+	if (!any_dirty && (st.instances.is_empty() == !st.gpu_allocated)) {
+		return; // Zero changes this frame -> zero CPU replay & zero GPU upload!
+	}
+
+	// Replay ONLY dirty 4x4x4 bricks deterministically.
+	LocalVector<DynRange> dirty_ranges;
+	uint32_t *cells = st.cells.ptr();
+	for (int w = 0; w < DYN_TOTAL_BRICKS / 64; w++) {
+		uint64_t mask = dirty_bits[w];
+		while (mask != 0ULL) {
+			uint32_t bit = _dyn_ctz64(mask);
+			mask &= (mask - 1ULL);
+			uint16_t b = uint16_t((w << 6) + int(bit));
+			int bx = (b % DYN_BRICKS_AXIS) * DYN_BRICK_DIM;
+			int by = ((b / DYN_BRICKS_AXIS) % DYN_BRICKS_AXIS) * DYN_BRICK_DIM;
+			int bz = (b / (DYN_BRICKS_AXIS * DYN_BRICKS_AXIS)) * DYN_BRICK_DIM;
+
+			for (int lz = 0; lz < DYN_BRICK_DIM; lz++) {
+				for (int ly = 0; ly < DYN_BRICK_DIM; ly++) {
+					uint32_t row_off = uint32_t(bx + DYN_DIM * ((by + ly) + DYN_DIM * (bz + lz)));
+					cells[row_off + 0] = 0u;
+					cells[row_off + 1] = 0u;
+					cells[row_off + 2] = 0u;
+					cells[row_off + 3] = 0u;
+					dirty_ranges.push_back(DynRange{ row_off, row_off + DYN_BRICK_DIM });
+				}
+			}
+
+			for (ObjectID mid : st.brick_members[b]) {
+				const DynTrackedInstance *ti = st.instances.getptr(mid);
+				if (!ti) {
+					continue;
+				}
+				for (const DynBrickSpan &sp : ti->brick_spans) {
+					if (sp.brick == b) {
+						for (uint32_t k = sp.begin; k < sp.end; k++) {
+							const DynBrickVoxel &bv = ti->voxels[k];
+							cells[bv.cell] = MAX(cells[bv.cell], bv.value);
+						}
+						break;
+					}
+				}
+			}
+
+			uint16_t nonempty = 0;
+			for (int lz = 0; lz < DYN_BRICK_DIM; lz++) {
+				for (int ly = 0; ly < DYN_BRICK_DIM; ly++) {
+					uint32_t row_off = uint32_t(bx + DYN_DIM * ((by + ly) + DYN_DIM * (bz + lz)));
+					nonempty += (cells[row_off + 0] != 0u) ? 1u : 0u;
+					nonempty += (cells[row_off + 1] != 0u) ? 1u : 0u;
+					nonempty += (cells[row_off + 2] != 0u) ? 1u : 0u;
+					nonempty += (cells[row_off + 3] != 0u) ? 1u : 0u;
+				}
+			}
+			st.brick_nonempty[b] = nonempty;
+		}
+	}
+
+	// Recompute exact occupied bounds from non-empty bricks only.
+	Vector3i lo(DYN_DIM, DYN_DIM, DYN_DIM);
+	Vector3i hi(-1, -1, -1);
+	for (int b = 0; b < DYN_TOTAL_BRICKS; b++) {
+		if (st.brick_nonempty[b] == 0) {
+			continue;
+		}
+		int bx = (b % DYN_BRICKS_AXIS) * DYN_BRICK_DIM;
+		int by = ((b / DYN_BRICKS_AXIS) % DYN_BRICKS_AXIS) * DYN_BRICK_DIM;
+		int bz = (b / (DYN_BRICKS_AXIS * DYN_BRICKS_AXIS)) * DYN_BRICK_DIM;
+		for (int lz = 0; lz < DYN_BRICK_DIM; lz++) {
+			for (int ly = 0; ly < DYN_BRICK_DIM; ly++) {
+				uint32_t row_off = uint32_t(bx + DYN_DIM * ((by + ly) + DYN_DIM * (bz + lz)));
+				for (int lx = 0; lx < DYN_BRICK_DIM; lx++) {
+					if (cells[row_off + lx] != 0u) {
+						Vector3i p(bx + lx, by + ly, bz + lz);
+						lo = lo.min(p);
+						hi = hi.max(p);
+					}
+				}
+			}
+		}
+	}
+
+	if (hi.x < 0) {
+		if (st.gpu_allocated) {
+			RS::get_singleton()->ayionphos_gi_volume_set_dynamic_voxels(volume_rid, PackedByteArray());
+			st.gpu_allocated = false;
+		}
+		return;
+	}
+
+	const uint32_t lo_word = uint32_t(lo.x) | (uint32_t(lo.y) << 10) | (uint32_t(lo.z) << 20);
+	const uint32_t hi_word = uint32_t(hi.x) | (uint32_t(hi.y) << 10) | (uint32_t(hi.z) << 20);
+
+	// Merge contiguous / near-contiguous dirty ranges for batched upload.
+	LocalVector<DynRange> merged;
+	uint32_t patch_words = 4u;
+	if (st.gpu_allocated && !dirty_ranges.is_empty()) {
+		dirty_ranges.sort();
+		merged.push_back(dirty_ranges[0]);
+		for (uint32_t r = 1; r < dirty_ranges.size(); r++) {
+			DynRange &back = merged[merged.size() - 1];
+			// Coalesce spans separated by <= 128 uints (512 B) to keep RD::buffer_update call count low.
+			if (dirty_ranges[r].begin <= back.end + 128u) {
+				back.end = MAX(back.end, dirty_ranges[r].end);
+			} else {
+				merged.push_back(dirty_ranges[r]);
+			}
+		}
+		for (const DynRange &mr : merged) {
+			patch_words += 2u + (mr.end - mr.begin);
+		}
+	}
+
+	if (!st.gpu_allocated || merged.is_empty() || patch_words >= (DYN_TOTAL_CELLS / 2u)) {
+		PackedByteArray full_bytes;
+		full_bytes.resize((2 + DYN_TOTAL_CELLS) * sizeof(uint32_t));
+		uint32_t *dst = reinterpret_cast<uint32_t *>(full_bytes.ptrw());
+		dst[0] = lo_word;
+		dst[1] = hi_word;
+		memcpy(dst + 2, cells, DYN_TOTAL_CELLS * sizeof(uint32_t));
+		RS::get_singleton()->ayionphos_gi_volume_set_dynamic_voxels(volume_rid, full_bytes);
+		st.gpu_allocated = true;
+	} else {
+		PackedByteArray patch_bytes;
+		patch_bytes.resize(patch_words * sizeof(uint32_t));
+		uint32_t *dst = reinterpret_cast<uint32_t *>(patch_bytes.ptrw());
+		dst[0] = DYN_PATCH_MAGIC;
+		dst[1] = lo_word;
+		dst[2] = hi_word;
+		dst[3] = merged.size();
+		uint32_t cursor = 4u;
+		for (const DynRange &mr : merged) {
+			uint32_t count = mr.end - mr.begin;
+			dst[cursor++] = mr.begin;
+			dst[cursor++] = count;
+			memcpy(dst + cursor, cells + mr.begin, count * sizeof(uint32_t));
+			cursor += count;
+		}
+		RS::get_singleton()->ayionphos_gi_volume_set_dynamic_voxels(volume_rid, patch_bytes);
+	}
 }
 
 void AyionphosGIVolume::_notification(int p_what) {
@@ -1154,6 +1733,7 @@ AyionphosGIVolume::AyionphosGIVolume() {
 }
 
 AyionphosGIVolume::~AyionphosGIVolume() {
+	_clear_dynamic_state();
 	if (data.is_valid()) {
 		data->disconnect_changed(callable_mp(this, &AyionphosGIVolume::_on_data_changed));
 	}

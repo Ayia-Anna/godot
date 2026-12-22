@@ -292,17 +292,51 @@ void AyionphosGIWorldBaked::volume_set_dynamic_voxels(RID p_volume, const Packed
 		_wb_free_rid(vol->dynamic_voxels);
 		return;
 	}
-	ERR_FAIL_COND(p_voxels.size() != (2 + 48 * 48 * 48) * sizeof(uint32_t));
+	constexpr uint32_t DYN_TOTAL_CELLS = 48u * 48u * 48u;
+	constexpr uint32_t FULL_BYTES = (2u + DYN_TOTAL_CELLS) * sizeof(uint32_t);
+	constexpr uint32_t PATCH_MAGIC = 0x41594450u; // "AYDP"
+
 	RD *rd = RD::get_singleton();
-	if (vol->dynamic_voxels.is_null()) {
-		vol->dynamic_voxels = rd->storage_buffer_create(p_voxels.size(), p_voxels);
-	} else {
-		rd->buffer_update(vol->dynamic_voxels, 0, p_voxels.size(), p_voxels.ptr());
+	if (uint32_t(p_voxels.size()) == FULL_BYTES) {
+		if (vol->dynamic_voxels.is_null()) {
+			vol->dynamic_voxels = rd->storage_buffer_create(FULL_BYTES, p_voxels);
+		} else {
+			rd->buffer_update(vol->dynamic_voxels, 0, FULL_BYTES, p_voxels.ptr());
+		}
+#ifdef DEBUG_ENABLED
+		dynamic_upload_stats.upload_calls++;
+		dynamic_upload_stats.upload_bytes += FULL_BYTES;
+		dynamic_upload_stats.last_upload_bytes = FULL_BYTES;
+#endif
+		return;
+	}
+
+	// Batched contiguous dirty-range patch packet: [magic, lo_word, hi_word, range_count, (cell_offset, cell_count, data[])...]
+	ERR_FAIL_COND(vol->dynamic_voxels.is_null());
+	ERR_FAIL_COND(p_voxels.size() < int(4u * sizeof(uint32_t)) || (p_voxels.size() % int(sizeof(uint32_t))) != 0);
+	const uint32_t *words = reinterpret_cast<const uint32_t *>(p_voxels.ptr());
+	const uint32_t total_words = uint32_t(p_voxels.size()) / sizeof(uint32_t);
+	ERR_FAIL_COND(words[0] != PATCH_MAGIC);
+
+	rd->buffer_update(vol->dynamic_voxels, 0, 2u * sizeof(uint32_t), &words[1]);
+	uint64_t uploaded_bytes = 2u * sizeof(uint32_t);
+	uint32_t range_count = words[3];
+	uint32_t cursor = 4u;
+	for (uint32_t r = 0; r < range_count; r++) {
+		ERR_FAIL_COND(cursor + 2u > total_words);
+		uint32_t cell_offset = words[cursor++];
+		uint32_t cell_count = words[cursor++];
+		ERR_FAIL_COND(cell_count == 0u || cell_offset + cell_count > DYN_TOTAL_CELLS || cursor + cell_count > total_words);
+		uint32_t byte_offset = (2u + cell_offset) * sizeof(uint32_t);
+		uint32_t byte_size = cell_count * sizeof(uint32_t);
+		rd->buffer_update(vol->dynamic_voxels, byte_offset, byte_size, &words[cursor]);
+		cursor += cell_count;
+		uploaded_bytes += byte_size;
 	}
 #ifdef DEBUG_ENABLED
 	dynamic_upload_stats.upload_calls++;
-	dynamic_upload_stats.upload_bytes += uint64_t(p_voxels.size());
-	dynamic_upload_stats.last_upload_bytes = uint64_t(p_voxels.size());
+	dynamic_upload_stats.upload_bytes += uploaded_bytes;
+	dynamic_upload_stats.last_upload_bytes = uploaded_bytes;
 #endif
 }
 
