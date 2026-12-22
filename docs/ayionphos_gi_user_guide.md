@@ -75,19 +75,23 @@ AyionphosGI 提供实时漫反射间接光和间接反射。这份指南适用�
 
 网页项目使用此分支构建的编辑器与同一提交的 WebGPU 导出模板。导出预设中建议启用 **Shader Baker**，按目标浏览器选择绑定配置，通常从 **Auto (High 48 + Compact 16)** 开始。部署时一起上传 HTML、JS、WASM、资源包以及导出生成的着色器包。浏览器实测时确认日志显示 **WebGPU** 和 **Forward+**。
 
+## 动态体素
+
+
+
+把 [dynamic_volume.gd](../tests/ayionphos_gi/dynamic_volume.gd) 复制到项目，挂到已烘焙的 AyionphosGIVolume，将少量低模 MeshInstance3D 拖进 proxies。烘焙前把动态对象设为 GI_MODE_DYNAMIC，已经烘进静态层的物体需要先移出静态烘焙再重新烘焙。也可自行在几何或发光变化时调用 volume.inject_dynamic_meshes(meshes)，参数是 Array[MeshInstance3D]。每次替换全部动态数据，传空数组清除。脚本监听刚体变换、可见性、网格替换和常量发光，原地修改顶点或重新烘焙后应主动重提。
+
+以当前活动体积的局部包围盒划分 48³ 格。CPU 将三角形表面写成不透明遮挡和 BaseMaterial3D 常量发光。首次全量上传 442376 字节，后续可只传脏区，完全不变时可跳过上传。Semi-Baked 与 Hybrid 中，从屏幕追踪交给烘焙场的漫反射和光泽射线用 DDA 在最近静态命中前测试动态层。空层不分配体素缓冲。动态层不会序列化，每个体积实例独立持有动态状态。
+
+当前只支持刚体代理。没有骨骼变形、透明度和纹理发光。非发光体素保留漫反射率和投影标志，直接命中可读取环境照度或 RC。动态自发光不会写入静态 RC。大网格每帧在 CPU 重新体素化可能较贵。参见[动态反弹实验与带宽口径](ayionphos_gi_bounce.md)。
+
+
+### 额外一次动态反弹
+
+项目设置 `rendering/global_illumination/ayionphos_gi/dynamic_bounce` 默认关闭，修改后重启。关闭时仍可使用动态注入。开启后，动态发光体照亮的烘焙表面可以再向周围反射一次光。当前仅支持 Semi-Baked 和 Hybrid 的烘焙表面命中，最多选取四组发光格，四灯运动与 GPU 开销仍有风险。
+
 ## 性能怎么选
 
-半烘焙省去 Live 路径中随镜头分层更新的**运行时静态几何体素化和距离场更新**。它仍需要处理可见像素的屏幕探针、世界追踪、光滑反射和时域滤波，也要为活动 Volume 的表面体素刷新光照。体素记录越多、投影灯和反射范围越大，半烘焙的逐帧成本越容易上升。跨分层或方向采样不可靠的缓存请求会继续走详细距离场追踪。
+先按场景对动态几何和烘焙细节的需求选择模式。体积不会保证帧率提高，静态重照、追踪和缓存更新都需要 GPU 时间。在 [GI Lab](ayionphos_gi_testing.md) 使用 `--suite perf`，同时比较关 GI、Live、Semi-Baked、Hybrid 的静止中位数和移动 P95。桌面 Vulkan 数据不能直接推算网页或移动端耗时。
 
-以下是演示展厅的一组测量，用于说明实际取舍。Windows、RTX 3080 Ti、Vulkan Forward+、`1280 × 720`、Web Medium。同一场景和灯光，暂停发光球移动。关闭垂直同步，预热 150 帧，每种模式在两个独立进程中分别采样 180 帧静止镜头和 300 帧相同移动路径。数值为整个视口的 GPU 时间，单位是毫秒。P95 越低，较慢帧的耗时越小。
-
-| 模式 | 静止中位数 | 静止 P95 | 移动中位数 | 移动 P95 |
-| --- | ---: | ---: | ---: | ---: |
-| AyionphosGI 关闭 | 0.32 | 0.37 | 0.32 | 0.32 |
-| Live | 1.59 | 1.96 | 1.61 | 2.79 |
-| Semi-Baked | 2.07 | 2.47 | 2.11 | 2.51 |
-| Hybrid | 2.24 | 2.45 | 2.28 | 3.25 |
-
-这次测试中，半烘焙的典型帧耗时比 Live 高约 30%，移动镜头的 P95 低约 10%。选择模式时同时看画质、固定镜头开销和移动尖峰。要验证自己项目的收益，可以在 **Debugger → Visual Profiler** 中对比，也可以打开 `RenderingServer.viewport_set_measure_render_time()`，通过 `viewport_get_measured_render_time_gpu()` 记录 GPU 时间。固定分辨率、质量、灯光和摄像机路径，在目标设备上分别测静止与移动。
-
-实现细节参见 [AyionphosGI 架构设计](ayionphos_gi_architecture.md)。
+[文档目录](README.md) · [实现和路线图](ayionphos_gi_review.md)

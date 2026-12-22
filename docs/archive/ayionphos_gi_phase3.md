@@ -1,3 +1,5 @@
+> 历史资料，仅反映记录时的设计或测试条件。当前实现与验收状态见[技术评审](../ayionphos_gi_review.md)。
+
 # AyionphosGI 阶段 0–3 的画质定位与性能复测
 
 **结论**　主房间默认静止最差帧反跳从 V5 的 1767 ppm 降到 0，转向 3229 → 159，横移 2826 → 1266。隔墙走廊墙后红增益回到接近 0。八组绝对检查未报警，离线对照阶段 2 仍有差异。暂不提升为验收基线。
@@ -6,7 +8,7 @@
 
 ## 复测口径
 
-全部在 GI Lab 内运行。报告中的阶段 0、1、2 使用本地留存的 aygi_p0、aygi_p1、aygi_p2 引擎。源码审阅按阶段 1 的 848f7e85f3、阶段 2 的 00484874eb 划分。旧二进制在提交前构建，启动日志分别显示 d1c53b207、d1c53b207、848f7e85f，本文按留存文件命名标注，未把二进制当作逐提交洁净重建。阶段 3 分为本轮开始前的 V5 工作区构建与修订后的候选构建。两者都基于阶段 2，单看启动日志中的提交号分不出来。各构建实际文件的 SHA-256 见 [CSV](../bin/gi-ab/performance.csv) 和各自的 manifest.json。文中 bin 链接是本机产物。
+全部在 GI Lab 内运行。报告中的阶段 0、1、2 使用本地留存的 aygi_p0、aygi_p1、aygi_p2 引擎。源码审阅按阶段 1 的 848f7e85f3、阶段 2 的 00484874eb 划分。旧二进制在提交前构建，启动日志分别显示 d1c53b207、d1c53b207、848f7e85f，本文按留存文件命名标注，未把二进制当作逐提交洁净重建。阶段 3 分为本轮开始前的 V5 工作区构建与修订后的候选构建。两者都基于阶段 2，单看启动日志中的提交号分不出来。各构建实际文件的 SHA-256 见 [CSV](../../bin/gi-ab/performance.csv) 和各自的 manifest.json。文中 bin 链接是本机产物。
 
 主房间静止采集 256 帧，转向、横移、慢转、急停反向使用相同轨迹和补偿。下表单位为最差帧反跳面积 ppm，越小越好。关闭光泽的对照用于定位，交付版本不关闭光泽。相同的尖峰可能同时命中 16 和 32 帧检测。
 
@@ -14,17 +16,17 @@
 
 | 变体 | 静止 | 关 RC 静止 | 转向 | 横移 | 慢转 | 急停反向 |
 |---|---:|---:|---:|---:|---:|---:|
-| [阶段 1](../bin/gi-guard/room-p1/room/index.html) | 0 | 354 | 267 | 1130 | 86 | 698 |
-| [阶段 2 重采](../bin/gi-ab/ref2/room/index.html) | 261 | 347 | 2023 | 2146 | 1896 | 2004 |
-| [阶段 3 V5](../bin/gi-guard/full/room/index.html) | 1767 | 2466 | 3229 | 2826 | 2565 | 3757 |
-| [A 统一探针起点](../bin/gi-ab/origin/room/index.html) | 14 | 2480 | 303 | 2369 | 79 | 646 |
-| [B 在 A 上恢复粗糙光泽的表面扩张](../bin/gi-ab/hit1/room/index.html) | 14 | 2481 | 245 | 2377 | 79 | 689 |
-| [C 在 B 上恢复漫反射起始表面判定](../bin/gi-ab/hit9/room/index.html) | 0 | 758 | 210 | 1262 | 87 | 829 |
-| [D 在 C 上恢复直接与 RC 命中点取光](../bin/gi-ab/sample777/room/index.html) | 0 | 354 | 238 | 2028 | 274 | 1317 |
-| [D 改为每帧全量烘焙表面重照](../bin/gi-ab/fullrelight/room/index.html) | 0 | 361 | 238 | 2000 | 331 | 1353 |
-| [E 在 D 上限制孤立高光对历史的影响](../bin/gi-ab/sample907/room/index.html) | 0 | 0 | 217 | 1344 | 86 | 856 |
-| [F 在 E 上撤回静态反馈额外可见性与快速响应](../bin/gi-ab/bounce/room/index.html) | 0 | 0 | 166 | 1266 | 108 | 727 |
-| [阶段 3 候选](../bin/gi-ab/final/room/index.html) | 0 | 0 | 159 | 1266 | 94 | 720 |
+| [阶段 1](../../bin/gi-guard/room-p1/room/index.html) | 0 | 354 | 267 | 1130 | 86 | 698 |
+| [阶段 2 重采](../../bin/gi-ab/ref2/room/index.html) | 261 | 347 | 2023 | 2146 | 1896 | 2004 |
+| [阶段 3 V5](../../bin/gi-guard/full/room/index.html) | 1767 | 2466 | 3229 | 2826 | 2565 | 3757 |
+| [A 统一探针起点](../../bin/gi-ab/origin/room/index.html) | 14 | 2480 | 303 | 2369 | 79 | 646 |
+| [B 在 A 上恢复粗糙光泽的表面扩张](../../bin/gi-ab/hit1/room/index.html) | 14 | 2481 | 245 | 2377 | 79 | 689 |
+| [C 在 B 上恢复漫反射起始表面判定](../../bin/gi-ab/hit9/room/index.html) | 0 | 758 | 210 | 1262 | 87 | 829 |
+| [D 在 C 上恢复直接与 RC 命中点取光](../../bin/gi-ab/sample777/room/index.html) | 0 | 354 | 238 | 2028 | 274 | 1317 |
+| [D 改为每帧全量烘焙表面重照](../../bin/gi-ab/fullrelight/room/index.html) | 0 | 361 | 238 | 2000 | 331 | 1353 |
+| [E 在 D 上限制孤立高光对历史的影响](../../bin/gi-ab/sample907/room/index.html) | 0 | 0 | 217 | 1344 | 86 | 856 |
+| [F 在 E 上撤回静态反馈额外可见性与快速响应](../../bin/gi-ab/bounce/room/index.html) | 0 | 0 | 166 | 1266 | 108 | 727 |
+| [阶段 3 候选](../../bin/gi-ab/final/room/index.html) | 0 | 0 | 159 | 1266 | 94 | 720 |
 
 1. **阶段 1 到 2。** 对静态房间有直接影响的是 Hybrid RC 分流。刚体表面缓存和脏砖上传需要动态注入才会执行。旧实现 Live 先决定探针位置，阶段 2 将 Baked 提前，体积内改用烘焙场推出，部分体积外探针在 Baked 命中后又由 Live 推出。两个方向集合可能使用不同起点。A 在 Baked 追踪之前执行原 Live 定位规则，两边共享偏移，继续只追踪未命中方向。A 在阶段 3 上隔离了定位策略的整体作用，不能据此把全部回退归到体积外的少数错位样本。
 2. **阶段 2 到 V5。** 漫反射射线更早接受起始面附近命中，表面取光又按法线偏移 0.35 体素并以覆盖率 0.35 切换。B、C、D 的差异表明这些改动会相互影响。单独恢复取光并不能解决横移。V5 额外的二次反弹遮挡和跳变加速也改变了静态亮度。候选恢复了经过测量的旧判定和取光路径，保留漏射线索引压缩、按需分配及分相更新。
@@ -35,39 +37,39 @@
 
 | 变体 | 墙后红增益，限 0.8 | 交接后墙前，至少 2 | 无墙远端，至少 0.4 |
 |---|---:|---:|---:|
-| [阶段 2](../bin/gi-ab/ref2/dynamic/index.html) | ≈0 | 0.852 | 0.127 |
-| [V5](../bin/gi-guard/dyn/dynamic/index.html) | 4.92 | 227.92 | 208.25 |
-| [A 仅恢复真实动态深度](../bin/gi-ab/depth16/dynamic/index.html) | 4.92 | 227.92 | 208.26 |
-| [A 再检查动态候选前方的静态墙](../bin/gi-ab/depth48/dynamic/index.html) | 4.29 | 228.01 | 210.22 |
-| [E 精确检查并关闭反馈](../bin/gi-ab/d1963/dynamic/index.html) | 0.001 | 228.37 | 208.16 |
-| [E 精确检查并停用动态方向写入](../bin/gi-ab/d2987/dynamic/index.html) | 0.000 | 228.36 | 208.16 |
-| [E 精确检查并增加粗级别可见性](../bin/gi-ab/d5035/dynamic/index.html) | 1.89 | 228.00 | 210.28 |
-| [E 精确检查并用有符号深度标记来源](../bin/gi-ab/d9131/dynamic/index.html) | 3.95 | 228.05 | 209.99 |
-| [阶段 3 候选](../bin/gi-ab/final/dynamic/index.html) | ≈0 | 228.361 | 208.164 |
+| [阶段 2](../../bin/gi-ab/ref2/dynamic/index.html) | ≈0 | 0.852 | 0.127 |
+| [V5](../../bin/gi-guard/dyn/dynamic/index.html) | 4.92 | 227.92 | 208.25 |
+| [A 仅恢复真实动态深度](../../bin/gi-ab/depth16/dynamic/index.html) | 4.92 | 227.92 | 208.26 |
+| [A 再检查动态候选前方的静态墙](../../bin/gi-ab/depth48/dynamic/index.html) | 4.29 | 228.01 | 210.22 |
+| [E 精确检查并关闭反馈](../../bin/gi-ab/d1963/dynamic/index.html) | 0.001 | 228.37 | 208.16 |
+| [E 精确检查并停用动态方向写入](../../bin/gi-ab/d2987/dynamic/index.html) | 0.000 | 228.36 | 208.16 |
+| [E 精确检查并增加粗级别可见性](../../bin/gi-ab/d5035/dynamic/index.html) | 1.89 | 228.00 | 210.28 |
+| [E 精确检查并用有符号深度标记来源](../../bin/gi-ab/d9131/dynamic/index.html) | 3.95 | 228.05 | 209.99 |
+| [阶段 3 候选](../../bin/gi-ab/final/dynamic/index.html) | ≈0 | 228.361 | 208.164 |
 
 候选保留静态 RC 及其反弹，暂停将动态辐射写入粗方向探针。直接查询仍能看到动态几何、自发光和遮挡，投影仍使用已有的体素投影标记。代价是动态发光体经由该缓存继续照亮其他表面的额外反弹减少。不能把墙前红增益很高解释为能量准确。要恢复动态方向复用，需要将动态贡献与静态场分离，并在接收面反弹路径上验证遮挡。实验没有证明仅改变深度编码就可以恢复它。
 
 
 ## 验收范围和限制
 
-[候选全组运行](../bin/gi-ab/final/index.html)与[阶段 2 重采](../bin/gi-ab/ref2/index.html)共用同一套 GI Lab。阶段 2 有已知绝对检查失败，不具备已验收参考的资格。下表调用原检测器对保留的帧与曲线作离线配对，独立存档，未修改门槛或根报告。相对差异既包括修复带来的变化，也可能包含真实退化，不能直接等同于缺陷数。
+[候选全组运行](../../bin/gi-ab/final/index.html)与[阶段 2 重采](../../bin/gi-ab/ref2/index.html)共用同一套 GI Lab。阶段 2 有已知绝对检查失败，不具备已验收参考的资格。下表调用原检测器对保留的帧与曲线作离线配对，独立存档，未修改门槛或根报告。相对差异既包括修复带来的变化，也可能包含真实退化，不能直接等同于缺陷数。
 
 | 组 | 候选绝对报警数 | 相对阶段 2 的报警条目数 |
 |---|---:|---:|
-| [lab](../bin/gi-ab/final-review/lab/index.html) | 0 | 6 |
-| [room](../bin/gi-ab/final-review/room/index.html) | 0 | 0 |
-| [wide](../bin/gi-ab/final-review/wide/index.html) | 0 | 0 |
-| [history](../bin/gi-ab/final-review/history/index.html) | 0 | 4 |
-| [lifecycle](../bin/gi-ab/final-review/lifecycle/index.html) | 0 | 0 |
-| [dynamic](../bin/gi-ab/final-review/dynamic/index.html) | 0 | 12 |
-| [stress](../bin/gi-ab/final-review/stress/index.html) | 0 | 3 |
-| [perf](../bin/gi-ab/final-review/perf/index.html) | 0 | 0 |
+| [lab](../../bin/gi-ab/final-review/lab/index.html) | 0 | 6 |
+| [room](../../bin/gi-ab/final-review/room/index.html) | 0 | 0 |
+| [wide](../../bin/gi-ab/final-review/wide/index.html) | 0 | 0 |
+| [history](../../bin/gi-ab/final-review/history/index.html) | 0 | 4 |
+| [lifecycle](../../bin/gi-ab/final-review/lifecycle/index.html) | 0 | 0 |
+| [dynamic](../../bin/gi-ab/final-review/dynamic/index.html) | 0 | 12 |
+| [stress](../../bin/gi-ab/final-review/stress/index.html) | 0 | 3 |
+| [perf](../../bin/gi-ab/final-review/perf/index.html) | 0 | 0 |
 
-- [静止同帧裁剪](../bin/gi-ab/final-review/room/still-hybrid.pair.png)与[横移同帧裁剪](../bin/gi-ab/final-review/room/slide-hybrid.pair.png)上排是阶段 2，下排是候选。房间关闭光泽及关闭 RC 两项单独检查。横移的峰值面积仍高于阶段 1，亮斑最强单像素也没有消失。
+- [静止同帧裁剪](../../bin/gi-ab/final-review/room/still-hybrid.pair.png)与[横移同帧裁剪](../../bin/gi-ab/final-review/room/slide-hybrid.pair.png)上排是阶段 2，下排是候选。房间关闭光泽及关闭 RC 两项单独检查。横移的峰值面积仍高于阶段 1，亮斑最强单像素也没有消失。
 - 关灯不是稳定光照。六球室关灯后前 8 帧全图 RGB 均值为 70.76，阶段 2 为 74.03。第 24–31 帧为 49.79 与 51.85，重新亮灯第 72–79 帧为 148.79 与 148.78。变化集中在过渡期。当前没有独立真值能证明哪种过渡更准确。
 - 六球室动态红增益 V5 为 12.44，候选 3.12，阶段 2 为 3.11。这个差别能看见。保留墙前响应、消除跨墙串色与恢复额外的间接反弹是三个不同的验收目标。
-- [探针诊断](../bin/gi-ab/probe/stress/report.json)中 54 次采样，7323 个混合探针样本，4046 个原先需要延后处理的体积外样本。比较所有有烘焙命中的实际起点，超过 0.1 mm 的偏差为 0。V5 的旧诊断在同分辨率发现 129 个偏差样本。开启诊断才使用额外的起点记录空间，正式性能测试关闭诊断。
-- 展厅镜面快速转向第 36、48、49、52 帧触发局部差异。检查[旧第 49 帧](../bin/gi-ab/ref2/history/gallery-mirror-baked-049.png)与[候选第 49 帧](../bin/gi-ab/final/history/gallery-mirror-baked-049.png)，镜内右墙和顶梁亮度不同，镜像仍在。ghost8 从 7.11 降到 5.35，settle64 从 5.61 升到 5.87。保留报警，不能据此认定每处反射都改善。
+- [探针诊断](../../bin/gi-ab/probe/stress/report.json)中 54 次采样，7323 个混合探针样本，4046 个原先需要延后处理的体积外样本。比较所有有烘焙命中的实际起点，超过 0.1 mm 的偏差为 0。V5 的旧诊断在同分辨率发现 129 个偏差样本。开启诊断才使用额外的起点记录空间，正式性能测试关闭诊断。
+- 展厅镜面快速转向第 36、48、49、52 帧触发局部差异。检查[旧第 49 帧](../../bin/gi-ab/ref2/history/gallery-mirror-baked-049.png)与[候选第 49 帧](../../bin/gi-ab/final/history/gallery-mirror-baked-049.png)，镜内右墙和顶梁亮度不同，镜像仍在。ghost8 从 7.11 降到 5.35，settle64 从 5.61 升到 5.87。保留报警，不能据此认定每处反射都改善。
 - 轨迹比较中，镜面与关闭光泽组最大分区差分别为 103.3、199.3，均出现在第 112 帧移除光源之后。镜面纯光泽响应保持在约 65，移除后恢复误差分别从 18.96、43.91 降到 2.72、4.12。运动序列最大分区差 8.2 发生在第 100 帧，停稳漂移 6.72 → 3.17，仍需关注连续运动时的局部亮度变化。动态组包含修复交接点后发光和多实例增益变化，不能把全部差异归为误报。
 - 未覆盖 WebGPU、D3D12、其他 GPU 与编辑器内自由视角。未批准新基线。不能依据这轮运行承诺完全无回退。
 
@@ -75,7 +77,7 @@
 
 RTX 3080 Ti，Windows Vulkan Forward+，960×540，关闭垂直同步和额外诊断。每组每轮预热 96 帧，计 120 帧，三轮轮换顺序。每格为**等效 FPS / GPU 毫秒 / 全局显存 MiB**。FPS 取 1000 除以实际帧间隔中位数，不用 GPU 时间倒数。GPU 为整视口中位数，显存是轮末全局用量的最大值，包含已分配但可能未参与当前渲染的资源。关闭 GI 后显存也会保留，不能把总量差全部归给某个缓存。顺序采集没有锁定 GPU 频率，小差异应重复实测。
 
-| 场景 | [阶段 0](../bin/gi-ab/perf-p0/index.html) | [阶段 1](../bin/gi-ab/perf-p1/index.html) | [阶段 2](../bin/gi-ab/perf-p2/index.html) | [V5](../bin/gi-ab/perf-guard/index.html) | [阶段 3 候选](../bin/gi-ab/final/perf/index.html) |
+| 场景 | [阶段 0](../../bin/gi-ab/perf-p0/index.html) | [阶段 1](../../bin/gi-ab/perf-p1/index.html) | [阶段 2](../../bin/gi-ab/perf-p2/index.html) | [V5](../../bin/gi-ab/perf-guard/index.html) | [阶段 3 候选](../../bin/gi-ab/final/perf/index.html) |
 |---|---:|---:|---:|---:|---:|
 | room-hold-off | 561 / 1.48 / 345.1 | 582 / 1.49 / 315.6 | 554 / 1.49 / 315.3 | 542 / 1.50 / 316.0 | 533 / 1.50 / 316.0 |
 | room-hold-live | 372 / 2.64 / 646.1 | 368 / 2.68 / 616.6 | 361 / 2.72 / 616.4 | 354 / 2.79 / 617.0 | 353 / 2.78 / 617.0 |
@@ -109,10 +111,10 @@ RTX 3080 Ti，Windows Vulkan Forward+，960×540，关闭垂直同步和额外�
 | 10 | 1927.5 / 2155.2 | 1880.5 / 2098.1 | 450.0 / 569.0 | 457.0 / 579.4 | 462.0 / 587.1 |
 | 50 | 8746.5 / 9409.1 | 8633.5 / 9216.6 | 2187.5 / 2483.0 | 2207.0 / 2423.1 | 2204.5 / 2414.2 |
 
-[连续运动日志](../bin/gi-ab/probe/stress/engine.log)第 186 帧的区间内 31 次提交合计上传 533624 B，约 17.2 KB/次。相同 48³ 网格全量含两个头字为 442376 B。这个例子减少约 96.1% 的传输，取决于移动路径和覆盖范围。阶段 0 没有同口径的射线与上传诊断，不填虚构命中率。
+[连续运动日志](../../bin/gi-ab/probe/stress/engine.log)第 186 帧的区间内 31 次提交合计上传 533624 B，约 17.2 KB/次。相同 48³ 网格全量含两个头字为 442376 B。这个例子减少约 96.1% 的传输，取决于移动路径和覆盖范围。阶段 0 没有同口径的射线与上传诊断，不填虚构命中率。
 
 ### Hybrid RC 分流
 
-同一条主房间 Hybrid 历史测试，取第 31、62、93、124、155、186、217、248 帧，合计 21312 个方向。阶段 1 Live 追踪 21312 次，随后有 5167 个结果被 Baked 覆盖。阶段 2 与候选均只执行 16145 次 Live 追踪，覆盖数为 0，减少 24.24% 的 Live 方向。Baked 仍检测这批方向，因此这不是整帧提速 24.24%。[阶段 1 历史记录](../bin/gi-p1-hist-diag/history/engine.log)、[阶段 2 分流历史记录](../bin/gi-p2a-hist/history/engine.log)、[候选诊断](../bin/gi-ab/rc/history/engine.log)。
+同一条主房间 Hybrid 历史测试，取第 31、62、93、124、155、186、217、248 帧，合计 21312 个方向。阶段 1 Live 追踪 21312 次，随后有 5167 个结果被 Baked 覆盖。阶段 2 与候选均只执行 16145 次 Live 追踪，覆盖数为 0，减少 24.24% 的 Live 方向。Baked 仍检测这批方向，因此这不是整帧提速 24.24%。[阶段 1 历史记录](../../bin/gi-p1-hist-diag/history/engine.log)、[阶段 2 分流历史记录](../../bin/gi-p2a-hist/history/engine.log)、[候选诊断](../../bin/gi-ab/rc/history/engine.log)。
 
 候选关闭光泽时全局显存从正常 Hybrid 的约 617.0 MiB 降至 606.5 MiB。启用光泽时比阶段 2 高约 0.6 MiB。阶段 0 到候选的常规 Hybrid 净减少约 29.1 MiB。这个结果不表示帧间缓存或显存泄漏已得到长时间验证。

@@ -5,7 +5,7 @@
 在引擎仓库根目录执行以下命令。每次指定新目录。
 
 ~~~powershell
-python tests/ayionphos_gi/lab/run.py bin/godot.windows.editor.x86_64.aygi.console.exe bin/gi-reference
+python tests/ayionphos_gi/lab/run.py bin/godot.windows.editor.x86_64.console.exe bin/gi-reference
 ~~~
 
 无参考只采集。完整自动化验收需 --suite all --ci --baseline 上一验收目录 --anchor 长期验收目录，并检查 verdict.json 的 release。完整命令、历史问题索引、性能说明与验收流程见[测试手册](../../../docs/ayionphos_gi_testing.md)。
@@ -32,4 +32,4 @@ lab 和 room 每项预热 112 帧，静止保存 256 帧，其他保存连续 80
 - jump999 是相邻帧差的 P99.9。连续两个变化方向相反时，取两次变化绝对值的较小者作为反跳强度。pop999 为其 P99.9，peak 是单像素最大值。burst_ppm 是最严重一帧反跳超过 3 个亮度码的像素占比乘一百万。它统计受影响的面积，一个亮斑可覆盖很多像素。多帧缓变、真实反射移动和拖影需要结合往返、停稳及截图辨别。
 - 近景运动默认门槛为 peak ≤ 32、pop999 ≤ 6、burst_ppm ≤ 6000、mae ≤ 0.65。近景静止要求 mae ≤ 0.25、sigma ≤ 0.65。独立工程另检查镜面、漫反射、发光、移除和灯光响应。相对门槛见 [run.py](run.py)，多数时域项为基线 × 1.25 加各自容差。门槛以本机数据起步，未覆盖所有 GPU。
 - worst 和 xy 指向反跳面积最大帧及其中最强点附近的裁剪中心。burst 图从左到右是前帧、当前帧、后帧。pair 图固定基线的帧号和位置，上旧下新。peak 热图只显示检测区域，放大 16 倍。所有亮度均为显示空间码值，保留亮度阶跃和单点脉冲单元测试。
-- 单组案例共用渲染器，预热后仍可能有历史关联。lifecycle 另测重叠提交顺序、发光颜色更新与非均匀缩放。dynamic 检查共享数据多体积，stress 检查连续运动和切换。任意材质热换、跨平台和长时间资源泄漏仍待验证。更多测试设计见[评审第 8 节](../../../docs/ayionphos_gi_review.md)。
+- 单组案例共用渲染器，预热后仍可能有历史关联。lifecycle 另测重叠提交顺序、发光颜色更新与非均匀缩放。dynamic 检查共享数据多体积，stress 检查连续运动和切换。任意材质热换、跨平台和长时间资源泄漏仍待验证。更多测试设计见[技术评审与路线图](../../../docs/ayionphos_gi_review.md)。

@@ -1,3 +1,5 @@
+> 历史资料，仅反映记录时的设计或测试条件。当前实现与验收状态见[技术评审](../ayionphos_gi_review.md)。
+
 # AyionphosGI — Godot 4.8 类 Lumen 混合全局光照系统架构设计说明书
 
 > **版本**：v1.0 Architecture Specification  
