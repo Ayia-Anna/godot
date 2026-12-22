@@ -21,6 +21,7 @@ python $gi $engine bin/gi-stress --suite stress
 python $gi $engine bin/gi-odd --suite stress --size 959x539 --diag
 python $gi $engine bin/gi-images --suite visual
 python $gi $engine bin/gi-bench --suite perf --size 1920x1080
+python $gi $engine bin/gi-moving-materials --suite material_perf
 python $gi $engine bin/gi-bench-next --suite perf --size 1920x1080 --ci --baseline bin/gi-bench-previous --anchor bin/gi-bench-long
 python $gi $engine bin/gi-history --suite history
 python $gi $engine bin/gi-dynamic --suite dynamic
@@ -58,10 +59,17 @@ python tests/ayionphos_gi/test_regressions.py
 | lifecycle | 独立材质烘焙检查，六球室 19 个连续状态 | 检查自定义 Shader、静态数据保存和动态层的增删改 |
 | dynamic | 隔墙走廊与双体积实例，26 个画面及材质缓存检查 | 验证 `SEMI_BAKED` RC 交棒前后、静态墙前后（开/关 RC）、无墙远近对照、多实例隔离和自定义材质异步注入 |
 | perf | 三个关卡，21 种负载 | 不读回画面，单独计时 |
+| material_perf | 六球室，1、10、50 个移动刚体，各 4 种材质处理方式 | 独立运行，在同一次采集中对比内置、缓存命中、恒定实时和动画实时。独立于 all 和跨版本 CI |
 | stress | 六球室、展厅、主房间，15 段连续序列 | 运动与恢复、切换、遮挡、镜面、资源更新、边界 |
 | visual / all | 全部七组画质 / 全部八组 | 画质验收 / 完整验收 |
 
 主房间使用原关卡和引用依赖的本地副本。展厅只保留搭建所需的代码和烘焙资源，去掉网页 UI 与移动光球。主房间依赖物理灯光，工程统一开启物理单位。六球室点光源用 4π² 流明乘原能量，展厅平行光用 π 勒克斯乘原能量，间接能量乘 1/π，自发光基础强度取 1。这样补偿引擎直接光和 GI 对非物理单位的不同换算。迁移后应重新建立基线。场景依赖与截图含本地美术资产，公开分发前需核对授权。
+
+### 动态材质性能对照
+
+`material_perf` 复用 `perf` 的 Hybrid 六球室、相机不可见的 BoxMesh 代理和运动轨迹。每个代理独立持有网格和材质，自定义材质共享 Shader 程序。内置、缓存和恒定实时都输出强度 40 的红光，动画实时用 TIME 在 32～48 间变化。两个实时组均请求 15 Hz。各组轮换顺序跑 4 轮，每轮预热 96 帧、计时 360 帧。计时前检查所有表面已经提交过采集，缓存组还要求没有待完成任务，计时期间没有新增采集。
+
+先查 `verdict.json`，再看 `material_perf/index.html`、`timings.csv` 与 `report.json` 的分轮差值。帧时为相邻绘制完成信号间的实时时间，覆盖异步工作对吞吐的影响。CPU 调用时间单独计量 `inject_dynamic_meshes()`，不含内部定时更新和异步回调。视口 GPU 时间也不覆盖全部后台工作。关闭垂直同步，固定模拟步长不限制实际帧率。每个 BoxMesh 占一批，用新增批数除以总秒数及物体数得到每物体平均提交频率。每帧一批的上限可能使实际频率低于目标。报告不包含冷启动成本。
 
 ### 新增的回退检查
 

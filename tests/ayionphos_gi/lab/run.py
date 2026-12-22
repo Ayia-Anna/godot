@@ -187,7 +187,7 @@ def capture_group(args, group, dest):
         return
     dest.mkdir()
     cases = {"history":checks.HISTORY,"lifecycle":checks.STATES,"dynamic":checks.DYNAMIC,
-             "perf":checks.PERF,"stress":[]}[group]
+             "perf":checks.PERF,"material_perf":[],"stress":[]}[group]
     extra = ["--ay-gi-profile","--ay-ray-stats"] if args.diag else []
     if group == "lifecycle":
         extra.append("--ay-bake-stats")
@@ -211,6 +211,9 @@ def measure(group,dest,ref,diag):
     if group=="stress":
         from stress import evaluate
         return evaluate(dest,ref,diag)
+    if group=="material_perf":
+        from material_perf import evaluate
+        return evaluate(dest)
     return {"perf":checks.performance,"dynamic":checks.dynamic,"lifecycle":checks.lifecycle}[group](dest,ref)
 
 
@@ -283,7 +286,7 @@ def main():
     p=argparse.ArgumentParser(description="Run only the self-contained GI Lab project.")
     p.add_argument("engine",type=Path)
     p.add_argument("out",type=Path)
-    p.add_argument("--suite",choices=["all","visual",*GROUPS],default="all")
+    p.add_argument("--suite",choices=["all","visual","material_perf",*GROUPS],default="all")
     p.add_argument("--size",default="960x540")
     p.add_argument("--baseline",type=Path)
     p.add_argument("--anchor",type=Path,help="Reviewed long-term reference")
@@ -296,6 +299,8 @@ def main():
     w,h=map(int,a.size.split("x"))
     if h<270 or abs(w/h-16/9)>.005:
         p.error("Calibrated views require 16:9, at least 480x270")
+    if a.suite=="material_perf" and (a.ci or a.baseline or a.anchor):
+        p.error("material_perf compares modes within one run. Use perf for cross-build CI.")
     if a.ci and not (a.baseline and a.anchor):
         p.error("--ci requires --baseline and --anchor")
     if a.anchor and (not a.baseline or a.anchor.resolve()==a.baseline.resolve()):
