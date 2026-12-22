@@ -1,5 +1,6 @@
 """Offline metrics for consecutive, uncompressed frames. Units are 8-bit display codes."""
 import math
+from guard import hotspots
 
 import numpy as np
 from PIL import Image, ImageFilter
@@ -7,9 +8,10 @@ from PIL import Image, ImageFilter
 
 def frames(path):
     w, h = map(int, np.fromfile(path, "<u4", 2))
-    if min(w, h) < 128 or path.stat().st_size != 8 + 80 * w * h * 3:
+    n = 256 if path.stem.startswith("still-") else 80
+    if min(w, h) < 128 or path.stat().st_size != 8 + n * w * h * 3:
         raise ValueError(f"Truncated capture {path}")
-    return np.memmap(path, dtype=np.uint8, offset=8, mode="r", shape=(80, h, w, 3))
+    return np.memmap(path, dtype=np.uint8, offset=8, mode="r", shape=(n, h, w, 3))
 
 
 def warp(w, h, step, motion):
@@ -21,6 +23,10 @@ def warp(w, h, step, motion):
         d = step * 0.0015 / 0.27
         return (1, -d * math.cos(.755), d * (y * math.cos(.755) - f * math.sin(.755)), 0, 1, 0, 0, 0)
     a = step * 0.0025
+    if motion == "slow":
+        a = step * .00035
+    if motion == "brake":
+        a = .06 * (step / 24)**3
     c, s = math.cos(a), math.sin(a)
     b = c + x * s / f
     return tuple(np.array([c - x*s/f, 0, s*(f + x*x/f), -y*s/f, 1, y*(b-1), -s/f, 0]) / b)
@@ -32,15 +38,35 @@ def heat(path, a, gain):
 
 def spikes(a, mask):
     # A jump captures steps. An impulse has to reverse on the next frame.
-    delta = np.diff(a, axis=0)
-    impulse = np.maximum(0, np.minimum(abs(delta[1:]), abs(delta[:-1]))) * (delta[1:] * delta[:-1] < 0)
-    jumps = abs(delta[:, mask])
-    pops = impulse[:, mask]
-    worst = int(np.argmax((pops > 3).sum(1))) + 1
-    return dict(mae=jumps.mean(), jump999=np.percentile(jumps, 99.9),
-                pop999=np.percentile(pops, 99.9), pop_ppm=(pops > 3).mean()*1e6,
-                burst_ppm=(pops > 3).mean(1).max()*1e6, worst=worst,
-                peak=pops.max(), p99frame=np.percentile(jumps, 99, axis=1).max()), impulse.max(0)
+    # The warped samples are integral 8-bit codes. Histograms avoid building
+    # several full-size float videos for a 256-frame still.
+    def percentile(hist, q):
+        rank = (hist.sum()-1)*q
+        lo = int(rank)
+        v = np.searchsorted(hist.cumsum(), [lo, math.ceil(rank)], side="right")
+        return float(v[0]+(rank-lo)*(v[1]-v[0]))
+
+    jumps = np.zeros(256, np.int64)
+    pops = np.zeros_like(jumps)
+    peak = np.zeros(mask.shape, np.uint8)
+    per_frame = []
+    counts = []
+    for i in range(1,len(a)):
+        d = a[i].astype(np.int16)-a[i-1].astype(np.int16)
+        hist = np.bincount(abs(d[mask]), minlength=256)
+        jumps += hist
+        per_frame.append(percentile(hist,.99))
+        if i>1:
+            impulse = np.where((d>0)!=(prev>0),np.minimum(abs(d),abs(prev)),0).astype(np.uint8)
+            np.maximum(peak,impulse,out=peak)
+            hist = np.bincount(impulse[mask], minlength=256)
+            pops += hist
+            counts.append(hist[4:].sum())
+        prev = d
+    return dict(mae=jumps@np.arange(256)/jumps.sum(), jump999=percentile(jumps,.999),
+                pop999=percentile(pops,.999), pop_ppm=pops[4:].sum()/pops.sum()*1e6,
+                burst_ppm=max(counts)/mask.sum()*1e6, worst=int(np.argmax(counts))+1,
+                peak=int(np.flatnonzero(pops)[-1]), p99frame=max(per_frame)), peak
 
 
 def motion_metrics(path, room, baseline=None):
@@ -50,7 +76,7 @@ def motion_metrics(path, room, baseline=None):
     luma = []
     for i, rgb in enumerate(data):
         frame = Image.fromarray(rgb).convert("L")
-        if (motion.startswith("yaw") or motion == "slide") and 0 < i < 48:
+        if (motion.startswith("yaw") or motion in ("slide","slow","brake")) and 0 < i < 48:
             frame = frame.transform((w,h), Image.Transform.PERSPECTIVE, warp(w,h,min(i,48-i),motion),
                                     Image.Resampling.BILINEAR)
         luma.append(np.asarray(frame))
@@ -69,6 +95,8 @@ def motion_metrics(path, room, baseline=None):
         raise ValueError("Insufficient valid receiver area")
     seq = a[:49] if motion != "still" else a
     stats, peak = spikes(seq, mask)
+    if room:
+        stats.update(hotspots(seq,mask))
     edges = valid & (span >= 9)
     stats["edges999"] = np.percentile(peak[edges], 99.9) if edges.any() else 0
     if room:
@@ -86,7 +114,7 @@ def motion_metrics(path, room, baseline=None):
     stats["coverage"] = mask.mean()
     stats["return_mae"] = abs(a[:24,mask] - a[48:24:-1,mask]).mean()
     stats["settle"] = abs(a[48:56,mask].mean(0) - a[-8:,mask].mean(0)).mean()
-    heat(path.with_suffix(".peak.png"),peak*mask,16)
+    heat(path.with_suffix(".peak.png"),peak.astype(float)*mask,16)
     idx = stats["worst"]
     # Show compensated samples at t-1,t,t+1 around the worst burst.
     strength = np.minimum(abs(a[idx]-a[idx-1]),abs(a[idx]-a[idx+1])) * mask

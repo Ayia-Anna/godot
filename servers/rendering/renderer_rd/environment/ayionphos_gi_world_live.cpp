@@ -37,6 +37,15 @@
 
 using namespace RendererRD;
 
+static _FORCE_INLINE_ uint64_t _wl_fnv1a_bytes(uint64_t p_hash, const void *p_data, size_t p_size) {
+	const uint8_t *bytes = reinterpret_cast<const uint8_t *>(p_data);
+	for (size_t i = 0; i < p_size; i++) {
+		p_hash ^= uint64_t(bytes[i]);
+		p_hash *= 1099511628211ULL;
+	}
+	return p_hash;
+}
+
 static _FORCE_INLINE_ void _wl_add_uniform(LocalVector<RD::Uniform> &r_uniforms, RD::UniformType p_type, uint32_t p_binding, RID p_id) {
 	RD::Uniform u;
 	u.uniform_type = p_type;
@@ -87,6 +96,9 @@ void AyionphosGIWorldLive::free() {
 		RD::get_singleton()->free_rid(pos_lights_ssbo);
 		pos_lights_ssbo = RID();
 	}
+	last_sdfgi_key = RID();
+	last_lighting_hash = 0;
+	steady_frames = 0;
 	direct_light_shader.version_free(direct_light_version);
 }
 
@@ -238,6 +250,29 @@ void AyionphosGIWorldLive::update_direct_light(
 		RD::get_singleton()->buffer_update(pos_lights_ssbo, 0, pos_lights.size() * sizeof(PositionalLightGPU), pos_lights.ptr());
 	}
 
+	// Hash scene lighting, sky, exposure, bounce feedback, and cascade origins so light or clipmap changes
+	// trigger an immediate 100% update while steady lighting amortizes indirect bounce refresh across 4/8 phases.
+	uint64_t lighting_hash = 14695981039346656037ULL;
+	lighting_hash = _wl_fnv1a_bytes(lighting_hash, ubo.cascade_offset_tocell, sizeof(ubo.cascade_offset_tocell));
+	lighting_hash = _wl_fnv1a_bytes(lighting_hash, ubo.sky_color_energy, sizeof(ubo.sky_color_energy));
+	lighting_hash = _wl_fnv1a_bytes(lighting_hash, &ubo.cascade_count, sizeof(uint32_t) * 3u);
+	lighting_hash = _wl_fnv1a_bytes(lighting_hash, &ubo.bounce_feedback, sizeof(float));
+	lighting_hash = _wl_fnv1a_bytes(lighting_hash, &ubo.has_sky_radiance, sizeof(uint32_t));
+	if (dir_count > 0u) {
+		lighting_hash = _wl_fnv1a_bytes(lighting_hash, ubo.dir_lights, dir_count * sizeof(DirectionalLightGPU));
+	}
+	if (!pos_lights.is_empty()) {
+		lighting_hash = _wl_fnv1a_bytes(lighting_hash, pos_lights.ptr(), pos_lights.size() * sizeof(PositionalLightGPU));
+	}
+	RID sdfgi_key = p_sdfgi->cascades[0].sdf_tex;
+	if (sdfgi_key != last_sdfgi_key || lighting_hash != last_lighting_hash || p_frame_index < 8u) {
+		last_sdfgi_key = sdfgi_key;
+		last_lighting_hash = lighting_hash;
+		steady_frames = 0u;
+	} else if (steady_frames < 64u) {
+		steady_frames++;
+	}
+
 	for (uint32_t c = 0; c < cascade_count; c++) {
 		RD::get_singleton()->buffer_copy(p_sdfgi->cascades[c].solid_cell_dispatch_buffer_storage, p_sdfgi->cascades[c].solid_cell_dispatch_buffer_call, 0, 0, sizeof(uint32_t) * 4);
 	}
@@ -253,13 +288,17 @@ void AyionphosGIWorldLive::update_direct_light(
 		GI::SDFGI::Cascade &cas = p_sdfgi->cascades[c];
 		ubo.cascade_idx = c;
 
-		// Full update on dirty/initial frames, 2-frame interleaved amortization thereafter for smooth WebGPU performance
-		if (cas.all_dynamic_lights_dirty || p_frame_index < 6u) {
+		// Full update on dirty/light-change/initial frames; steady frames amortize cascade 0 across 4 phases
+		// and coarser cascades 1..2 across 8 phases to cut steady-state GPU relight cost by ~70%.
+		if (cas.all_dynamic_lights_dirty || p_frame_index < 8u || steady_frames < 2u) {
 			ubo.process_offset = 0;
 			ubo.process_increment = 1;
+		} else if (c == 0u) {
+			ubo.process_offset = p_frame_index & 3u;
+			ubo.process_increment = 4u;
 		} else {
-			ubo.process_offset = (p_frame_index + c) & 1u;
-			ubo.process_increment = 2u;
+			ubo.process_offset = (p_frame_index + c * 3u) & 7u;
+			ubo.process_increment = 8u;
 		}
 		cas.all_dynamic_lights_dirty = false;
 

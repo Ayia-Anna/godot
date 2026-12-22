@@ -93,13 +93,14 @@ void main() {
 	ivec2 full_pos = clamp(ivec2(floor(uv * vec2(ay_frame.screen_size))), ivec2(0), ay_frame.screen_size - ivec2(1));
 	vec2 full_uv = (vec2(full_pos) + 0.5) * ay_frame.inv_screen_size;
 
-	vec4 rough_spec = texelFetch(sampler2D(raw_rough_specular, point_sampler), out_pos, 0);
 	float dev_z = texelFetch(sampler2D(depth_buffer, point_sampler), full_pos, 0).r;
 	if (dev_z <= 0.0) {
-		imageStore(dst_resolved_specular, out_pos, rough_spec);
+		imageStore(dst_resolved_specular, out_pos, vec4(0.0));
 		imageStore(dst_refl_hit_dist, out_pos, vec4(0.0));
 		return;
 	}
+
+	vec4 rough_spec = texelFetch(sampler2D(raw_rough_specular, point_sampler), out_pos, 0);
 
 	vec4 nr = texelFetch(sampler2D(normal_roughness_buffer, point_sampler), full_pos, 0);
 	vec3 world_normal;

@@ -90,6 +90,12 @@ public:
 		COMPACT_MODE_MAX,
 	};
 
+	enum WorldTraceMode {
+		WORLD_TRACE_DEFAULT,
+		WORLD_TRACE_HYBRID_INDEXED,
+		WORLD_TRACE_MAX,
+	};
+
 	enum BakedTraceMode {
 		BAKED_TRACE_FINAL,
 		BAKED_TRACE_HYBRID_PREPASS,
@@ -291,7 +297,9 @@ public:
 		RID adaptive_probe_buf;
 		RID compacted_count_buf[4];
 		RID compacted_rays_buf;
+		RID hybrid_miss_indices_buf;
 		uint32_t max_compacted_rays = 0;
+		uint32_t glossy_unused_frames = 0;
 #ifdef DEBUG_ENABLED
 		static constexpr uint32_t RAY_STATS_UINTS = 32;
 		RID ray_stats_diffuse;
@@ -305,6 +313,9 @@ public:
 		AyionphosGIRadianceCache::State rc_state;
 
 		void ensure_buffers(const Size2i &p_internal_size, RSE::EnvironmentAyionphosGIQuality p_quality, const QualityConfig &p_cfg);
+		void ensure_glossy_buffers();
+		void free_glossy_buffers();
+		void ensure_hybrid_miss_buffer();
 		void reset_history() { history_valid = false; }
 
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override {}
@@ -354,7 +365,7 @@ private:
 
 		AyionphosWorldTraceShaderRD world_trace;
 		RID world_trace_version;
-		RID world_trace_pipeline;
+		RID world_trace_pipelines[WORLD_TRACE_MAX];
 
 		AyionphosBakedTraceShaderRD baked_trace;
 		RID baked_trace_version;

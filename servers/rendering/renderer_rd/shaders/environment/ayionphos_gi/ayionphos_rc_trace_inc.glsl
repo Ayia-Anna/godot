@@ -73,7 +73,7 @@ bool sample_rc(AyRCCoverage p_coverage, vec3 p_world_pos, vec3 p_origin, vec3 p_
 			continue;
 		}
 
-		weight *= rc_receiver_visibility(mix(receiver, probe_pos, 0.5));
+		weight *= rc_receiver_visibility(receiver, probe_pos);
 		vec3 to_receiver = receiver - probe_pos;
 		float receiver_dist = length(to_receiver);
 		if (receiver_dist > 0.20 && weight > 1e-4) {

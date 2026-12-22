@@ -27,7 +27,7 @@ const report = __RESULTS__;
 const el = id => document.getElementById(id);
 const num = n => n.toFixed(3);
 el('status').before(document.createTextNode(report.device + ' · '));
-el('status').textContent = report.failures.length ? report.failures.join(' · ') : '本轮检查通过';
+el('status').textContent = report.failures.length ? report.failures.join(' · ') : '已采集，验收见总报告';
 for (const [key, v] of Object.entries(report)) {
   if (v.return_mae !== undefined) {
     el('mode').add(new Option(key,key));

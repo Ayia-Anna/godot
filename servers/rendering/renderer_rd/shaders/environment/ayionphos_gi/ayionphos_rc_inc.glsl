@@ -35,6 +35,8 @@ struct AyRCUniformData {
 	uint enabled;
 	uint max_updates;
 	float prev_exposure_to_current;
+	vec4 dyn_dirty_min; // xyz = world min of recently changed dynamic AABB, w = 1.0 if active
+	vec4 dyn_dirty_max; // xyz = world max of recently changed dynamic AABB, w = dynamic_epoch
 };
 
 uint ay_rc_toroidal_cell_index(uint p_clipmap, ivec3 p_world_cell) {

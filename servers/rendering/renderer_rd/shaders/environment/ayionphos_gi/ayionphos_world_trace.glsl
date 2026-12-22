@@ -65,6 +65,12 @@ layout(set = 0, binding = 12, std430) restrict readonly buffer RCProbeMetaBuf {
 	AyRCProbeMeta meta[];
 }
 rc_meta;
+#ifdef MODE_HYBRID_INDEXED
+layout(set = 0, binding = 13, std430) restrict readonly buffer HybridMissIndicesBuf {
+	uint indices[];
+}
+hybrid_miss_indices;
+#endif
 
 // Set 1: 3 Live Clipmap Cascades (SDF + Light + Aniso0 + Aniso1 = 12) + Sky Octmap (1) -> 15 total sampled textures (<= 16 WebGPU limit)
 layout(set = 1, binding = 0) uniform texture3D sdf_cascade_0;
@@ -152,8 +158,9 @@ vec3 sample_aniso_radiance(uint p_c, vec3 p_uvw, vec3 p_ray_dir) {
 	return hit_light * aniso_weight;
 }
 
-float rc_receiver_visibility(vec3 p_midpoint) {
-	vec3 midpoint = vec3(p_midpoint.x, p_midpoint.y * world_trace.y_mult, p_midpoint.z);
+float rc_receiver_visibility(vec3 p_receiver, vec3 p_probe_pos) {
+	vec3 pt = mix(p_receiver, p_probe_pos, 0.5);
+	vec3 midpoint = vec3(pt.x, pt.y * world_trace.y_mult, pt.z);
 	for (uint c = 0u; c < world_trace.cascade_count; c++) {
 		vec4 cascade = world_trace.cascade_offset_tocell[c];
 		vec3 grid_pos = (midpoint - cascade.xyz) * cascade.w;
@@ -174,7 +181,12 @@ void main() {
 		return;
 	}
 
+#ifdef MODE_HYBRID_INDEXED
+	uint ray_idx = hybrid_miss_indices.indices[idx];
+	AyCompactedRay entry = compacted_rays.rays[ray_idx];
+#else
 	AyCompactedRay entry = compacted_rays.rays[idx];
+#endif
 	vec3 probe_world_pos = entry.origin_dist.xyz;
 	float last_vis_dist = entry.origin_dist.w;
 	vec3 ray_dir = normalize(entry.dir_packed.xyz);

@@ -15,7 +15,7 @@ pre{overflow:auto}#status{color:#78dfb4}summary{cursor:pointer}
 <script>
 const data=__DATA__;
 const el=k=>document.getElementById(k), pick=el('pick');
-el('status').textContent=data.failures.length?'FAIL · '+data.failures.join(' / '):'PASS';
+el('status').textContent=data.failures.length?'FAIL · '+data.failures.join(' / '):'MEASURED';
 if(data.failures.length) el('status').style.color='#ff987d';
 el('device').textContent=[data.device,data.engine,data.reference||'无对照版本'].join(' · ');
 for(const k in data.cases) pick.add(new Option(k,k));

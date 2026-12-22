@@ -1010,6 +1010,60 @@ constexpr int DYN_BRICKS_AXIS = DYN_DIM / DYN_BRICK_DIM; // 12
 constexpr int DYN_TOTAL_BRICKS = DYN_BRICKS_AXIS * DYN_BRICKS_AXIS * DYN_BRICKS_AXIS; // 1728
 constexpr int DYN_TOTAL_CELLS = DYN_DIM * DYN_DIM * DYN_DIM; // 110592
 constexpr uint32_t DYN_PATCH_MAGIC = 0x41594450u; // "AYDP"
+constexpr uint32_t DYN_DIFFUSE_TAG = 31u << 27u; // Exponent 31 reserved for non-emissive diffuse/black dynamic voxels
+constexpr uint32_t DYN_SHADOW_BIT = 1u << 24u; // Bit 24 inside diffuse tag marks direct-light shadow casters
+
+static _FORCE_INLINE_ uint32_t _dyn_encode_material(const Ref<BaseMaterial3D> &p_material, bool p_casts_shadow) {
+	if (p_material.is_valid() && p_material->get_feature(BaseMaterial3D::FEATURE_EMISSION)) {
+		Color em = p_material->get_emission().srgb_to_linear() * p_material->get_emission_energy_multiplier();
+		uint32_t rgbe = em.to_rgbe9995();
+		if (rgbe != 0u) {
+			// Clamp exponent <= 30 so E5 == 31 stays exclusively reserved for non-emissive diffuse/occluder voxels.
+			if ((rgbe >> 27u) == 31u) {
+				rgbe = (30u << 27u) | 0x07FFFFFFu;
+			}
+			return rgbe;
+		}
+	}
+	uint32_t rgb = 0u;
+	if (p_casts_shadow) {
+		if (p_material.is_valid()) {
+			Color alb = p_material->get_albedo().srgb_to_linear();
+			uint32_t r = uint32_t(CLAMP(int(Math::round(alb.r * 255.0f)), 0, 255));
+			uint32_t g = uint32_t(CLAMP(int(Math::round(alb.g * 255.0f)), 0, 255));
+			uint32_t b = uint32_t(CLAMP(int(Math::round(alb.b * 255.0f)), 0, 255));
+			rgb = r | (g << 8u) | (b << 16u);
+		} else {
+			rgb = 0x00CCCCCCu;
+		}
+	}
+	return DYN_DIFFUSE_TAG | (p_casts_shadow ? DYN_SHADOW_BIT : 0u) | rgb;
+}
+
+// Strictly commutative and associative merge so overlapping dynamic meshes produce order-independent results (ab == ba).
+// Emissive voxels take priority over non-emissive diffuse/occluder voxels.
+static _FORCE_INLINE_ uint32_t _dyn_merge_voxel(uint32_t p_a, uint32_t p_b) {
+	if (p_a == 0u) {
+		return p_b;
+	}
+	if (p_b == 0u) {
+		return p_a;
+	}
+	const bool a_diff = (p_a >> 27u) == 31u;
+	const bool b_diff = (p_b >> 27u) == 31u;
+	if (!a_diff && !b_diff) {
+		return MAX(p_a, p_b);
+	}
+	if (!a_diff) {
+		return p_a;
+	}
+	if (!b_diff) {
+		return p_b;
+	}
+	const uint32_t shadow = (p_a | p_b) & DYN_SHADOW_BIT;
+	const uint32_t rgb = MAX(p_a & 0x00FFFFFFu, p_b & 0x00FFFFFFu);
+	return DYN_DIFFUSE_TAG | shadow | rgb;
+}
 
 struct DynSurfaceCacheKey {
 	ObjectID mesh_id;
@@ -1255,14 +1309,8 @@ void AyionphosGIVolume::_inject_dynamic_meshes_full(const TypedArray<MeshInstanc
 				continue;
 			}
 			Ref<BaseMaterial3D> material = instance->get_active_material(surface);
-			uint32_t value = 0;
-			if (material.is_valid() && material->get_feature(BaseMaterial3D::FEATURE_EMISSION)) {
-				value = (material->get_emission().srgb_to_linear() * material->get_emission_energy_multiplier()).to_rgbe9995();
-			}
-			// Zero is empty. A nonzero exponent with zero mantissas represents opaque black.
-			if (!value) {
-				value = 1u << 27;
-			}
+			const bool casts_shadow = instance->get_cast_shadows_setting() != GeometryInstance3D::SHADOW_CASTING_SETTING_OFF;
+			uint32_t value = _dyn_encode_material(material, casts_shadow);
 			for (Face3 face : triangles->get_faces()) {
 				for (Vector3 &v : face.vertex) {
 					v = (transform.xform(v) - bounds.position) * scale;
@@ -1285,7 +1333,7 @@ void AyionphosGIVolume::_inject_dynamic_meshes_full(const TypedArray<MeshInstanc
 							lo = lo.min(pos);
 							hi = hi.max(pos);
 							uint32_t &cell = cells[2 + x + dim * (y + dim * z)];
-							cell = MAX(cell, value);
+							cell = _dyn_merge_voxel(cell, value);
 						}
 					}
 				}
@@ -1380,19 +1428,14 @@ void AyionphosGIVolume::inject_dynamic_meshes(const TypedArray<MeshInstance3D> &
 		const uint64_t mesh_gen = *gen_ptr;
 
 		cur_surfaces.clear();
+		const bool casts_shadow = instance->get_cast_shadows_setting() != GeometryInstance3D::SHADOW_CASTING_SETTING_OFF;
 		const int surf_count = mesh->get_surface_count();
 		for (int surface = 0; surface < surf_count; surface++) {
 			if (mesh->surface_get_primitive_type(surface) != Mesh::PRIMITIVE_TRIANGLES) {
 				continue;
 			}
 			Ref<BaseMaterial3D> material = instance->get_active_material(surface);
-			uint32_t value = 0;
-			if (material.is_valid() && material->get_feature(BaseMaterial3D::FEATURE_EMISSION)) {
-				value = (material->get_emission().srgb_to_linear() * material->get_emission_energy_multiplier()).to_rgbe9995();
-			}
-			if (!value) {
-				value = 1u << 27;
-			}
+			uint32_t value = _dyn_encode_material(material, casts_shadow);
 			DynSurfaceBinding sb;
 			sb.mesh_id = mesh_id;
 			sb.surface = surface;
@@ -1470,7 +1513,7 @@ void AyionphosGIVolume::inject_dynamic_meshes(const TypedArray<MeshInstance3D> &
 		uint32_t write = 0;
 		for (uint32_t r = 0; r < scratch_voxels.size(); r++) {
 			if (write > 0 && scratch_voxels[write - 1].cell == scratch_voxels[r].cell) {
-				scratch_voxels[write - 1].value = MAX(scratch_voxels[write - 1].value, scratch_voxels[r].value);
+				scratch_voxels[write - 1].value = _dyn_merge_voxel(scratch_voxels[write - 1].value, scratch_voxels[r].value);
 			} else {
 				scratch_voxels[write++] = scratch_voxels[r];
 			}
@@ -1543,7 +1586,7 @@ void AyionphosGIVolume::inject_dynamic_meshes(const TypedArray<MeshInstance3D> &
 					if (sp.brick == b) {
 						for (uint32_t k = sp.begin; k < sp.end; k++) {
 							const DynBrickVoxel &bv = ti->voxels[k];
-							cells[bv.cell] = MAX(cells[bv.cell], bv.value);
+							cells[bv.cell] = _dyn_merge_voxel(cells[bv.cell], bv.value);
 						}
 						break;
 					}

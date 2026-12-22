@@ -86,6 +86,10 @@ layout(set = 0, binding = 10) uniform texture2D sky_irradiance;
 
 layout(set = 0, binding = 11) uniform sampler linear_sampler;
 layout(set = 0, binding = 12) uniform sampler linear_mipmap_sampler;
+layout(set = 0, binding = 13, std430) restrict readonly buffer DynamicVoxelBuffer {
+	uint words[];
+}
+dynamic_grid;
 
 layout(rgba16f, set = 0, binding = 14) uniform restrict writeonly image3D dst_light_atlas;
 layout(rgba8, set = 0, binding = 15) uniform restrict writeonly image3D dst_aniso0_atlas;
@@ -153,6 +157,49 @@ float trace_baked_sdf_shadow(vec3 p_local_origin, vec3 p_local_dir, float p_max_
 		}
 	}
 	return min_vis;
+}
+
+// Fast occupied-AABB + 48^3 DDA shadow occlusion test against dynamic shadow-casting geometry.
+float trace_dynamic_shadow(vec3 p_local_origin, vec3 p_local_dir, float p_max_dist_m) {
+	const int dim = 48;
+	vec3 inv_dir = vec3(
+			abs(p_local_dir.x) > 1e-6 ? 1.0 / p_local_dir.x : 1e6,
+			abs(p_local_dir.y) > 1e-6 ? 1.0 / p_local_dir.y : 1e6,
+			abs(p_local_dir.z) > 1e-6 ? 1.0 / p_local_dir.z : 1e6);
+	vec3 cell_size = (bdata.vol.local_max_inv_voxel.xyz - bdata.vol.local_min_voxel.xyz) / float(dim);
+	ivec3 low = ay_baked_unpack_xyz10(dynamic_grid.words[0]);
+	ivec3 high = ay_baked_unpack_xyz10(dynamic_grid.words[1]);
+	float entry;
+	float exit_t;
+	if (!ay_baked_intersect_aabb(p_local_origin, inv_dir, bdata.vol.local_min_voxel.xyz + vec3(low) * cell_size,
+			bdata.vol.local_min_voxel.xyz + vec3(high + 1) * cell_size, entry, exit_t)) {
+		return 1.0;
+	}
+	float t = max(0.0, entry);
+	float end_t = min(p_max_dist_m, exit_t);
+	if (t >= end_t) {
+		return 1.0;
+	}
+	vec3 grid_origin = (p_local_origin - bdata.vol.local_min_voxel.xyz) / cell_size;
+	ivec3 cell = clamp(ivec3(floor(grid_origin + p_local_dir * t / cell_size)), low, high);
+	ivec3 step_dir = ivec3(sign(p_local_dir));
+	vec3 next_t = (vec3(cell + max(step_dir, ivec3(0))) - grid_origin) * cell_size * inv_dir;
+	next_t = mix(next_t, vec3(1e20), lessThan(abs(p_local_dir), vec3(1e-6)));
+	vec3 delta = cell_size * abs(inv_dir);
+	for (int i = 0; i < 3 * dim && t < end_t; i++) {
+		uint value = dynamic_grid.words[2 + cell.x + dim * (cell.y + dim * cell.z)];
+		if (ay_baked_dyn_casts_shadow(value)) {
+			return 0.0;
+		}
+		t = min(next_t.x, min(next_t.y, next_t.z));
+		ivec3 advance = ivec3(lessThanEqual(next_t, vec3(t)));
+		cell += advance * step_dir;
+		if (any(lessThan(cell, low)) || any(greaterThan(cell, high))) {
+			break;
+		}
+		next_t += vec3(advance) * delta;
+	}
+	return 1.0;
 }
 
 vec3 sample_rc_hemisphere_bounce(uint p_pool_idx, vec3 p_normal) {
@@ -312,7 +359,11 @@ void main() {
 			float vis = 1.0;
 			if (shadow_opacity > 0.0) {
 				vec3 ray_start_l = local_pos + local_aniso_dir[k] * (vox_size * 0.85) + to_light_l * (vox_size * 0.55);
-				vis = mix(1.0, trace_baked_sdf_shadow(ray_start_l, to_light_l, 128.0), shadow_opacity);
+				float s_vis = trace_baked_sdf_shadow(ray_start_l, to_light_l, 128.0);
+				if (s_vis > 0.001 && (bdata.vol.brick_grid_size.w & 2) != 0) {
+					s_vis *= trace_dynamic_shadow(ray_start_l, to_light_l, 128.0);
+				}
+				vis = mix(1.0, s_vis, shadow_opacity);
 			}
 			light_accum[k] += face_albedo[k] * lcol * (ndotl * vis);
 		}
@@ -358,7 +409,11 @@ void main() {
 		if (pos_lights.data[i].spot_info.w > 0.5 && dist > vox_size * 1.5) {
 			vec3 to_light_l = normalize(world_to_vol_rot * to_light_w);
 			vec3 ray_start_l = local_pos + sign(to_light_l) * (vox_size * 0.55) + to_light_l * (vox_size * 0.50);
-			vis = trace_baked_sdf_shadow(ray_start_l, to_light_l, max(dist - vox_size * 1.2, 0.0));
+			float max_shadow_d = max(dist - vox_size * 1.2, 0.0);
+			vis = trace_baked_sdf_shadow(ray_start_l, to_light_l, max_shadow_d);
+			if (vis > 0.001 && (bdata.vol.brick_grid_size.w & 2) != 0) {
+				vis *= trace_dynamic_shadow(ray_start_l, to_light_l, max_shadow_d);
+			}
 		}
 
 		if (vis > 0.001) {
@@ -390,9 +445,15 @@ void main() {
 			vec3 current;
 			float confidence = sample_rc_trilinear_bounce(world_pos, world_aniso_dir[k], vox_size * 0.85, current);
 			if (confidence > 0.0) {
+				vec3 cur_unexp = current / exposure;
 				float alpha = count == 0u ? 1.0 : confidence / float(min(count + 1u, 4u));
+				float delta = length(ay_reinhard_tonemap(cur_unexp) - ay_reinhard_tonemap(history));
+				if (bdata.pad0 != 0u) {
+					float dyn_shock = smoothstep(0.06, 0.22, delta);
+					alpha = max(alpha, confidence * mix(0.25, 0.85, dyn_shock));
+				}
 				count = min(count + 1u, 4u);
-				history = mix(history, current / exposure, alpha);
+				history = mix(history, cur_unexp, alpha);
 				packed[k] = ay_baked_encode_rgbe9995(history);
 				face_counts = (face_counts & ~(7u << shift)) | (count << shift);
 			}

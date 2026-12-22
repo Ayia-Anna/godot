@@ -16,7 +16,19 @@ struct AyBakedVolumeData {
 	ivec4 brick_grid_size; // xyz = grid_size / 4, w = enabled (1 or 0)
 	ivec4 atlas_bricks; // xyz = brick atlas count along X/Y/Z, w = total allocated bricks
 	vec4 inv_atlas_texels; // xyz = 1.0 / (atlas_bricks * 5), w = inv_coarse_max_dist
+	vec4 dyn_ambient_irradiance; // rgb = fallback diffuse irradiance for non-emissive dynamic hits, w = unused
 };
+
+#define AY_BAKED_DYN_DIFFUSE_EXP 31u
+#define AY_BAKED_DYN_SHADOW_BIT (1u << 24u)
+
+bool ay_baked_dyn_is_diffuse(uint p_word) {
+	return (p_word >> 27u) == AY_BAKED_DYN_DIFFUSE_EXP;
+}
+
+bool ay_baked_dyn_casts_shadow(uint p_word) {
+	return ay_baked_dyn_is_diffuse(p_word) && ((p_word & AY_BAKED_DYN_SHADOW_BIT) != 0u);
+}
 
 // Compact 48-byte (3 x uvec4) static geometry surface voxel (ZERO lighting baked!)
 struct AyBakedSurfaceVoxel {

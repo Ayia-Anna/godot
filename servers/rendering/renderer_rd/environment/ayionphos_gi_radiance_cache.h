@@ -52,7 +52,7 @@ public:
 	static constexpr uint32_t BORDER_RES = 10;
 	static constexpr uint32_t MAX_UPDATES_PER_FRAME = 512;
 #ifdef DEBUG_ENABLED
-	static constexpr uint32_t RC_STATS_UINTS = 8;
+	static constexpr uint32_t RC_STATS_UINTS = 12;
 #endif
 
 	enum Mode {
@@ -74,6 +74,8 @@ public:
 		uint32_t enabled;
 		uint32_t max_updates;
 		float prev_exposure_to_current;
+		float dyn_dirty_min[4];
+		float dyn_dirty_max[4];
 	};
 
 	struct ProbeMetaGPU {
@@ -89,7 +91,7 @@ public:
 		RID probe_meta_buf;
 		RID update_queue_buf;
 		RID indirect_buf;
-		RID hybrid_mask_buf; // MAX_UPDATES_PER_FRAME x uvec4 (64-bit Baked hit mask + reset/push flags for Hybrid RC)
+		RID hybrid_mask_buf; // MAX_UPDATES_PER_FRAME x uvec4 (64-bit Baked hit mask + reset/diagnostic flags for Hybrid RC)
 		RID radiance_atlas; // 640x640 RGBA16F (64x64 probes x 10x10 bordered oct)
 		RID depth_atlas; // 512x512 R32F (64x64 probes x 8x8 parallax hit dist)
 		RID trace_scratch_tex; // 512x64 RGBA16F (512 updated probes x 8x8 interior)
@@ -126,7 +128,10 @@ public:
 			bool p_enabled,
 			bool p_reset,
 			float p_prev_exposure_ratio,
-			uint32_t p_max_updates);
+			uint32_t p_max_updates,
+			bool p_dyn_dirty = false,
+			const AABB &p_dyn_dirty_aabb = AABB(),
+			uint32_t p_dyn_epoch = 0u);
 
 	void update_cache(
 			RD::ComputeListID &r_cl,

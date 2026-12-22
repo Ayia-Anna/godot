@@ -191,7 +191,7 @@ void AyionphosGIRadianceCache::ensure_state(State &r_state) {
 	r_state.trace_scratch_tex = _rc_create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, 64u * PROBE_RES, (MAX_UPDATES_PER_FRAME / 64u) * PROBE_RES);
 #ifdef DEBUG_ENABLED
 	if (enable_ray_stats) {
-		r_state.rc_stats_buf = RD::get_singleton()->storage_buffer_create(RC_STATS_UINTS * sizeof(uint32_t));
+		r_state.rc_stats_buf = RD::get_singleton()->storage_buffer_create((RC_STATS_UINTS + 3u * MAX_UPDATES_PER_FRAME) * sizeof(uint32_t));
 	}
 #endif
 
@@ -205,7 +205,10 @@ void AyionphosGIRadianceCache::prepare_frame(
 		bool p_enabled,
 		bool p_reset,
 		float p_prev_exposure_ratio,
-		uint32_t p_max_updates) {
+		uint32_t p_max_updates,
+		bool p_dyn_dirty,
+		const AABB &p_dyn_dirty_aabb,
+		uint32_t p_dyn_epoch) {
 	ensure_state(r_state);
 
 	if (p_reset) {
@@ -241,6 +244,21 @@ void AyionphosGIRadianceCache::prepare_frame(
 	ubo.enabled = p_enabled ? 1u : 0u;
 	ubo.max_updates = CLAMP(p_max_updates, 64u, MAX_UPDATES_PER_FRAME);
 	ubo.prev_exposure_to_current = CLAMP(p_prev_exposure_ratio, 0.1f, 10.0f);
+	if (p_dyn_dirty) {
+		Vector3 dmin = p_dyn_dirty_aabb.position;
+		Vector3 dmax = p_dyn_dirty_aabb.position + p_dyn_dirty_aabb.size;
+		ubo.dyn_dirty_min[0] = dmin.x;
+		ubo.dyn_dirty_min[1] = dmin.y;
+		ubo.dyn_dirty_min[2] = dmin.z;
+		ubo.dyn_dirty_min[3] = 1.0f;
+		ubo.dyn_dirty_max[0] = dmax.x;
+		ubo.dyn_dirty_max[1] = dmax.y;
+		ubo.dyn_dirty_max[2] = dmax.z;
+		ubo.dyn_dirty_max[3] = float(p_dyn_epoch & 0x7FFFFFu);
+	} else {
+		ubo.dyn_dirty_min[3] = 0.0f;
+		ubo.dyn_dirty_max[3] = 0.0f;
+	}
 
 	RD::get_singleton()->buffer_update(r_state.ubo, 0, sizeof(RadianceCacheUBO), &ubo);
 }
@@ -342,6 +360,7 @@ void AyionphosGIRadianceCache::update_cache(
 		_rc_add_uniform(u0, RD::UNIFORM_TYPE_SAMPLER, 13, p_point_sampler);
 		if (has_live) {
 			_rc_add_uniform(u0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 14, r_state.hybrid_mask_buf);
+			_rc_add_uniform(u0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 16, p_world_trace_ubo);
 		}
 
 		LocalVector<RD::Uniform> u1;
@@ -350,6 +369,12 @@ void AyionphosGIRadianceCache::update_cache(
 		_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 2, p_baked_vol->light_atlas_tex);
 		_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 3, p_baked_vol->aniso0_atlas_tex);
 		_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 4, p_baked_vol->aniso1_atlas_tex);
+		if (has_live) {
+			const uint32_t count = p_live_world->cascades.size();
+			for (uint32_t c = 0; c < AyionphosGIWorldLive::MAX_CASCADES; c++) {
+				_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 5u + c, p_live_world->cascades[MIN(c, count - 1u)].sdf_tex);
+			}
+		}
 
 		RD::get_singleton()->compute_list_bind_compute_pipeline(r_cl, pipelines[trace_mode]);
 		RD::get_singleton()->compute_list_bind_uniform_set(r_cl, usc->get_cache_vec(s, 0, u0), 0);

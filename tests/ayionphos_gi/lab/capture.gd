@@ -1,6 +1,6 @@
 extends SceneTree
 
-# This script can also be run from the SteampunkWebsite project. No assets are saved.
+# Only use the local GI Lab snapshot.
 const ROOM = "res://Arts/Scenes/L_MainRoom/L_MainRoom.tscn"
 var out: String
 var cam: Camera3D
@@ -16,7 +16,11 @@ func _initialize():
 func pose(kind: String, i: int):
 	cam.transform = origin
 	var step = max(0, 24 - abs(i - 24))
-	if kind.begins_with("yaw"):
+	if kind == "slow":
+		cam.basis = origin.basis * Basis(Vector3.UP, step * 0.00035)
+	elif kind == "brake":
+		cam.basis = origin.basis * Basis(Vector3.UP, 0.06 * pow(step / 24.0, 3))
+	elif kind.begins_with("yaw"):
 		cam.basis = origin.basis * Basis(Vector3.UP, step * 0.0025)
 	elif kind == "slide":
 		cam.position.x += step * 0.0015
@@ -64,7 +68,7 @@ func run():
 			quit(2)
 			return
 		var times = []
-		for i in range(-112, 80):
+		for i in range(-112, 256 if kind == "still" else 80):
 			pose(kind, i)
 			if fixture:
 				fixture.animate_case(kind, i)

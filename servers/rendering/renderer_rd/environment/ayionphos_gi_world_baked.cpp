@@ -44,6 +44,15 @@ using namespace RendererRD;
 static constexpr uint32_t BAKED_SURFACE_VOXEL_BYTES = 48;
 static constexpr uint32_t BAKED_BOUNCE_HISTORY_BYTES = 8 * sizeof(uint32_t);
 
+static _FORCE_INLINE_ uint64_t _wb_fnv1a_bytes(uint64_t p_hash, const void *p_data, size_t p_size) {
+	const uint8_t *bytes = reinterpret_cast<const uint8_t *>(p_data);
+	for (size_t i = 0; i < p_size; i++) {
+		p_hash ^= uint64_t(bytes[i]);
+		p_hash *= 1099511628211ULL;
+	}
+	return p_hash;
+}
+
 static _FORCE_INLINE_ void _wb_free_rid(RID &r_rid) {
 	if (r_rid.is_valid()) {
 		RD::get_singleton()->free_rid(r_rid);
@@ -72,6 +81,30 @@ void AyionphosGIWorldBaked::BakedVolume::free_gpu_data() {
 	_wb_free_rid(aniso1_atlas_tex);
 	has_data = false;
 	surface_voxel_count = 0;
+	for (uint32_t i = 0; i <= RELIGHT_PHASES; i++) {
+		phase_offsets[i] = 0;
+	}
+	last_lighting_hash = 0;
+	steady_frames = 0;
+	last_relit_dynamic_epoch = 0;
+	for (DirtyRegion &region : recent) {
+		region.expires = 0;
+	}
+	dyn_dirty_frames_left = 0;
+	dyn_quiet_frames = 8;
+	dyn_full_relight_left = 0;
+	has_prev_dyn_bounds = false;
+}
+
+void AyionphosGIWorldBaked::BakedVolume::refresh_dynamic_bounds() {
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	dyn_dirty_frames_left = 0;
+	for (const DirtyRegion &region : recent) {
+		if (region.expires > frame) {
+			dirty_dyn_world_aabb = dyn_dirty_frames_left ? dirty_dyn_world_aabb.merge(region.bounds) : region.bounds;
+			dyn_dirty_frames_left = MAX(dyn_dirty_frames_left, uint32_t(region.expires - frame));
+		}
+	}
 }
 
 void AyionphosGIWorldBaked::init(bool p_use_octmap_array) {
@@ -166,22 +199,32 @@ void AyionphosGIWorldBaked::volume_allocate_data(
 	vol->voxel_size = MAX(p_voxel_size, 0.01f);
 	vol->surface_voxel_count = uint32_t(p_surface_voxels_data.size()) / BAKED_SURFACE_VOXEL_BYTES;
 
-	// Shared brick borders duplicate surface records. Put every copy of a grid voxel in the same
-	// update phase so both bricks write identical lighting and accumulate the same history.
+	// Shared brick borders duplicate surface records. Partition into 8 deterministic spatial phases
+	// keyed by voxel grid parity (x&1, y&1, z&1) so every duplicate border copy updates in the same phase
+	// and steady lighting only refreshes 1/8 of surface voxels per frame.
 	PackedByteArray surface_voxels;
 	surface_voxels.resize(vol->surface_voxel_count * BAKED_SURFACE_VOXEL_BYTES);
 	const uint8_t *source = p_surface_voxels_data.ptr();
 	uint8_t *dest = surface_voxels.ptrw();
-	uint32_t first = 0;
-	uint32_t last = vol->surface_voxel_count;
+	uint32_t phase_counts[RELIGHT_PHASES] = {};
+	for (uint32_t i = 0; i < vol->surface_voxel_count; i++) {
+		uint32_t grid_xyz = decode_uint32(source + i * BAKED_SURFACE_VOXEL_BYTES);
+		uint32_t phase = (grid_xyz & 1u) | (((grid_xyz >> 10u) & 1u) << 1u) | (((grid_xyz >> 20u) & 1u) << 2u);
+		phase_counts[phase]++;
+	}
+	vol->phase_offsets[0] = 0;
+	uint32_t phase_cursors[RELIGHT_PHASES] = {};
+	for (uint32_t p = 0; p < RELIGHT_PHASES; p++) {
+		phase_cursors[p] = vol->phase_offsets[p];
+		vol->phase_offsets[p + 1u] = vol->phase_offsets[p] + phase_counts[p];
+	}
 	for (uint32_t i = 0; i < vol->surface_voxel_count; i++) {
 		const uint8_t *voxel = source + i * BAKED_SURFACE_VOXEL_BYTES;
 		uint32_t grid_xyz = decode_uint32(voxel);
-		uint32_t phase = (grid_xyz ^ (grid_xyz >> 10u) ^ (grid_xyz >> 20u)) & 1u;
-		uint32_t dst_index = phase == 0 ? first++ : --last;
+		uint32_t phase = (grid_xyz & 1u) | (((grid_xyz >> 10u) & 1u) << 1u) | (((grid_xyz >> 20u) & 1u) << 2u);
+		uint32_t dst_index = phase_cursors[phase]++;
 		memcpy(dest + dst_index * BAKED_SURFACE_VOXEL_BYTES, voxel, BAKED_SURFACE_VOXEL_BYTES);
 	}
-	vol->first_phase_count = first;
 
 	RD *rd = RD::get_singleton();
 	vol->volume_ubo = rd->uniform_buffer_create(sizeof(BakedVolumeUBO));
@@ -282,11 +325,34 @@ void AyionphosGIWorldBaked::volume_set_enabled(RID p_volume, bool p_enabled) {
 void AyionphosGIWorldBaked::volume_set_dynamic_voxels(RID p_volume, const PackedByteArray &p_voxels) {
 	BakedVolume *vol = volume_owner.get_or_null(p_volume);
 	ERR_FAIL_NULL(vol);
+	auto mark_dyn_dirty = [&](const AABB &p_aabb) {
+		const uint64_t frame = RSG::rasterizer->get_frame_number();
+		BakedVolume::DirtyRegion &region = vol->recent[frame % BakedVolume::DIRTY_FRAMES];
+		const uint64_t expires = frame + BakedVolume::DIRTY_FRAMES;
+		region.bounds = region.expires == expires ? region.bounds.merge(p_aabb) : p_aabb;
+		region.expires = expires;
+		vol->dynamic_epoch++;
+	};
+	auto unpack_dyn_world_aabb = [&](uint32_t p_lo_word, uint32_t p_hi_word) -> AABB {
+		Vector3 lo_c(float(p_lo_word & 0x3FFu), float((p_lo_word >> 10u) & 0x3FFu), float((p_lo_word >> 20u) & 0x3FFu));
+		Vector3 hi_c(float(p_hi_word & 0x3FFu) + 1.0f, float((p_hi_word >> 10u) & 0x3FFu) + 1.0f, float((p_hi_word >> 20u) & 0x3FFu) + 1.0f);
+		Vector3 cell_sz = vol->local_bounds.size / 48.0f;
+		AABB local_aabb(vol->local_bounds.position + lo_c * cell_sz, (hi_c - lo_c) * cell_sz);
+		return vol->transform.xform(local_aabb);
+	};
 	if (p_voxels.is_empty()) {
-#ifdef DEBUG_ENABLED
 		if (vol->dynamic_voxels.is_valid()) {
+#ifdef DEBUG_ENABLED
 			dynamic_upload_stats.clear_calls++;
+#endif
+			if (vol->has_prev_dyn_bounds) {
+				mark_dyn_dirty(vol->prev_dyn_world_aabb);
+				vol->has_prev_dyn_bounds = false;
+			} else if (vol->has_data) {
+				mark_dyn_dirty(vol->transform.xform(vol->local_bounds));
+			}
 		}
+#ifdef DEBUG_ENABLED
 		dynamic_upload_stats.last_upload_bytes = 0;
 #endif
 		_wb_free_rid(vol->dynamic_voxels);
@@ -298,10 +364,18 @@ void AyionphosGIWorldBaked::volume_set_dynamic_voxels(RID p_volume, const Packed
 
 	RD *rd = RD::get_singleton();
 	if (uint32_t(p_voxels.size()) == FULL_BYTES) {
+		const uint32_t *words = reinterpret_cast<const uint32_t *>(p_voxels.ptr());
 		if (vol->dynamic_voxels.is_null()) {
 			vol->dynamic_voxels = rd->storage_buffer_create(FULL_BYTES, p_voxels);
 		} else {
 			rd->buffer_update(vol->dynamic_voxels, 0, FULL_BYTES, p_voxels.ptr());
+		}
+		if (vol->has_data) {
+			AABB cur_aabb = unpack_dyn_world_aabb(words[0], words[1]);
+			AABB merged = vol->has_prev_dyn_bounds ? vol->prev_dyn_world_aabb.merge(cur_aabb) : cur_aabb;
+			mark_dyn_dirty(merged);
+			vol->prev_dyn_world_aabb = cur_aabb;
+			vol->has_prev_dyn_bounds = true;
 		}
 #ifdef DEBUG_ENABLED
 		dynamic_upload_stats.upload_calls++;
@@ -332,6 +406,13 @@ void AyionphosGIWorldBaked::volume_set_dynamic_voxels(RID p_volume, const Packed
 		rd->buffer_update(vol->dynamic_voxels, byte_offset, byte_size, &words[cursor]);
 		cursor += cell_count;
 		uploaded_bytes += byte_size;
+	}
+	if (vol->has_data) {
+		AABB cur_aabb = unpack_dyn_world_aabb(words[1], words[2]);
+		AABB merged = vol->has_prev_dyn_bounds ? vol->prev_dyn_world_aabb.merge(cur_aabb) : cur_aabb;
+		mark_dyn_dirty(merged);
+		vol->prev_dyn_world_aabb = cur_aabb;
+		vol->has_prev_dyn_bounds = true;
 	}
 #ifdef DEBUG_ENABLED
 	dynamic_upload_stats.upload_calls++;
@@ -409,6 +490,11 @@ void AyionphosGIWorldBaked::_fill_volume_ubo(const BakedVolume &p_vol, BakedVolu
 	r_ubo.inv_atlas_texels[1] = 1.0f / float(MAX(p_vol.atlas_bricks.y * int(BRICK_STRIDE), 1));
 	r_ubo.inv_atlas_texels[2] = 1.0f / float(MAX(p_vol.atlas_bricks.z * int(BRICK_STRIDE), 1));
 	r_ubo.inv_atlas_texels[3] = 1.0f / 32.0f;
+
+	r_ubo.dyn_ambient_irradiance[0] = 0.0f;
+	r_ubo.dyn_ambient_irradiance[1] = 0.0f;
+	r_ubo.dyn_ambient_irradiance[2] = 0.0f;
+	r_ubo.dyn_ambient_irradiance[3] = 0.0f;
 }
 
 void AyionphosGIWorldBaked::update_direct_light(
@@ -440,7 +526,6 @@ void AyionphosGIWorldBaked::update_direct_light(
 
 	BakedLightUBO ubo = {};
 	_fill_volume_ubo(*p_vol, ubo.vol);
-	RD::get_singleton()->buffer_update(p_vol->volume_ubo, 0, sizeof(BakedVolumeUBO), &ubo.vol);
 
 	ubo.sky_color_energy[0] = p_fallback_sky_color.r;
 	ubo.sky_color_energy[1] = p_fallback_sky_color.g;
@@ -452,6 +537,8 @@ void AyionphosGIWorldBaked::update_direct_light(
 
 	uint32_t dir_count = 0;
 	LocalVector<AyionphosGIWorldLive::PositionalLightGPU> pos_lights;
+	Vector3 vol_center_w = p_vol->transform.xform(p_vol->local_bounds.get_center());
+	Color dyn_amb = p_fallback_sky_color * (p_sky_energy * p_exposure_norm * 0.25f);
 
 	auto process_light_instance = [&](RID p_li) {
 		if (!light_storage->owns_light_instance(p_li)) {
@@ -495,6 +582,7 @@ void AyionphosGIWorldBaked::update_direct_light(
 			dl.color_shadow[1] = col.g;
 			dl.color_shadow[2] = col.b;
 			dl.color_shadow[3] = RSG::light_storage->light_has_shadow(base) ? RSG::light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_OPACITY) : 0.0f;
+			dyn_amb += col * (energy * 0.20f);
 		} else if (ltype == RSE::LIGHT_OMNI || ltype == RSE::LIGHT_SPOT) {
 			if (pos_lights.size() >= MAX_POS_LIGHTS) {
 				return;
@@ -528,6 +616,15 @@ void AyionphosGIWorldBaked::update_direct_light(
 			pl.spot_info[2] = 1.0f / MAX(RSG::light_storage->light_get_param(base, RSE::LIGHT_PARAM_SPOT_ATTENUATION), 1e-4f);
 			pl.spot_info[3] = RSG::light_storage->light_has_shadow(base) ? 1.0f : 0.0f;
 			pos_lights.push_back(pl);
+
+			float dist_to_vol = MAX(lxf.origin.distance_to(vol_center_w), 0.75f);
+			if (dist_to_vol < radius) {
+				float nd = dist_to_vol / radius;
+				float nd2 = nd * nd;
+				float fade = MAX(1.0f - nd2 * nd2, 0.0f);
+				float atten = fade * fade * Math::pow(dist_to_vol, -pl.dir_attenuation[3]);
+				dyn_amb += col * (energy * atten * 0.25f);
+			}
 		}
 	};
 
@@ -537,21 +634,68 @@ void AyionphosGIWorldBaked::update_direct_light(
 		}
 	}
 
+	ubo.vol.dyn_ambient_irradiance[0] = CLAMP(dyn_amb.r, 0.0f, 12.0f);
+	ubo.vol.dyn_ambient_irradiance[1] = CLAMP(dyn_amb.g, 0.0f, 12.0f);
+	ubo.vol.dyn_ambient_irradiance[2] = CLAMP(dyn_amb.b, 0.0f, 12.0f);
+	ubo.vol.dyn_ambient_irradiance[3] = 0.0f;
+	RD::get_singleton()->buffer_update(p_vol->volume_ubo, 0, sizeof(BakedVolumeUBO), &ubo.vol);
+
 	ubo.directional_count = dir_count;
 	ubo.positional_count = pos_lights.size();
 	if (!pos_lights.is_empty()) {
 		RD::get_singleton()->buffer_update(pos_lights_ssbo, 0, pos_lights.size() * sizeof(AyionphosGIWorldLive::PositionalLightGPU), pos_lights.ptr());
 	}
 
-	// Full update on dirty/initial frames, then alternate the two grid-voxel phases.
-	ubo.process_count = p_vol->surface_voxel_count;
-	if (!p_vol->lights_dirty && p_frame_index >= 6u) {
-		if ((p_frame_index & 1u) == 0) {
-			ubo.process_count = p_vol->first_phase_count;
-		} else {
-			ubo.process_offset = p_vol->first_phase_count;
-			ubo.process_count -= ubo.process_offset;
+	// Hash lights, sky, exposure, and bounce feedback.
+	// Light changes run a full surface relight immediately; steady lighting amortizes across 8 spatial phases.
+	// Discrete dynamic changes (insert/move/clear) trigger a short 3-frame full refresh so bounce history flushes cleanly,
+	// while continuous per-frame dynamic animation (e.g. moving doors / 50 dynamic meshes) runs at 2/8 (25%) per frame.
+	uint64_t lighting_hash = 14695981039346656037ULL;
+	lighting_hash = _wb_fnv1a_bytes(lighting_hash, ubo.sky_color_energy, sizeof(ubo.sky_color_energy));
+	lighting_hash = _wb_fnv1a_bytes(lighting_hash, &ubo.directional_count, sizeof(uint32_t) * 2u);
+	lighting_hash = _wb_fnv1a_bytes(lighting_hash, &ubo.bounce_feedback, sizeof(float) * 2u + sizeof(uint32_t));
+	if (dir_count > 0u) {
+		lighting_hash = _wb_fnv1a_bytes(lighting_hash, ubo.dir_lights, dir_count * sizeof(BakedLightUBO::DirectionalLight));
+	}
+	if (!pos_lights.is_empty()) {
+		lighting_hash = _wb_fnv1a_bytes(lighting_hash, pos_lights.ptr(), pos_lights.size() * sizeof(AyionphosGIWorldLive::PositionalLightGPU));
+	}
+	if (p_vol->lights_dirty || lighting_hash != p_vol->last_lighting_hash || p_frame_index < 8u) {
+		p_vol->last_lighting_hash = lighting_hash;
+		p_vol->steady_frames = 0u;
+	} else if (p_vol->steady_frames < 64u) {
+		p_vol->steady_frames++;
+	}
+
+	const bool dyn_epoch_changed = (p_vol->dynamic_epoch != p_vol->last_relit_dynamic_epoch);
+	if (dyn_epoch_changed) {
+		p_vol->last_relit_dynamic_epoch = p_vol->dynamic_epoch;
+		if (p_vol->dynamic_voxels.is_null() || p_vol->dyn_quiet_frames >= 2u) {
+			p_vol->dyn_full_relight_left = 3u;
 		}
+		p_vol->dyn_quiet_frames = 0u;
+	} else if (p_vol->dyn_quiet_frames < 64u) {
+		p_vol->dyn_quiet_frames++;
+	}
+
+	const bool dyn_changed = p_vol->dyn_dirty_frames_left > 0u;
+	ubo.pad0 = dyn_changed ? 1u : 0u;
+
+	if (p_vol->lights_dirty || p_frame_index < 8u || p_vol->steady_frames < 4u || p_vol->dyn_full_relight_left > 0u) {
+		ubo.process_offset = 0;
+		ubo.process_count = p_vol->surface_voxel_count;
+		if (p_vol->dyn_full_relight_left > 0u) {
+			p_vol->dyn_full_relight_left--;
+		}
+	} else if (p_vol->steady_frames < 24u || dyn_changed) {
+		// Post-light-change settle window or continuous dynamic animation: refresh 2 consecutive phases (25%) per frame.
+		uint32_t pair = (p_frame_index & 3u) * 2u;
+		ubo.process_offset = p_vol->phase_offsets[pair];
+		ubo.process_count = p_vol->phase_offsets[pair + 2u] - ubo.process_offset;
+	} else {
+		uint32_t phase = p_frame_index & (RELIGHT_PHASES - 1u);
+		ubo.process_offset = p_vol->phase_offsets[phase];
+		ubo.process_count = p_vol->phase_offsets[phase + 1u] - ubo.process_offset;
 	}
 	p_vol->lights_dirty = false;
 
@@ -574,6 +718,7 @@ void AyionphosGIWorldBaked::update_direct_light(
 		_wb_add_uniform(u, RD::UNIFORM_TYPE_TEXTURE, 10, p_sky_tex);
 		_wb_add_uniform(u, RD::UNIFORM_TYPE_SAMPLER, 11, p_linear_sampler);
 		_wb_add_uniform(u, RD::UNIFORM_TYPE_SAMPLER, 12, p_linear_mipmap_sampler);
+		_wb_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 13, p_vol->dynamic_voxels.is_valid() ? p_vol->dynamic_voxels : p_vol->indirection_buf);
 		_wb_add_uniform(u, RD::UNIFORM_TYPE_IMAGE, 14, p_vol->light_atlas_tex);
 		_wb_add_uniform(u, RD::UNIFORM_TYPE_IMAGE, 15, p_vol->aniso0_atlas_tex);
 		_wb_add_uniform(u, RD::UNIFORM_TYPE_IMAGE, 16, p_vol->aniso1_atlas_tex);

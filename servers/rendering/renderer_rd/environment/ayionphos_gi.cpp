@@ -168,6 +168,9 @@ static void _ayionphos_rc_stats_rays_result(const Vector<uint8_t> &p_bytes, cons
 	const uint32_t baked_sky = v[5];
 	const uint32_t live_sky = v[6];
 	const uint32_t scheduled = v[7];
+	if (p_mode == "hybrid") {
+		print_line(vformat("AY_RC_ORIGIN frame=%d mixed=%d deferred=%d mismatch=%d max_um=%d", p_frame, v[8], v[9], v[10], v[11]));
+	}
 	const double overwrite_pct = (live_written > 0u) ? (100.0 * double(hybrid_overwrote_live) / double(live_written)) : 0.0;
 	print_line(vformat(
 			"AY_RC_STATS_RAYS mode=%s frame=%d scheduled=%d live_written=%d live_hit=%d live_sky=%d baked_tested=%d baked_hit=%d baked_sky=%d hybrid_overwrote_live=%d overwrite_pct=%.2f",
@@ -369,17 +372,14 @@ void AyionphosGI::RenderBuffersAyionphosGI::free_data() {
 
 	_free_rid(raw_diffuse_tex);
 	_free_rid(raw_specular_tex);
-	_free_rid(glossy_trace_radiance_tex);
-	_free_rid(glossy_trace_hit_tex);
-	_free_rid(glossy_ray_dir_pdf_tex);
-	_free_rid(resolved_specular_tex);
-	_free_rid(refl_hit_dist_tex);
+	free_glossy_buffers();
 
 	_free_rid(adaptive_probe_buf);
 	for (uint32_t i = 0; i < 4; i++) {
 		_free_rid(compacted_count_buf[i]);
 	}
 	_free_rid(compacted_rays_buf);
+	_free_rid(hybrid_miss_indices_buf);
 #ifdef DEBUG_ENABLED
 	_free_rid(ray_stats_diffuse);
 	_free_rid(ray_stats_glossy);
@@ -474,17 +474,12 @@ void AyionphosGI::RenderBuffersAyionphosGI::ensure_buffers(const Size2i &p_inter
 
 	raw_diffuse_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, integrate_size.x, integrate_size.y);
 	raw_specular_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, integrate_size.x, integrate_size.y);
-	glossy_trace_radiance_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, hiz_size.x, hiz_size.y);
-	glossy_trace_hit_tex = _create_tex_2d(RD::DATA_FORMAT_R32_UINT, hiz_size.x, hiz_size.y);
-	glossy_ray_dir_pdf_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, hiz_size.x, hiz_size.y);
-	resolved_specular_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, integrate_size.x, integrate_size.y);
-	refl_hit_dist_tex = _create_tex_2d(RD::DATA_FORMAT_R32_SFLOAT, integrate_size.x, integrate_size.y);
+	glossy_unused_frames = 0;
 
 	uint32_t adaptive_uints = 1u + max_adaptive_probes + num_uniform * (1u + MAX_ADAPTIVE_PER_TILE);
 	adaptive_probe_buf = RD::get_singleton()->storage_buffer_create(adaptive_uints * sizeof(uint32_t));
 	uint32_t probe_rays = (num_uniform + max_adaptive_probes) * probe_trace_res * probe_trace_res;
-	uint32_t glossy_rays = uint32_t(hiz_size.x) * uint32_t(hiz_size.y);
-	max_compacted_rays = MAX(probe_rays, glossy_rays);
+	max_compacted_rays = probe_rays;
 #ifdef DEBUG_ENABLED
 	if (_ayionphos_ray_stats_enabled()) {
 		ray_stats_diffuse = RD::get_singleton()->storage_buffer_create(RAY_STATS_UINTS * sizeof(uint32_t));
@@ -503,6 +498,42 @@ void AyionphosGI::RenderBuffersAyionphosGI::ensure_buffers(const Size2i &p_inter
 	history_valid = false;
 	frame_index = 0;
 	ping_pong = 0;
+}
+
+void AyionphosGI::RenderBuffersAyionphosGI::ensure_glossy_buffers() {
+	glossy_unused_frames = 0;
+	if (!glossy_trace_radiance_tex.is_valid()) {
+		glossy_trace_radiance_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, hiz_size.x, hiz_size.y);
+		glossy_trace_hit_tex = _create_tex_2d(RD::DATA_FORMAT_R32_UINT, hiz_size.x, hiz_size.y);
+		glossy_ray_dir_pdf_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, hiz_size.x, hiz_size.y);
+		resolved_specular_tex = _create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, integrate_size.x, integrate_size.y);
+		refl_hit_dist_tex = _create_tex_2d(RD::DATA_FORMAT_R32_SFLOAT, integrate_size.x, integrate_size.y);
+	}
+	uint32_t glossy_rays = uint32_t(hiz_size.x) * uint32_t(hiz_size.y);
+	if (glossy_rays > max_compacted_rays) {
+		max_compacted_rays = glossy_rays;
+		_free_rid(compacted_rays_buf);
+		compacted_rays_buf = RD::get_singleton()->storage_buffer_create(max_compacted_rays * 48u);
+		if (hybrid_miss_indices_buf.is_valid()) {
+			_free_rid(hybrid_miss_indices_buf);
+			hybrid_miss_indices_buf = RD::get_singleton()->storage_buffer_create(max_compacted_rays * sizeof(uint32_t));
+		}
+	}
+}
+
+void AyionphosGI::RenderBuffersAyionphosGI::free_glossy_buffers() {
+	_free_rid(glossy_trace_radiance_tex);
+	_free_rid(glossy_trace_hit_tex);
+	_free_rid(glossy_ray_dir_pdf_tex);
+	_free_rid(resolved_specular_tex);
+	_free_rid(refl_hit_dist_tex);
+	glossy_unused_frames = 0;
+}
+
+void AyionphosGI::RenderBuffersAyionphosGI::ensure_hybrid_miss_buffer() {
+	if (!hybrid_miss_indices_buf.is_valid() && max_compacted_rays > 0u) {
+		hybrid_miss_indices_buf = RD::get_singleton()->storage_buffer_create(max_compacted_rays * sizeof(uint32_t));
+	}
 }
 
 bool AyionphosGI::is_supported() {
@@ -684,9 +715,12 @@ void AyionphosGI::_ensure_initialized() {
 		}
 		Vector<String> modes;
 		modes.push_back("");
+		modes.push_back("\n#define MODE_HYBRID_INDEXED\n");
 		shaders.world_trace.initialize(modes, defines);
 		shaders.world_trace_version = shaders.world_trace.version_create();
-		shaders.world_trace_pipeline = RD::get_singleton()->compute_pipeline_create(shaders.world_trace.version_get_shader(shaders.world_trace_version, 0));
+		for (int i = 0; i < WORLD_TRACE_MAX; i++) {
+			shaders.world_trace_pipelines[i] = RD::get_singleton()->compute_pipeline_create(shaders.world_trace.version_get_shader(shaders.world_trace_version, i));
+		}
 	}
 
 	// 4D. Tier 2 Semi-Baked Brick Trace (SEMI_BAKED final pass & HYBRID prepass)
@@ -936,8 +970,21 @@ void AyionphosGI::process(
 	float prev_exp_ratio = (rbay->prev_exposure_normalization > 1e-6f) ? CLAMP(p_exposure_normalization / rbay->prev_exposure_normalization, 0.1f, 10.0f) : 1.0f;
 
 	AYIONPHOS_PROFILE_MARK("AyionphosGI RC Prepare");
-	uint32_t rc_budget = (reset_history || rbay->rc_state.rc_frame_index < 4u) ? AyionphosGIRadianceCache::MAX_UPDATES_PER_FRAME : cfg.rc_max_updates;
-	radiance_cache.prepare_frame(rbay->rc_state, p_cam_transform.origin, use_radiance_cache, reset_world_cache, reset_world_cache ? 1.0f : prev_exp_ratio, rc_budget);
+	if (has_baked_world) {
+		active_baked->refresh_dynamic_bounds();
+	}
+	const bool rc_dyn_dirty = has_baked_world && active_baked->dyn_dirty_frames_left > 0u;
+	uint32_t rc_budget = (reset_history || rbay->rc_state.rc_frame_index < 4u || rc_dyn_dirty) ? AyionphosGIRadianceCache::MAX_UPDATES_PER_FRAME : cfg.rc_max_updates;
+	radiance_cache.prepare_frame(
+			rbay->rc_state,
+			p_cam_transform.origin,
+			use_radiance_cache,
+			reset_world_cache,
+			reset_world_cache ? 1.0f : prev_exp_ratio,
+			rc_budget,
+			rc_dyn_dirty,
+			rc_dyn_dirty ? active_baked->dirty_dyn_world_aabb : AABB(),
+			has_baked_world ? active_baked->dynamic_epoch : 0u);
 #ifdef DEBUG_ENABLED
 	if (ray_stats_sample && rbay->rc_state.rc_stats_buf.is_valid()) {
 		RD::get_singleton()->buffer_clear(rbay->rc_state.rc_stats_buf, 0, AyionphosGIRadianceCache::RC_STATS_UINTS * sizeof(uint32_t));
@@ -1107,6 +1154,9 @@ void AyionphosGI::process(
 		if (has_any_world) {
 			flags |= (1u << 6u);
 		}
+		if (rc_dyn_dirty && active_baked->dynamic_voxels.is_null()) {
+			flags |= (1u << 7u); // AY_FLAG_DYNAMIC_CLEARED
+		}
 #ifdef DEBUG_ENABLED
 		if (ray_stats_sample) {
 			flags |= (1u << 31u);
@@ -1123,6 +1173,17 @@ void AyionphosGI::process(
 		RD::get_singleton()->buffer_update(rbay->frame_ubo, 0, sizeof(FrameUBO), &ubo);
 
 		const bool glossy_enabled = (quality != RSE::ENV_AYIONPHOS_GI_QUALITY_WEB_LOW) && (p_max_roughness_glossy > 0.01f);
+		if (glossy_enabled) {
+			rbay->ensure_glossy_buffers();
+		} else if (rbay->glossy_trace_radiance_tex.is_valid()) {
+			rbay->glossy_unused_frames++;
+			if (rbay->glossy_unused_frames >= 32u) {
+				rbay->free_glossy_buffers();
+			}
+		}
+		if (has_baked_world && has_live_world) {
+			rbay->ensure_hybrid_miss_buffer();
+		}
 		if (has_any_world) {
 			uint32_t compact_init[4] = { 0u, rbay->max_compacted_rays, 0u, 0u };
 			RD::get_singleton()->buffer_update(rbay->compacted_count_buf[0], 0, sizeof(compact_init), compact_init);
@@ -1361,6 +1422,19 @@ void AyionphosGI::process(
 		AYIONPHOS_PROFILE_STAGE("AyionphosGI Compact A");
 		// --- Pass 3B & 3C: Compact Unhit Rays + World Scene Trace (Tier 2 Baked / Tier 1 Live / Hybrid) ---
 		if (has_any_world) {
+			auto setup_world_indirect = [&](RID p_count_buf) {
+				RID shader = shaders.compact.version_get_shader(shaders.compact_version, COMPACT_MODE_SETUP_INDIRECT);
+				LocalVector<RD::Uniform> uniforms;
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, p_count_buf);
+				_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, rbay->indirect_args_buf);
+
+				RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.compact_pipelines[COMPACT_MODE_SETUP_INDIRECT]);
+				RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
+				RD::get_singleton()->compute_list_dispatch(cl, 1, 1, 1);
+				RD::get_singleton()->compute_list_add_barrier(cl);
+			};
+
 			auto dispatch_compact = [&](RID p_count_buf) {
 				{
 					RID shader = shaders.compact.version_get_shader(shaders.compact_version, COMPACT_MODE_RAYS);
@@ -1383,24 +1457,13 @@ void AyionphosGI::process(
 					RD::get_singleton()->compute_list_dispatch_indirect(cl, rbay->indirect_args_buf, 0);
 					RD::get_singleton()->compute_list_add_barrier(cl);
 				}
-				{
-					RID shader = shaders.compact.version_get_shader(shaders.compact_version, COMPACT_MODE_SETUP_INDIRECT);
-					LocalVector<RD::Uniform> uniforms;
-					_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
-					_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, p_count_buf);
-					_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, rbay->indirect_args_buf);
-
-					RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.compact_pipelines[COMPACT_MODE_SETUP_INDIRECT]);
-					RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
-					RD::get_singleton()->compute_list_dispatch(cl, 1, 1, 1);
-					RD::get_singleton()->compute_list_add_barrier(cl);
-				}
+				setup_world_indirect(p_count_buf);
 			};
 
 			// First compaction of Screen-Unhit rays
 			dispatch_compact(rbay->compacted_count_buf[0]);
 
-			// Pass 3C-Baked: Tier 2 Sparse 4x4x4 Brick SDF Trace (SEMI_BAKED final, or HYBRID prepass)
+			// Pass 3C-Baked: Tier 2 Sparse 4x4x4 Brick SDF Trace (SEMI_BAKED final, or HYBRID prepass with inline miss compaction)
 			if (has_baked_world) {
 				AYIONPHOS_PROFILE_STAGE("AyionphosGI Baked Trace");
 				BakedTraceMode bmode = has_live_world ? BAKED_TRACE_HYBRID_PREPASS : BAKED_TRACE_FINAL;
@@ -1422,6 +1485,12 @@ void AyionphosGI::process(
 					_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 11, rbay->rc_state.depth_atlas);
 					_add_uniform(uniforms0, RD::UNIFORM_TYPE_SAMPLER, 12, point_sampler);
 					_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 13, rbay->rc_state.probe_meta_buf);
+				} else {
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, rbay->compacted_count_buf[1]);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 9, rbay->hybrid_miss_indices_buf);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 10, rbay->rc_state.ubo);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 11, rbay->rc_state.indirection_buf);
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 12, rbay->rc_state.radiance_atlas);
 				}
 
 				LocalVector<RD::Uniform> uniforms1;
@@ -1445,17 +1514,17 @@ void AyionphosGI::process(
 				RD::get_singleton()->compute_list_add_barrier(cl);
 			}
 
-			// In HYBRID mode, re-compact only rays that escaped the Tier 2 baked volume for Tier 1 fallback
+			// In HYBRID mode, Baked Prepass already compacted missed ray indices inline; only update indirect dispatch args.
 			if (has_baked_world && has_live_world) {
-				AYIONPHOS_PROFILE_STAGE("AyionphosGI Compact A2");
-				dispatch_compact(rbay->compacted_count_buf[1]);
+				setup_world_indirect(rbay->compacted_count_buf[1]);
 			}
 
 			// Pass 3C-Live: Tier 1 Live Clipmap SDF + World Radiance Cache Trilinear Parallax + Sky Fallback
 			if (has_live_world) {
 				AYIONPHOS_PROFILE_STAGE("AyionphosGI Live Trace");
+				WorldTraceMode wmode = has_baked_world ? WORLD_TRACE_HYBRID_INDEXED : WORLD_TRACE_DEFAULT;
 				RID count_buf = has_baked_world ? rbay->compacted_count_buf[1] : rbay->compacted_count_buf[0];
-				RID shader = shaders.world_trace.version_get_shader(shaders.world_trace_version, 0);
+				RID shader = shaders.world_trace.version_get_shader(shaders.world_trace_version, wmode);
 				LocalVector<RD::Uniform> uniforms0;
 				_add_uniform(uniforms0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
 				_add_uniform(uniforms0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 1, rbay->world_trace_ubo);
@@ -1470,6 +1539,9 @@ void AyionphosGI::process(
 				_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 10, rbay->rc_state.depth_atlas);
 				_add_uniform(uniforms0, RD::UNIFORM_TYPE_SAMPLER, 11, point_sampler);
 				_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 12, rbay->rc_state.probe_meta_buf);
+				if (wmode == WORLD_TRACE_HYBRID_INDEXED) {
+					_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 13, rbay->hybrid_miss_indices_buf);
+				}
 
 				uint32_t cascade_count = MIN(uint32_t(p_live_world->cascades.size()), AyionphosGIWorldLive::MAX_CASCADES);
 				LocalVector<RD::Uniform> uniforms1;
@@ -1483,7 +1555,7 @@ void AyionphosGI::process(
 				_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 12, sky_tex);
 				_add_uniform(uniforms1, RD::UNIFORM_TYPE_SAMPLER, 13, linear_mipmap_sampler);
 
-				RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.world_trace_pipeline);
+				RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.world_trace_pipelines[wmode]);
 				RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms0), 0);
 				RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 1, uniforms1), 1);
 #ifdef DEBUG_ENABLED
@@ -1692,6 +1764,12 @@ void AyionphosGI::process(
 						_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 11, rbay->rc_state.depth_atlas);
 						_add_uniform(uniforms0, RD::UNIFORM_TYPE_SAMPLER, 12, point_sampler);
 						_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 13, rbay->rc_state.probe_meta_buf);
+					} else {
+						_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, rbay->compacted_count_buf[3]);
+						_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 9, rbay->hybrid_miss_indices_buf);
+						_add_uniform(uniforms0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 10, rbay->rc_state.ubo);
+						_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 11, rbay->rc_state.indirection_buf);
+						_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 12, rbay->rc_state.radiance_atlas);
 					}
 
 					LocalVector<RD::Uniform> uniforms1;
@@ -1716,37 +1794,14 @@ void AyionphosGI::process(
 				}
 
 				if (has_baked_world && has_live_world) {
-					AYIONPHOS_PROFILE_STAGE("AyionphosGI Glossy Compact B2");
-					RID shader = shaders.glossy_trace.version_get_shader(shaders.glossy_trace_version, GLOSSY_TRACE_COMPACT_HYBRID);
-					LocalVector<RD::Uniform> uniforms;
-					_add_uniform(uniforms, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
-					_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 1, depth_tex);
-					_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 2, normal_roughness_tex);
-					_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 3, rbay->glossy_trace_hit_tex);
-					_add_uniform(uniforms, RD::UNIFORM_TYPE_TEXTURE, 4, rbay->glossy_ray_dir_pdf_tex);
-					_add_uniform(uniforms, RD::UNIFORM_TYPE_SAMPLER, 5, point_sampler);
-					_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 6, rbay->compacted_count_buf[3]);
-					_add_uniform(uniforms, RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, rbay->compacted_rays_buf);
-
-					GlossyTracePushConstant pc;
-					pc.trace_size[0] = rbay->hiz_size.x;
-					pc.trace_size[1] = rbay->hiz_size.y;
-					pc.max_hiz_iterations = cfg.hiz_iterations;
-					pc.max_hiz_mip = rbay->hiz_mip_count - 1;
-
-					RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.glossy_trace_pipelines[GLOSSY_TRACE_COMPACT_HYBRID]);
-					RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms), 0);
-					RD::get_singleton()->compute_list_set_push_constant(cl, &pc, sizeof(pc));
-					RD::get_singleton()->compute_list_dispatch_threads(cl, rbay->hiz_size.x, rbay->hiz_size.y, 1);
-					RD::get_singleton()->compute_list_add_barrier(cl);
-
 					setup_glossy_indirect(rbay->compacted_count_buf[3]);
 				}
 
 				if (has_live_world) {
 					AYIONPHOS_PROFILE_STAGE("AyionphosGI Glossy Live");
+					WorldTraceMode wmode = has_baked_world ? WORLD_TRACE_HYBRID_INDEXED : WORLD_TRACE_DEFAULT;
 					RID count_buf = has_baked_world ? rbay->compacted_count_buf[3] : rbay->compacted_count_buf[2];
-					RID shader = shaders.world_trace.version_get_shader(shaders.world_trace_version, 0);
+					RID shader = shaders.world_trace.version_get_shader(shaders.world_trace_version, wmode);
 					LocalVector<RD::Uniform> uniforms0;
 					_add_uniform(uniforms0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, rbay->frame_ubo);
 					_add_uniform(uniforms0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 1, rbay->world_trace_ubo);
@@ -1761,6 +1816,9 @@ void AyionphosGI::process(
 					_add_uniform(uniforms0, RD::UNIFORM_TYPE_TEXTURE, 10, rbay->rc_state.depth_atlas);
 					_add_uniform(uniforms0, RD::UNIFORM_TYPE_SAMPLER, 11, point_sampler);
 					_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 12, rbay->rc_state.probe_meta_buf);
+					if (wmode == WORLD_TRACE_HYBRID_INDEXED) {
+						_add_uniform(uniforms0, RD::UNIFORM_TYPE_STORAGE_BUFFER, 13, rbay->hybrid_miss_indices_buf);
+					}
 
 					uint32_t cascade_count = MIN(uint32_t(p_live_world->cascades.size()), AyionphosGIWorldLive::MAX_CASCADES);
 					LocalVector<RD::Uniform> uniforms1;
@@ -1774,7 +1832,7 @@ void AyionphosGI::process(
 					_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 12, sky_tex);
 					_add_uniform(uniforms1, RD::UNIFORM_TYPE_SAMPLER, 13, linear_mipmap_sampler);
 
-					RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.world_trace_pipeline);
+					RD::get_singleton()->compute_list_bind_compute_pipeline(cl, shaders.world_trace_pipelines[wmode]);
 					RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 0, uniforms0), 0);
 					RD::get_singleton()->compute_list_bind_uniform_set(cl, usc->get_cache_vec(shader, 1, uniforms1), 1);
 #ifdef DEBUG_ENABLED
@@ -1875,7 +1933,7 @@ void AyionphosGI::process(
 			}
 			if (use_radiance_cache && rbay->rc_state.rc_stats_buf.is_valid()) {
 				RD::get_singleton()->buffer_copy(rbay->rc_state.update_queue_buf, rbay->rc_state.rc_stats_buf, 0, 7u * sizeof(uint32_t), sizeof(uint32_t));
-				RD::get_singleton()->buffer_get_data_async(rbay->rc_state.rc_stats_buf, callable_mp_static(_ayionphos_rc_stats_rays_result).bind(mode_name, int64_t(rbay->frame_index)));
+				RD::get_singleton()->buffer_get_data_async(rbay->rc_state.rc_stats_buf, callable_mp_static(_ayionphos_rc_stats_rays_result).bind(mode_name, int64_t(rbay->frame_index)), 0, AyionphosGIRadianceCache::RC_STATS_UINTS * sizeof(uint32_t));
 				RD::get_singleton()->buffer_get_data_async(rbay->rc_state.probe_meta_buf, callable_mp_static(_ayionphos_rc_stats_age_result).bind(int64_t(rbay->frame_index), int64_t(rbay->rc_state.rc_frame_index)));
 			}
 			AyionphosGIWorldBaked::DynamicUploadStats dyn = world_baked.consume_dynamic_upload_stats();

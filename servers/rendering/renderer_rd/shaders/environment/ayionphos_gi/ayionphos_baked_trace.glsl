@@ -73,6 +73,30 @@ layout(set = 0, binding = 13, std430) restrict readonly buffer RCProbeMetaBuf {
 	AyRCProbeMeta meta[];
 }
 rc_meta;
+#else
+layout(set = 0, binding = 8, std430) restrict buffer HybridMissCountBuf {
+	uint count;
+	uint max_rays;
+	uint pad0;
+	uint pad1;
+}
+hybrid_miss_count;
+layout(set = 0, binding = 9, std430) restrict writeonly buffer HybridMissIndicesBuf {
+	uint indices[];
+}
+hybrid_miss_indices;
+layout(set = 0, binding = 10, std140) uniform RadianceCacheUBO {
+	AyRCUniformData rc;
+};
+layout(set = 0, binding = 11, std430) restrict readonly buffer RCIndirectionBuf {
+	uint pool_idx[];
+}
+rc_indirection;
+layout(set = 0, binding = 12) uniform texture2D rc_radiance_atlas;
+
+shared uint s_miss_flags[64];
+shared uint s_miss_count;
+shared uint s_miss_base;
 #endif
 
 // Set 1: Tier 2 Sparse Brick Atlases (5 sampled textures) + Sky in MODE_FINAL (total <= 8 / 16!)
@@ -154,8 +178,8 @@ vec3 sample_baked_aniso_radiance(uint p_bid, vec3 p_grid_pos, ivec3 p_bcell, vec
 }
 
 #ifndef MODE_HYBRID_PREPASS
-float rc_receiver_visibility(vec3 p_midpoint) {
-	vec3 midpoint = (vol.world_to_volume * vec4(p_midpoint, 1.0)).xyz;
+float rc_receiver_visibility(vec3 p_receiver, vec3 p_probe_pos) {
+	vec3 midpoint = (vol.world_to_volume * vec4(mix(p_receiver, p_probe_pos, 0.5), 1.0)).xyz;
 	vec3 grid_pos = (midpoint - vol.local_min_voxel.xyz) * vol.local_max_inv_voxel.w;
 	if (all(greaterThanEqual(grid_pos, vec3(0.0))) && all(lessThan(grid_pos, vec3(vol.grid_size.xyz)))) {
 		ivec3 cell = ay_baked_grid_to_brick_cell(vol, grid_pos);
@@ -178,7 +202,7 @@ layout(set = 0, binding = 14, std430) restrict readonly buffer DynamicVoxelBuffe
 
 // Traverse only the occupied bounds and stop at the nearest baked surface.
 // Grid distances stay in volume-local units even for non-cubic volumes.
-bool trace_dynamic(vec3 origin, vec3 dir, vec3 inv_dir, float start, inout float limit, out vec3 light) {
+bool trace_dynamic(vec3 origin, vec3 dir, vec3 inv_dir, float start, inout float limit, out uint hit_value) {
 	const int dim = 48;
 	vec3 cell_size = (vol.local_max_inv_voxel.xyz - vol.local_min_voxel.xyz) / float(dim);
 	ivec3 low = ay_baked_unpack_xyz10(dynamic_grid.words[0]);
@@ -201,7 +225,7 @@ bool trace_dynamic(vec3 origin, vec3 dir, vec3 inv_dir, float start, inout float
 		uint value = dynamic_grid.words[2 + cell.x + dim * (cell.y + dim * cell.z)];
 		if (value != 0u) {
 			limit = t;
-			light = ay_baked_decode_rgbe9995(value);
+			hit_value = value;
 			return true;
 		}
 		t = min(next_t.x, min(next_t.y, next_t.z));
@@ -215,12 +239,42 @@ bool trace_dynamic(vec3 origin, vec3 dir, vec3 inv_dir, float start, inout float
 	return false;
 }
 
+vec3 eval_dynamic_hit_radiance(uint p_value, vec3 p_hit_world_pos, vec3 p_ray_dir) {
+	if (!ay_baked_dyn_is_diffuse(p_value)) {
+		return ay_baked_decode_rgbe9995(p_value);
+	}
+	vec3 dyn_alb = ay_baked_unpack_rgb8(p_value);
+	if (dot(dyn_alb, vec3(1.0)) <= 1e-4) {
+		return vec3(0.0);
+	}
+	vec3 irr = vec3(0.0);
+	if (((ay_frame.flags & AY_FLAG_USE_RADIANCE_CACHE) != 0u) && (rc.enabled != 0u)) {
+		uint c = ay_rc_find_clipmap(rc, p_hit_world_pos);
+		if (c < AY_RC_CLIPMAPS) {
+			ivec3 wc = ivec3(floor(p_hit_world_pos * rc.clipmap_spacing[c].y));
+			uint raw = rc_indirection.pool_idx[ay_rc_toroidal_cell_index(c, wc)];
+			if (ay_rc_is_probe_ready(raw)) {
+				vec2 uv = ay_rc_probe_oct_border_uv(raw, -p_ray_dir);
+				vec4 rv = textureLod(sampler2D(rc_radiance_atlas, linear_sampler), uv, 0.0);
+				irr = rv.rgb * rc.prev_exposure_to_current * (ay_frame.bounce_feedback * AY_INV_PI * 0.35);
+			}
+		}
+	}
+	return dyn_alb * irr;
+}
+
 void main() {
 	uint idx = gl_GlobalInvocationID.x;
 	uint total_rays = min(compact_count.count, compact_count.max_rays);
+#ifdef MODE_HYBRID_PREPASS
+	bool active_ray = idx < total_rays;
+	bool is_miss = false;
+	if (active_ray) {
+#else
 	if (idx >= total_rays) {
 		return;
 	}
+#endif
 
 	AyCompactedRay entry = compacted_rays.rays[idx];
 	vec3 probe_world_pos = entry.origin_dist.xyz;
@@ -249,9 +303,18 @@ void main() {
 			abs(local_dir.y) > 1e-6 ? 1.0 / local_dir.y : 1e6,
 			abs(local_dir.z) > 1e-6 ? 1.0 / local_dir.z : 1e6);
 
+	// Check occupied cells once. For candidates beyond the cache handoff
+	// keep marching the static SDF, so a nearer wall always wins.
+	float dynamic_limit = ay_frame.max_world_trace_dist;
+	uint dynamic_word = 0u;
+	bool has_candidate = false;
+	if ((vol.brick_grid_size.w & 2) != 0) {
+		has_candidate = trace_dynamic(local_origin, local_dir, inv_local_dir, start_t, dynamic_limit, dynamic_word);
+	}
+
 #ifndef MODE_HYBRID_PREPASS
 	AyRCCoverage coverage;
-	bool can_sample_rc = !b_skip_rc && ((ay_frame.flags & AY_FLAG_USE_RADIANCE_CACHE) != 0u) && (rc.enabled != 0u);
+	bool can_sample_rc = !has_candidate && !b_skip_rc && ((ay_frame.flags & AY_FLAG_USE_RADIANCE_CACHE) != 0u) && (rc.enabled != 0u);
 	if (can_sample_rc) {
 		float dither = ay_hash22(uvec2(trace_buf_coord), ay_frame.frame_index & 15u).x;
 		can_sample_rc = get_rc_coverage(probe_world_pos, dither, coverage);
@@ -425,73 +488,99 @@ void main() {
 		}
 	}
 
-	if ((vol.brick_grid_size.w & 2) != 0) {
-		float dynamic_limit = hit_t;
-		if (!b_hit) {
-#ifndef MODE_HYBRID_PREPASS
-			if (b_reached_rc) {
-				dynamic_limit = min(dynamic_limit, min(coverage.handoff_distance, ay_frame.max_world_trace_dist));
-			}
-#endif
-			if (b_timed_out) {
-				dynamic_limit = min(dynamic_limit, tested_t);
-			}
-		}
-		vec3 dynamic_light;
-		if (trace_dynamic(local_origin, local_dir, inv_local_dir, start_t, dynamic_limit, dynamic_light)) {
+	bool b_dynamic_hit = has_candidate && dynamic_limit < hit_t && (!b_timed_out || dynamic_limit < tested_t);
+	if (b_dynamic_hit) {
 #ifdef AY_RAY_STATS
-			if (ay_stats_capture()) {
-				atomicAdd(ay_stats.values[3], 1u);
-				atomicAdd(ay_stats.values[5], 1u);
+		if (ay_stats_capture()) {
+			atomicAdd(ay_stats.values[3], 1u);
+			atomicAdd(ay_stats.values[5], 1u);
 #ifndef MODE_HYBRID_PREPASS
-				if (stats_rc_attempt) {
-					atomicAdd(ay_stats.values[9], 1u);
-				}
-				if (b_reached_rc) {
-					atomicAdd(ay_stats.values[10], 1u);
-				}
-#endif
-				if (stats_limit) {
-					atomicAdd(ay_stats.values[11], 1u);
-				}
-				atomicAdd(ay_stats.values[12], stats_empty);
-				atomicAdd(ay_stats.values[13], stats_fine);
+			if (stats_rc_attempt) {
+				atomicAdd(ay_stats.values[9], 1u);
+			}
+			if (b_reached_rc) {
+				atomicAdd(ay_stats.values[10], 1u);
 			}
 #endif
-			vec3 color = ay_clamp_firefly(dynamic_light, ay_frame.max_ray_intensity);
-			if (ay_frame.debug_mode == AY_DEBUG_TRACE_SOURCES) {
-				color = vec3(1.0, 0.1, 0.8);
+			if (stats_limit) {
+				atomicAdd(ay_stats.values[11], 1u);
 			}
-			float dyn_dist = clamp(dynamic_limit, 0.0, ay_frame.max_world_trace_dist);
-			imageStore(dst_trace_radiance, trace_buf_coord, vec4(color, 1.0));
-			imageStore(dst_trace_hit, trace_buf_coord, uvec4(ay_encode_probe_ray_hit(dyn_dist, true, true, false), 0u, 0u, 0u));
-			return;
+			atomicAdd(ay_stats.values[12], stats_empty);
+			atomicAdd(ay_stats.values[13], stats_fine);
 		}
+#endif
+		vec3 dyn_hit_world = (vol.volume_to_world * vec4(local_origin + local_dir * dynamic_limit, 1.0)).xyz;
+		vec3 dynamic_light = eval_dynamic_hit_radiance(dynamic_word, dyn_hit_world, ray_dir);
+		vec3 color = ay_clamp_firefly(dynamic_light, ay_frame.max_ray_intensity);
+		if (ay_frame.debug_mode == AY_DEBUG_TRACE_SOURCES) {
+			color = vec3(1.0, 0.1, 0.8);
+		}
+		float dyn_dist = clamp(dynamic_limit, 0.0, ay_frame.max_world_trace_dist);
+		imageStore(dst_trace_radiance, trace_buf_coord, vec4(color, 1.0));
+		imageStore(dst_trace_hit, trace_buf_coord, uvec4(ay_encode_probe_ray_hit(dyn_dist, true, true, false), 0u, 0u, 0u));
+	}
+#ifdef MODE_HYBRID_PREPASS
+	if (!b_dynamic_hit) {
+#ifdef AY_RAY_STATS
+		if (ay_stats_capture()) {
+			atomicAdd(ay_stats.values[3], 1u);
+			atomicAdd(ay_stats.values[b_hit ? 4 : 8], 1u);
+			if (stats_limit) {
+				atomicAdd(ay_stats.values[11], 1u);
+			}
+			atomicAdd(ay_stats.values[12], stats_empty);
+			atomicAdd(ay_stats.values[13], stats_fine);
+		}
+#endif
+		// In HYBRID mode, commit baked hits immediately and record misses into the inline miss index queue.
+		if (b_hit) {
+			vec3 radiance = sample_baked_aniso_radiance(hit_bid, hit_gpos, hit_bcell, local_dir);
+			radiance = ay_clamp_firefly(radiance, ay_frame.max_ray_intensity);
+			if (ay_frame.debug_mode == AY_DEBUG_TRACE_SOURCES) {
+				radiance = vec3(0.15, 0.90, 0.25); // Green = Tier 2 Baked Brick Hit!
+			}
+			imageStore(dst_trace_radiance, trace_buf_coord, vec4(radiance, 1.0));
+			imageStore(dst_trace_hit, trace_buf_coord, uvec4(ay_encode_probe_ray_hit(clamp(hit_t, 0.0, ay_frame.max_world_trace_dist), true, b_moving, false), 0u, 0u, 0u));
+		} else {
+			is_miss = true;
+		}
+	}
+	} // end if (active_ray)
+
+	// Pure shared-memory miss-index compaction in uniform control flow (0 subgroups -> 100% WebGPU Core).
+	uint lid = gl_LocalInvocationID.x;
+	if (lid == 0u) {
+		s_miss_count = 0u;
+		s_miss_base = 0u;
+	}
+	s_miss_flags[lid] = is_miss ? 1u : 0u;
+	barrier();
+
+	for (uint offset = 1u; offset < 64u; offset <<= 1u) {
+		uint val = (lid >= offset) ? s_miss_flags[lid - offset] : 0u;
+		barrier();
+		s_miss_flags[lid] += val;
+		barrier();
 	}
 
-#ifdef MODE_HYBRID_PREPASS
-#ifdef AY_RAY_STATS
-	if (ay_stats_capture()) {
-		atomicAdd(ay_stats.values[3], 1u);
-		atomicAdd(ay_stats.values[b_hit ? 4 : 8], 1u);
-		if (stats_limit) {
-			atomicAdd(ay_stats.values[11], 1u);
+	if (lid == 63u) {
+		s_miss_count = s_miss_flags[63];
+		if (s_miss_count > 0u) {
+			s_miss_base = atomicAdd(hybrid_miss_count.count, s_miss_count);
 		}
-		atomicAdd(ay_stats.values[12], stats_empty);
-		atomicAdd(ay_stats.values[13], stats_fine);
 	}
-#endif
-	// In HYBRID mode, ONLY commit hits (leaving misses with b_hit=false so Tier 1 Live Clipmap seamlessly takes over!)
-	if (b_hit) {
-		vec3 radiance = sample_baked_aniso_radiance(hit_bid, hit_gpos, hit_bcell, local_dir);
-		radiance = ay_clamp_firefly(radiance, ay_frame.max_ray_intensity);
-		if (ay_frame.debug_mode == AY_DEBUG_TRACE_SOURCES) {
-			radiance = vec3(0.15, 0.90, 0.25); // Green = Tier 2 Baked Brick Hit!
+	barrier();
+
+	if (is_miss) {
+		uint dst = s_miss_base + (s_miss_flags[lid] - 1u);
+		if (dst < hybrid_miss_count.max_rays) {
+			hybrid_miss_indices.indices[dst] = idx;
 		}
-		imageStore(dst_trace_radiance, trace_buf_coord, vec4(radiance, 1.0));
-		imageStore(dst_trace_hit, trace_buf_coord, uvec4(ay_encode_probe_ray_hit(clamp(hit_t, 0.0, ay_frame.max_world_trace_dist), true, b_moving, false), 0u, 0u, 0u));
 	}
 #else
+	if (b_dynamic_hit) {
+		return;
+	}
 	vec3 radiance;
 	float hit_dist;
 	float rc_sky_vis = 0.0;

@@ -66,7 +66,7 @@ func _ready():
 	solid(Vector3(3.35, 1.7, 0), Vector3(0.15, 3.4, 6), surface(Color(0.12, 0.49, 0.84), 1))
 	solid(Vector3(0, 3.4, 0), Vector3(7, 0.15, 7), white)
 	# Wall between two bays; measure light leaking to the back wall on the right.
-	solid(Vector3(0, 1.6, -1.56), Vector3(0.08, 3.2, 2.08), white)
+	solid(Vector3(0, 1.6, -1.56), Vector3(0.08, 3.2, 2.08), white).name = "Divider"
 	for i in roughnesses.size():
 		var mat = surface(Color(0.87, 0.84, 0.76), roughnesses[i], 0.93 if i < 5 else 0.0)
 		materials.append(mat)

@@ -87,6 +87,7 @@ void main() {
 	// Reproject via previous frame camera matrix:
 	// - prev_uv_jittered matches prev_z_buffer (which was rendered with prev_taa_jitter)
 	// - prev_uv_history removes curr/prev TAA jitter so static pixels stay locked at 0.000px shift
+	bool dynamic_cleared = (ay_frame.flags & AY_FLAG_DYNAMIC_CLEARED) != 0u;
 	bool history_valid = (ay_frame.flags & AY_FLAG_RESET_HISTORY) == 0u;
 	bool is_static_uv = false;
 	vec2 prev_uv_history = uv;
@@ -272,6 +273,18 @@ void main() {
 			hist_d_tm = mix(hist_d_tm, clamped_d, clamp_blend);
 		}
 
+		// Fast response to genuine lighting transitions (light switches, dynamic emitter removal/motion)
+		// while leaving converged static noise (typically < 0.08 tonemapped) completely untouched.
+		float diff_shock = smoothstep(0.14, 0.32, length(curr_d_tm - hist_d_tm));
+		if (diff_shock > 0.0) {
+			diff_accum_frames = min(diff_accum_frames, mix(DIFF_MAX_FRAMES, 4.0, diff_shock));
+		}
+
+		// The removed surface can no longer set the moving bit. During the
+		// bounded clear window, retire only history with excess radiance.
+		if (dynamic_cleared && ay_luminance(hist_d_tm - curr_d_tm) > 0.01) {
+			diff_accum_frames = min(diff_accum_frames, 2.0);
+		}
 		float blend_alpha = 1.0 / (1.0 + diff_accum_frames);
 		resolved_diff = ay_reinhard_inverse(mix(hist_d_tm, curr_d_tm, blend_alpha));
 	}
@@ -355,10 +368,15 @@ void main() {
 			}
 		}
 
-		// Static surfaces accumulate 3 full 8-frame Hammersley cycles (24 frames) for zero shimmer,
-		// while still reacting rapidly to sudden light switches (large tonemapped luminance shock > 0.30).
-		if (!needs_spec_clamp && is_glossy && abs(ay_luminance(curr_s_tm) - ay_luminance(hist_s_surf_tm)) > 0.30) {
+		// A single GGX ray can illuminate several adjacent reconstructed pixels.
+		// Avoid resetting a mature rough reflection solely on that sample.
+		float diffuse_delta = abs(ay_luminance(ay_reinhard_tonemap(curr_diff) - ay_reinhard_tonemap(hist_diff_acc.rgb * ay_frame.prev_camera_position.w)));
+		float spec_delta = abs(ay_luminance(curr_s_tm - hist_s_surf_tm));
+		if (!needs_spec_clamp && is_glossy && spec_delta > 0.30 && (roughness < 0.22 || diffuse_delta > 0.06)) {
 			prev_s_frames = min(prev_s_frames, 4.0);
+		}
+		if (dynamic_cleared && ay_luminance(hist_s_surf_tm - curr_s_tm) > 0.01) {
+			prev_s_frames = min(prev_s_frames, 2.0);
 		}
 		float max_spec_frames = (is_static_uv && moving_factor <= 0.05) ? 24.0 : (is_glossy ? mix(6.0, 18.0, smoothstep(0.03, 0.38, roughness)) : 24.0);
 		spec_accum_frames = min(prev_s_frames * confidence + 1.0, max_spec_frames);
@@ -370,6 +388,11 @@ void main() {
 		if (is_static_uv && is_glossy && roughness >= 0.32 && moving_factor <= 0.05 && prev_s_frames >= 23.0) {
 			float delta = length(curr_s_tm - chosen_hist_tm);
 			s_alpha *= mix(0.65, 1.0, smoothstep(0.025, 0.10, delta));
+		}
+		if (!dynamic_cleared && history_valid && is_glossy && roughness >= 0.20 && moving_factor <= 0.05 && hist_spec_surf.a > 0.24) {
+			float isolated = (1.0 - smoothstep(0.03, 0.10, diffuse_delta)) * smoothstep(0.10, 0.30, spec_delta);
+			chosen_hist_tm = mix(chosen_hist_tm, hist_s_surf_tm, isolated);
+			s_alpha = mix(s_alpha, min(0.04, s_alpha), isolated);
 		}
 		resolved_spec = ay_reinhard_inverse(mix(chosen_hist_tm, curr_s_tm, s_alpha));
 	}

@@ -25,7 +25,7 @@ def write_report(folder, report):
     failures = report["failures"]
     (folder / "report.json").write_text(json.dumps(report, indent=2, default=float, allow_nan=False), encoding="utf8")
     page = ['<!doctype html><meta charset=utf-8><style>body{font:15px system-ui;background:#121923;color:#edf4ff;margin:3%}td,th{padding:6px;border-bottom:1px solid #344252;text-align:right}summary{cursor:pointer;padding:10px}img{width:48%}a{color:#81cbff}</style>',
-            '<h2>' + html.escape(report["device"]) + '</h2>', html.escape(" / ".join(failures) or "PASS"),
+            '<h2>' + html.escape(report["device"]) + '</h2>', html.escape(" / ".join(failures) or "MEASURED"),
             ' · <a href="report.json">JSON</a> · <a href="engine.log">原始记录</a>']
     if "room-hold-off" in report["cases"]:
         page.append("<table><tr><th>场景</th>" + "".join(f"<th>{k}</th>" for k in report["cases"]["room-hold-off"] if k != "rounds") + "</tr>")
@@ -41,7 +41,7 @@ def write_report(folder, report):
                 page.append(f'<a href="{path.name}"><img loading="lazy" title="{path.stem}" src="{path.name}"></a>')
             page.append("</details>")
     (folder / "index.html").write_text("".join(page), encoding="utf8")
-    print(folder, failures or "PASS", flush=True)
+    print(folder, failures or "MEASURED", flush=True)
     return failures
 
 
@@ -203,7 +203,7 @@ def history(folder, baseline=None, keep=False):
     return errors
 
 STATES = "empty red green blue ab ba remaining scaled outside red2 hidden cleared".split()
-DYNAMIC = "wall_empty_rc behind_wall_rc after_handoff_before_wall_rc before_handoff_rc wall_empty_norc behind_wall_norc before_wall_norc nowall_empty_rc nowall_near_rc nowall_empty_norc nowall_far_norc multi_a_clean multi_b_clean multi_a_injected multi_b_isolated multi_a_after_b_free".split()
+DYNAMIC = "wall_empty_rc behind_wall_rc after_handoff_before_wall_rc before_handoff_rc wall_empty_norc behind_wall_norc before_wall_norc nowall_empty_rc nowall_far_rc nowall_near_rc nowall_empty_norc nowall_far_norc multi_a_clean multi_b_clean multi_a_injected multi_b_isolated multi_a_after_b_free multi_a_after_churn".split()
 
 
 def lifecycle(folder, baseline=None):
@@ -269,20 +269,24 @@ def dynamic(folder, baseline=None):
         behind_wall_rc_leak=red_gain("behind_wall_rc", "wall_empty_rc"),
         before_wall_norc_red=red_gain("before_wall_norc", "wall_empty_norc"),
         behind_wall_norc_leak=red_gain("behind_wall_norc", "wall_empty_norc"),
+        nowall_far_rc_red=red_gain("nowall_far_rc", "nowall_empty_rc"),
         nowall_near_rc_red=red_gain("nowall_near_rc", "nowall_empty_rc"),
         nowall_far_norc_red=red_gain("nowall_far_norc", "nowall_empty_norc"),
         multi_a_red=red_gain("multi_a_injected", "multi_a_clean"),
         multi_b_bleed=red_gain("multi_b_isolated", "multi_b_clean"),
         multi_b_drift=mae("multi_b_isolated", "multi_b_clean"),
         multi_a_after_b_free_red=red_gain("multi_a_after_b_free", "multi_a_clean"),
+        multi_a_after_churn_diff=mae("multi_a_after_churn", "multi_a_injected"),
         multi_a_after_b_free_diff=mae("multi_a_after_b_free", "multi_a_injected"),
     )
     errors = report["failures"]
     report["cases"]["dynamic"] = metrics
 
     for key, low in {
+        "after_handoff_before_wall_rc_red": 2.0,
         "before_handoff_rc_red": 2.0,
         "before_wall_norc_red": 1.0,
+        "nowall_far_rc_red": 0.4,
         "nowall_near_rc_red": 2.0,
         "nowall_far_norc_red": 0.4,
         "multi_a_red": 2.0,
@@ -296,6 +300,7 @@ def dynamic(folder, baseline=None):
         "behind_wall_norc_leak": 0.8,
         "multi_b_bleed": 0.8,
         "multi_b_drift": 1.5,
+        "multi_a_after_churn_diff": 2.0,
         "multi_a_after_b_free_diff": 2.0,
     }.items():
         if metrics[key] > high:

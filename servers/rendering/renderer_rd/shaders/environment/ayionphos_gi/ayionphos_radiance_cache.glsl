@@ -184,8 +184,24 @@ void main() {
 	}
 
 	uint trace_count = rc_meta.meta[pidx].state.z;
-	// Priority: newly allocated / untraced probes always trace immediately; steady probes refresh round-robin every 8 frames
-	bool is_priority = newly_allocated || (trace_count < 2u);
+	bool is_dyn_dirty = false;
+	if (rc.dyn_dirty_min.w > 0.5) {
+		vec3 p_world = ay_rc_cell_world_pos(rc, c, world_cell) + rc_meta.meta[pidx].world_offset.xyz;
+		float pad = rc.clipmap_spacing[c].x * 3.0 + 2.5;
+		if (all(greaterThanEqual(p_world, rc.dyn_dirty_min.xyz - vec3(pad))) &&
+				all(lessThanEqual(p_world, rc.dyn_dirty_max.xyz + vec3(pad)))) {
+			is_dyn_dirty = true;
+			uint dyn_epoch = uint(rc.dyn_dirty_max.w + 0.5);
+			uint st_w = rc_meta.meta[pidx].state.w;
+			if ((st_w & 1u) != 0u && (st_w >> 1u) != dyn_epoch) {
+				rc_meta.meta[pidx].state.w = (dyn_epoch << 1u) | 1u;
+				rc_meta.meta[pidx].state.z = 0u;
+				trace_count = 0u;
+			}
+		}
+	}
+	// Priority: newly allocated, untraced, or locally invalidated probes trace immediately; steady probes refresh round-robin every 8 frames
+	bool is_priority = newly_allocated || (trace_count < 2u) || is_dyn_dirty;
 	bool is_steady = (((pidx + rc.frame_index) & 7u) == 0u);
 	if (is_priority || (is_steady && rc_queue.data[0] < ((rc.max_updates * 3u) >> 2u))) {
 		uint slot = atomicAdd(rc_queue.data[0], 1u);
@@ -226,6 +242,71 @@ void main() {
 #endif
 
 // ============================================================================
+#if defined(MODE_TRACE_AND_FILTER) || defined(MODE_TRACE_BAKED_HYBRID) || defined(MODE_TRACE_BAKED)
+layout(set = 0, binding = 5) uniform sampler linear_sampler;
+#endif
+
+// Hybrid must determine the final origin before either tier traces any direction.
+#if defined(MODE_TRACE_AND_FILTER) || defined(MODE_TRACE_BAKED_HYBRID)
+#ifdef MODE_TRACE_BAKED_HYBRID
+#define AY_WORLD_BINDING 16
+#define AY_SDF_BINDING 5
+#else
+#define AY_WORLD_BINDING 1
+#define AY_SDF_BINDING 0
+#endif
+layout(set = 0, binding = AY_WORLD_BINDING, std140) uniform WorldTraceInfoUBO {
+	vec4 cascade_offset_tocell[4];
+	uint cascade_count;
+	float grid_size;
+	float y_mult;
+	float max_steps;
+}
+world_info;
+
+layout(set = 1, binding = AY_SDF_BINDING + 0) uniform texture3D sdf_cascade_0;
+layout(set = 1, binding = AY_SDF_BINDING + 1) uniform texture3D sdf_cascade_1;
+layout(set = 1, binding = AY_SDF_BINDING + 2) uniform texture3D sdf_cascade_2;
+
+float sample_sdf(uint p_c, vec3 p_uvw) {
+	if (p_c == 0u) {
+		return textureLod(sampler3D(sdf_cascade_0, linear_sampler), p_uvw, 0.0).r;
+	} else if (p_c == 1u) {
+		return textureLod(sampler3D(sdf_cascade_1, linear_sampler), p_uvw, 0.0).r;
+	}
+	return textureLod(sampler3D(sdf_cascade_2, linear_sampler), p_uvw, 0.0).r;
+}
+
+vec3 push_probe_out_of_wall(vec3 p_world_pos, float p_max_push) {
+	float inv_grid = 1.0 / world_info.grid_size;
+	vec3 p_scaled = vec3(p_world_pos.x, p_world_pos.y * world_info.y_mult, p_world_pos.z);
+
+	for (uint c = 0u; c < world_info.cascade_count; c++) {
+		vec3 offset = world_info.cascade_offset_tocell[c].xyz;
+		float to_cell = world_info.cascade_offset_tocell[c].w;
+		vec3 pos = (p_scaled - offset) * to_cell;
+		if (all(greaterThanEqual(pos, vec3(2.0))) && all(lessThan(pos, vec3(world_info.grid_size - 2.0)))) {
+			vec3 uvw = pos * inv_grid;
+			float d = sample_sdf(c, uvw) * 255.0 - 1.0;
+			if (d < 0.6) {
+				const float eps = 1.5 / 128.0;
+				vec3 grad = vec3(
+						sample_sdf(c, uvw + vec3(eps, 0.0, 0.0)) - sample_sdf(c, uvw - vec3(eps, 0.0, 0.0)),
+						sample_sdf(c, uvw + vec3(0.0, eps, 0.0)) - sample_sdf(c, uvw - vec3(0.0, eps, 0.0)),
+						sample_sdf(c, uvw + vec3(0.0, 0.0, eps)) - sample_sdf(c, uvw - vec3(0.0, 0.0, eps)));
+				float glen = length(grad);
+				if (glen > 1e-4) {
+					float push = min((0.75 - d) / to_cell, p_max_push);
+					return p_world_pos + (grad / glen) * max(push, 0.0);
+				}
+			}
+			break;
+		}
+	}
+	return p_world_pos;
+}
+#endif
+
 // Mode 3: MODE_TRACE_AND_FILTER — Trace 8x8 rays per scheduled world probe
 // Writes to scratch_radiance (no read/write hazard with rc_radiance_atlas!)
 // ============================================================================
@@ -235,15 +316,6 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 0, binding = 0, std140) uniform RadianceCacheUBO {
 	AyRCUniformData rc;
 };
-
-layout(set = 0, binding = 1, std140) uniform WorldTraceInfoUBO {
-	vec4 cascade_offset_tocell[4];
-	uint cascade_count;
-	float grid_size;
-	float y_mult;
-	float max_steps;
-}
-world_info;
 
 layout(set = 0, binding = 2, std430) restrict buffer RCProbeMetaBuf {
 	AyRCProbeMeta meta[];
@@ -256,7 +328,6 @@ layout(set = 0, binding = 3, std430) restrict readonly buffer RCUpdateQueueBuf {
 rc_queue;
 
 layout(set = 0, binding = 4) uniform texture2D rc_radiance_atlas_prev;
-layout(set = 0, binding = 5) uniform sampler linear_sampler;
 layout(rgba16f, set = 0, binding = 6) uniform restrict writeonly image2D dst_scratch_radiance;
 layout(r32f, set = 0, binding = 7) uniform restrict writeonly image2D dst_depth_atlas;
 layout(set = 0, binding = 8, std430) restrict buffer RCIndirectionBuf {
@@ -275,10 +346,6 @@ rc_hybrid_mask;
 #endif
 
 // Set 1: 3 Live Clipmap Cascades (12 sampled textures -> total 15 <= 16 WebGPU Core minimum)
-layout(set = 1, binding = 0) uniform texture3D sdf_cascade_0;
-layout(set = 1, binding = 1) uniform texture3D sdf_cascade_1;
-layout(set = 1, binding = 2) uniform texture3D sdf_cascade_2;
-
 layout(set = 1, binding = 3) uniform texture3D light_cascade_0;
 layout(set = 1, binding = 4) uniform texture3D light_cascade_1;
 layout(set = 1, binding = 5) uniform texture3D light_cascade_2;
@@ -300,15 +367,6 @@ bool ay_rc_stats_capture() {
 	return (ay_frame.flags & 0x80000000u) != 0u;
 }
 #endif
-
-float sample_sdf(uint p_c, vec3 p_uvw) {
-	if (p_c == 0u) {
-		return textureLod(sampler3D(sdf_cascade_0, linear_sampler), p_uvw, 0.0).r;
-	} else if (p_c == 1u) {
-		return textureLod(sampler3D(sdf_cascade_1, linear_sampler), p_uvw, 0.0).r;
-	}
-	return textureLod(sampler3D(sdf_cascade_2, linear_sampler), p_uvw, 0.0).r;
-}
 
 vec3 sample_aniso_radiance(uint p_c, vec3 p_uvw, vec3 p_ray_dir) {
 	const float eps = 1.0 / 128.0;
@@ -343,34 +401,7 @@ vec3 sample_aniso_radiance(uint p_c, vec3 p_uvw, vec3 p_ray_dir) {
 }
 
 // Push probes that land inside solid geometry outward along the SDF gradient so they don't go pitch black.
-vec3 push_probe_out_of_wall(vec3 p_world_pos, float p_max_push) {
-	float inv_grid = 1.0 / world_info.grid_size;
-	vec3 p_scaled = vec3(p_world_pos.x, p_world_pos.y * world_info.y_mult, p_world_pos.z);
 
-	for (uint c = 0u; c < world_info.cascade_count; c++) {
-		vec3 offset = world_info.cascade_offset_tocell[c].xyz;
-		float to_cell = world_info.cascade_offset_tocell[c].w;
-		vec3 pos = (p_scaled - offset) * to_cell;
-		if (all(greaterThanEqual(pos, vec3(2.0))) && all(lessThan(pos, vec3(world_info.grid_size - 2.0)))) {
-			vec3 uvw = pos * inv_grid;
-			float d = sample_sdf(c, uvw) * 255.0 - 1.0;
-			if (d < 0.6) {
-				const float eps = 1.5 / 128.0;
-				vec3 grad = vec3(
-						sample_sdf(c, uvw + vec3(eps, 0.0, 0.0)) - sample_sdf(c, uvw - vec3(eps, 0.0, 0.0)),
-						sample_sdf(c, uvw + vec3(0.0, eps, 0.0)) - sample_sdf(c, uvw - vec3(0.0, eps, 0.0)),
-						sample_sdf(c, uvw + vec3(0.0, 0.0, eps)) - sample_sdf(c, uvw - vec3(0.0, 0.0, eps)));
-				float glen = length(grad);
-				if (glen > 1e-4) {
-					float push = min((0.75 - d) / to_cell, p_max_push);
-					return p_world_pos + (grad / glen) * max(push, 0.0);
-				}
-			}
-			break;
-		}
-	}
-	return p_world_pos;
-}
 
 shared uint shared_off_x;
 shared uint shared_off_y;
@@ -417,11 +448,24 @@ void main() {
 	if (lid == 0u) {
 		shared_reset_history = hmask.z;
 		shared_final_probe_pos = cur_probe_pos;
-		if (active_probe && hmask.w != 0u) {
-			vec3 pushed = push_probe_out_of_wall(base_probe_pos, spacing * 0.45);
-			rc_meta.meta[pool_idx].world_offset = vec4(pushed - base_probe_pos, 0.0);
-			shared_final_probe_pos = pushed;
+#ifdef AY_RAY_STATS
+		// Compare the recorded Baked ray origin with the position read by Live.
+		if (active_probe && ay_rc_stats_capture() && (hmask.x | hmask.y) != 0u) {
+			if ((hmask.x & hmask.y) != 0xffffffffu) {
+				atomicAdd(rc_stats.values[8], 1u);
+			}
+			if (hmask.w != 0u) {
+				atomicAdd(rc_stats.values[9], 1u);
+			}
+			uint slot = 12u + 3u * queue_idx;
+			vec3 baked_pos = uintBitsToFloat(uvec3(rc_stats.values[slot], rc_stats.values[slot + 1u], rc_stats.values[slot + 2u]));
+			float drift = distance(shared_final_probe_pos, baked_pos);
+			if (drift > 1e-4) {
+				atomicAdd(rc_stats.values[10], 1u);
+			}
+			atomicMax(rc_stats.values[11], uint(drift * 1e6 + 0.5));
 		}
+#endif
 	}
 	barrier();
 #else
@@ -637,7 +681,7 @@ void main() {
 	if (tid.x == 0 && tid.y == 0) {
 		rc_meta.meta[pool_idx].state.y = rc.frame_index;
 		rc_meta.meta[pool_idx].state.z = min(trace_count + 1u, 1024u);
-		rc_meta.meta[pool_idx].state.w = 1u;
+		rc_meta.meta[pool_idx].state.w |= 1u;
 		uint cell_idx = ay_rc_toroidal_cell_index(clipmap, world_cell);
 		atomicCompSwap(rc_indirection.pool_idx[cell_idx], pool_idx | AY_RC_PENDING_BIT, pool_idx);
 	}
@@ -723,7 +767,6 @@ layout(set = 0, binding = 3, std430) restrict readonly buffer RCUpdateQueueBuf {
 rc_queue;
 
 layout(set = 0, binding = 4) uniform texture2D rc_radiance_atlas_prev;
-layout(set = 0, binding = 5) uniform sampler linear_sampler;
 layout(rgba16f, set = 0, binding = 6) uniform restrict writeonly image2D dst_scratch_radiance;
 layout(r32f, set = 0, binding = 7) uniform restrict writeonly image2D dst_depth_atlas;
 layout(set = 0, binding = 8, std430) restrict buffer RCIndirectionBuf {
@@ -819,7 +862,7 @@ shared vec3 shared_final_probe_pos;
 #ifdef MODE_TRACE_BAKED_HYBRID
 shared uint shared_hit_mask_lo;
 shared uint shared_hit_mask_hi;
-shared uint shared_needs_live_push;
+shared uint shared_outside_baked;
 #endif
 
 void main() {
@@ -864,7 +907,7 @@ void main() {
 #ifdef MODE_TRACE_BAKED_HYBRID
 		shared_hit_mask_lo = 0u;
 		shared_hit_mask_hi = 0u;
-		shared_needs_live_push = 0u;
+		shared_outside_baked = 0u;
 #endif
 	}
 	barrier();
@@ -919,6 +962,17 @@ void main() {
 				shared_reset_history = 1u;
 			}
 		} else if (prev_offset.w < 0.5) {
+#ifdef MODE_TRACE_BAKED_HYBRID
+			// Preserve the original Live placement rule, including inside the volume.
+			vec3 pushed = push_probe_out_of_wall(base_probe_pos, spacing * 0.45);
+			rc_meta.meta[pool_idx].world_offset = vec4(pushed - base_probe_pos, 0.0);
+			shared_final_probe_pos = pushed;
+#ifdef AY_RAY_STATS
+			vec3 base_local = (vol.world_to_volume * vec4(base_probe_pos, 1.0)).xyz;
+			bool inside = all(greaterThanEqual(base_local, vol.local_min_voxel.xyz)) && all(lessThan(base_local, vol.local_max_inv_voxel.xyz));
+			shared_outside_baked = inside ? 0u : 1u;
+#endif
+#else
 			vec3 base_local = (vol.world_to_volume * vec4(base_probe_pos, 1.0)).xyz;
 			bool inside_baked = all(greaterThanEqual(base_local, vol.local_min_voxel.xyz)) && all(lessThan(base_local, vol.local_max_inv_voxel.xyz));
 			if (inside_baked) {
@@ -928,10 +982,8 @@ void main() {
 				shared_final_probe_pos = pushed_world;
 			} else {
 				shared_final_probe_pos = base_probe_pos;
-#ifdef MODE_TRACE_BAKED_HYBRID
-				shared_needs_live_push = 1u;
-#endif
 			}
+#endif
 		} else {
 			shared_final_probe_pos = cur_probe_pos;
 		}
@@ -1040,6 +1092,9 @@ void main() {
 		}
 	}
 
+	// Keep the directional cache coherent: its depth, radiance and visibility
+	// all describe the static surface. Dynamic geometry is resolved on the
+	// actual query ray, before handoff, not on a neighbouring probe direction.
 #ifdef AY_RAY_STATS
 	if (ay_rc_stats_capture()) {
 		atomicAdd(rc_stats.values[2], 1u);
@@ -1079,7 +1134,15 @@ void main() {
 	}
 	barrier();
 	if (active_probe && lid == 0u) {
-		rc_hybrid_mask.masks[queue_idx] = uvec4(shared_hit_mask_lo, shared_hit_mask_hi, shared_reset_history, shared_needs_live_push);
+#ifdef AY_RAY_STATS
+		if (ay_rc_stats_capture()) {
+			uint slot = 12u + 3u * queue_idx;
+			rc_stats.values[slot] = floatBitsToUint(probe_world_pos.x);
+			rc_stats.values[slot + 1u] = floatBitsToUint(probe_world_pos.y);
+			rc_stats.values[slot + 2u] = floatBitsToUint(probe_world_pos.z);
+		}
+#endif
+		rc_hybrid_mask.masks[queue_idx] = uvec4(shared_hit_mask_lo, shared_hit_mask_hi, shared_reset_history, shared_outside_baked);
 	}
 #else
 	vec3 new_rad = b_hit ? ay_clamp_firefly(sample_baked_rc_radiance(hit_bid, hit_gpos, hit_bcell, local_dir), 24.0) : vec3(0.0);
@@ -1105,7 +1168,7 @@ void main() {
 	if (tid.x == 0 && tid.y == 0) {
 		rc_meta.meta[pool_idx].state.y = rc.frame_index;
 		rc_meta.meta[pool_idx].state.z = min(trace_count + 1u, 1024u);
-		rc_meta.meta[pool_idx].state.w = 1u;
+		rc_meta.meta[pool_idx].state.w |= 1u;
 		uint cell_idx = ay_rc_toroidal_cell_index(clipmap, world_cell);
 		atomicCompSwap(rc_indirection.pool_idx[cell_idx], pool_idx | AY_RC_PENDING_BIT, pool_idx);
 	}

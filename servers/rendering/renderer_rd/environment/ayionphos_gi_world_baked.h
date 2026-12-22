@@ -46,6 +46,7 @@ class AyionphosGIWorldBaked {
 public:
 	static constexpr uint32_t BRICK_DIM = 4;
 	static constexpr uint32_t BRICK_STRIDE = 5;
+	static constexpr uint32_t RELIGHT_PHASES = 8;
 	static constexpr uint32_t MAX_DIR_LIGHTS = AyionphosGIWorldLive::MAX_DIR_LIGHTS;
 	static constexpr uint32_t MAX_POS_LIGHTS = AyionphosGIWorldLive::MAX_POS_LIGHTS;
 
@@ -58,6 +59,7 @@ public:
 		int32_t brick_grid_size[4];
 		int32_t atlas_bricks[4];
 		float inv_atlas_texels[4];
+		float dyn_ambient_irradiance[4];
 	};
 
 	struct BakedLightUBO {
@@ -91,8 +93,27 @@ public:
 		Vector3i atlas_bricks;
 		float voxel_size = 0.08f;
 		uint32_t surface_voxel_count = 0;
-		uint32_t first_phase_count = 0;
+		uint32_t phase_offsets[RELIGHT_PHASES + 1] = {};
 		uint32_t data_generation = 0;
+		uint64_t last_lighting_hash = 0;
+		uint32_t steady_frames = 0;
+		uint32_t dynamic_epoch = 0;
+		uint32_t last_relit_dynamic_epoch = 0;
+		// Submissions in one frame share a slot. Each slot expires independently
+		// even when a mesh moves every frame or multiple views share this volume.
+		static constexpr uint32_t DIRTY_FRAMES = 6;
+		struct DirtyRegion {
+			uint64_t expires = 0;
+			AABB bounds;
+		};
+		DirtyRegion recent[DIRTY_FRAMES];
+		void refresh_dynamic_bounds();
+		uint32_t dyn_dirty_frames_left = 0;
+		uint32_t dyn_quiet_frames = 8;
+		uint32_t dyn_full_relight_left = 0;
+		bool has_prev_dyn_bounds = false;
+		AABB prev_dyn_world_aabb;
+		AABB dirty_dyn_world_aabb;
 		bool enabled = false;
 		bool has_data = false;
 		bool lights_dirty = true;

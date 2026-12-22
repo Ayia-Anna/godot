@@ -93,6 +93,10 @@ private:
 	RID world_light_ubo;
 	RID pos_lights_ssbo;
 
+	RID last_sdfgi_key;
+	uint64_t last_lighting_hash = 0;
+	uint32_t steady_frames = 0;
+
 	void _ensure_initialized();
 
 public:

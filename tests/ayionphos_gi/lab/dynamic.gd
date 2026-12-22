@@ -201,6 +201,9 @@ func run():
 	env.ayionphos_gi_use_radiance_cache = true
 	open_vol.inject_dynamic_meshes(empty_meshes)
 	await _capture("nowall_empty_rc", 112)
+	proxy.position = Vector3(0.0, 1.6, -6.5)
+	open_vol.inject_dynamic_meshes(one_mesh)
+	await _capture("nowall_far_rc", 96)
 
 	proxy.position = Vector3(0.0, 1.6, -1.6)
 	open_vol.inject_dynamic_meshes(one_mesh)
@@ -251,6 +254,18 @@ func run():
 
 	look_wall.call(0.0)
 	await _capture("multi_a_after_b_free", 96)
+
+	# Repeatedly reuse the same payload, then verify the surviving volume again.
+	var peer := _build_corridor(stage, 24.0, false)
+	for i in 16:
+		var tmp := _make_volume(peer)
+		tmp.data = shared_data
+		tmp.inject_dynamic_meshes(empty_meshes)
+		await RenderingServer.frame_post_draw
+		tmp.queue_free()
+		await process_frame
+	peer.queue_free()
+	await _capture("multi_a_after_churn", 96)
 
 	if shared_data._get_data() != original_payload:
 		push_error("Shared AyionphosGIData payload mutated during multi-instance test")

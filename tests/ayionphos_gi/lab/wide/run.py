@@ -182,7 +182,7 @@ def analyze(folder, lines, baseline=None):
     (folder / "report.json").write_text(content)
     template = Path(__file__).with_name("report.html").read_text(encoding="utf-8")
     (folder / "index.html").write_text(template.replace("__RESULTS__", content), encoding="utf-8")
-    print("wide", errors or "PASS")
+    print("wide", errors or "MEASURED")
     return bool(errors)
 
 
