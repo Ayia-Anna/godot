@@ -39,8 +39,6 @@ class Mesh;
 class AyionphosGIData : public Resource {
 	GDCLASS(AyionphosGIData, Resource);
 
-	RID volume_rid;
-
 	AABB local_bounds;
 	Vector3i grid_size;
 	Vector3i brick_grid_size;
@@ -54,7 +52,6 @@ class AyionphosGIData : public Resource {
 
 	void _set_data(const Dictionary &p_data);
 	Dictionary _get_data() const;
-	void _upload_to_server();
 
 protected:
 	static void _bind_methods();
@@ -76,13 +73,17 @@ public:
 	Vector3i get_brick_grid_size() const { return brick_grid_size; }
 	Vector3i get_atlas_bricks() const { return atlas_bricks; }
 	float get_voxel_size() const { return voxel_size; }
+	const PackedByteArray &get_indirection_data() const { return indirection_data; }
+	const PackedByteArray &get_coarse_sdf_data() const { return coarse_sdf_data; }
+	const PackedByteArray &get_sdf_atlas_data() const { return sdf_atlas_data; }
+	const PackedByteArray &get_surface_voxels_data() const { return surface_voxels_data; }
 	bool is_valid_data() const { return !surface_voxels_data.is_empty() && grid_size.x > 0; }
-
-	virtual RID get_rid() const override { return volume_rid; }
 
 	AyionphosGIData();
 	~AyionphosGIData();
 };
+
+class MeshInstance3D;
 
 class AyionphosGIVolume : public Node3D {
 	GDCLASS(AyionphosGIVolume, Node3D);
@@ -93,6 +94,7 @@ public:
 	typedef void (*BakeEndFunc)();
 
 private:
+	RID volume_rid;
 	Vector3 size = Vector3(16.0f, 8.0f, 16.0f);
 	float voxel_size = 0.08f;
 	int memory_budget_mb = 32;
@@ -106,6 +108,8 @@ private:
 	};
 
 	void _find_meshes(Node *p_at_node, const AABB &p_bounds, List<PlotMesh> &r_plot_meshes);
+	void _sync_data_to_server();
+	void _on_data_changed();
 	void _update_server_state();
 
 protected:
@@ -131,6 +135,7 @@ public:
 
 	AABB get_aabb() const { return AABB(-size * 0.5f, size); }
 
+	void inject_dynamic_meshes(const TypedArray<MeshInstance3D> &p_meshes);
 	void bake(Node *p_from_node = nullptr);
 
 	PackedStringArray get_configuration_warnings() const override;

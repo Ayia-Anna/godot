@@ -1386,6 +1386,7 @@ public:
 	PASS10(ayionphos_gi_volume_allocate_data, RID, const AABB &, const Vector3i &, const Vector3i &, const Vector3i &, float, const PackedByteArray &, const PackedByteArray &, const PackedByteArray &, const PackedByteArray &)
 	PASS2(ayionphos_gi_volume_set_transform, RID, const Transform3D &)
 	PASS2(ayionphos_gi_volume_set_enabled, RID, bool)
+	PASS2(ayionphos_gi_volume_set_dynamic_voxels, RID, const PackedByteArray &)
 	PASS1(ayionphos_gi_volume_free, RID)
 
 	// Adjustment

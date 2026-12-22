@@ -32,6 +32,8 @@
 
 #include "core/io/compression.h"
 #include "core/io/image.h"
+#include "core/math/triangle_mesh.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "scene/3d/mesh_instance_3d.h"
@@ -279,25 +281,6 @@ static Vector3 _closest_point_on_triangle(const Vector3 &p, const Vector3 &a, co
 // AyionphosGIData
 // ============================================================================
 
-void AyionphosGIData::_upload_to_server() {
-	if (!volume_rid.is_valid()) {
-		return;
-	}
-	if (is_valid_data()) {
-		RS::get_singleton()->ayionphos_gi_volume_allocate_data(
-				volume_rid,
-				local_bounds,
-				grid_size,
-				brick_grid_size,
-				atlas_bricks,
-				voxel_size,
-				indirection_data,
-				coarse_sdf_data,
-				sdf_atlas_data,
-				surface_voxels_data);
-	}
-}
-
 void AyionphosGIData::allocate(
 		const AABB &p_local_bounds,
 		const Vector3i &p_grid_size,
@@ -317,7 +300,6 @@ void AyionphosGIData::allocate(
 	coarse_sdf_data = p_coarse_sdf_data;
 	sdf_atlas_data = p_sdf_atlas_data;
 	surface_voxels_data = p_surface_voxels_data;
-	_upload_to_server();
 	emit_changed();
 }
 
@@ -378,16 +360,9 @@ void AyionphosGIData::_bind_methods() {
 }
 
 AyionphosGIData::AyionphosGIData() {
-	if (RS::get_singleton()) {
-		volume_rid = RS::get_singleton()->ayionphos_gi_volume_create();
-	}
 }
 
 AyionphosGIData::~AyionphosGIData() {
-	if (RS::get_singleton() && volume_rid.is_valid()) {
-		RS::get_singleton()->ayionphos_gi_volume_free(volume_rid);
-		volume_rid = RID();
-	}
 }
 
 // ============================================================================
@@ -971,15 +946,127 @@ void AyionphosGIVolume::bake(Node *p_from_node) {
 	notify_property_list_changed();
 }
 
-void AyionphosGIVolume::_update_server_state() {
-	if (data.is_null() || !data->get_rid().is_valid()) {
+void AyionphosGIVolume::_sync_data_to_server() {
+	if (!volume_rid.is_valid() || !RS::get_singleton()) {
 		return;
 	}
-	bool active = is_inside_tree() && is_visible_in_tree() && data->is_valid_data();
-	if (active) {
-		RS::get_singleton()->ayionphos_gi_volume_set_transform(data->get_rid(), get_global_transform());
+	if (data.is_valid() && data->is_valid_data()) {
+		RS::get_singleton()->ayionphos_gi_volume_allocate_data(
+				volume_rid,
+				data->get_local_bounds(),
+				data->get_grid_size(),
+				data->get_brick_grid_size(),
+				data->get_atlas_bricks(),
+				data->get_voxel_size(),
+				data->get_indirection_data(),
+				data->get_coarse_sdf_data(),
+				data->get_sdf_atlas_data(),
+				data->get_surface_voxels_data());
+	} else {
+		RS::get_singleton()->ayionphos_gi_volume_allocate_data(
+				volume_rid,
+				AABB(),
+				Vector3i(),
+				Vector3i(),
+				Vector3i(),
+				0.08f,
+				PackedByteArray(),
+				PackedByteArray(),
+				PackedByteArray(),
+				PackedByteArray());
 	}
-	RS::get_singleton()->ayionphos_gi_volume_set_enabled(data->get_rid(), active);
+}
+
+void AyionphosGIVolume::_on_data_changed() {
+	_sync_data_to_server();
+	_update_server_state();
+}
+
+void AyionphosGIVolume::_update_server_state() {
+	if (!volume_rid.is_valid() || !RS::get_singleton()) {
+		return;
+	}
+	bool active = is_inside_tree() && is_visible_in_tree() && data.is_valid() && data->is_valid_data();
+	if (active) {
+		RS::get_singleton()->ayionphos_gi_volume_set_transform(volume_rid, get_global_transform());
+	}
+	RS::get_singleton()->ayionphos_gi_volume_set_enabled(volume_rid, active);
+}
+
+// Replace the entire transient layer. Meshes can be low-poly GI proxies, independent
+// of camera visibility. The two header words bound the occupied cells for ray culling.
+void AyionphosGIVolume::inject_dynamic_meshes(const TypedArray<MeshInstance3D> &p_meshes) {
+	ERR_FAIL_COND(!is_inside_tree() || !volume_rid.is_valid() || data.is_null() || !data->is_valid_data());
+	constexpr int dim = 48;
+	const AABB bounds = data->get_local_bounds();
+	const Transform3D to_local = get_global_transform().affine_inverse();
+	const Vector3 scale = Vector3(dim, dim, dim) / bounds.size;
+	const Vector3i last(dim - 1, dim - 1, dim - 1);
+	Vector3i lo(dim, dim, dim);
+	Vector3i hi;
+	PackedByteArray bytes;
+	uint32_t *cells = nullptr;
+	for (int i = 0; i < p_meshes.size(); i++) {
+		MeshInstance3D *instance = Object::cast_to<MeshInstance3D>(p_meshes[i]);
+		if (!instance || !instance->is_visible_in_tree() || instance->get_mesh().is_null()) {
+			continue;
+		}
+		const Transform3D transform = to_local * instance->get_global_transform();
+		const Ref<Mesh> mesh = instance->get_mesh();
+		if (!bounds.intersects_inclusive(transform.xform(mesh->get_aabb()))) {
+			continue;
+		}
+		for (int surface = 0; surface < mesh->get_surface_count(); surface++) {
+			if (mesh->surface_get_primitive_type(surface) != Mesh::PRIMITIVE_TRIANGLES) {
+				continue;
+			}
+			const Ref<TriangleMesh> triangles = mesh->generate_surface_triangle_mesh(surface);
+			if (triangles.is_null()) {
+				continue;
+			}
+			Ref<BaseMaterial3D> material = instance->get_active_material(surface);
+			uint32_t value = 0;
+			if (material.is_valid() && material->get_feature(BaseMaterial3D::FEATURE_EMISSION)) {
+				value = (material->get_emission().srgb_to_linear() * material->get_emission_energy_multiplier()).to_rgbe9995();
+			}
+			// Zero is empty. A nonzero exponent with zero mantissas represents opaque black.
+			if (!value) {
+				value = 1u << 27;
+			}
+			for (Face3 face : triangles->get_faces()) {
+				for (Vector3 &v : face.vertex) {
+					v = (transform.xform(v) - bounds.position) * scale;
+				}
+				const AABB box = face.get_aabb();
+				const Vector3i begin = Vector3i(box.position.floor()).max(Vector3i());
+				const Vector3i end = Vector3i(box.get_end().floor()).min(last);
+				for (int z = begin.z; z <= end.z; z++) {
+					for (int y = begin.y; y <= end.y; y++) {
+						for (int x = begin.x; x <= end.x; x++) {
+							const Vector3i pos(x, y, z);
+							if (!face.intersects_aabb(AABB(pos, Vector3(1, 1, 1)))) {
+								continue;
+							}
+							if (!cells) {
+								bytes.resize((2 + dim * dim * dim) * sizeof(uint32_t));
+								bytes.fill(0);
+								cells = reinterpret_cast<uint32_t *>(bytes.ptrw());
+							}
+							lo = lo.min(pos);
+							hi = hi.max(pos);
+							uint32_t &cell = cells[2 + x + dim * (y + dim * z)];
+							cell = MAX(cell, value);
+						}
+					}
+				}
+			}
+		}
+	}
+	if (cells) {
+		cells[0] = lo.x | (lo.y << 10) | (lo.z << 20);
+		cells[1] = hi.x | (hi.y << 10) | (hi.z << 20);
+	}
+	RS::get_singleton()->ayionphos_gi_volume_set_dynamic_voxels(volume_rid, bytes);
 }
 
 void AyionphosGIVolume::_notification(int p_what) {
@@ -990,8 +1077,8 @@ void AyionphosGIVolume::_notification(int p_what) {
 			_update_server_state();
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
-			if (data.is_valid() && data->get_rid().is_valid()) {
-				RS::get_singleton()->ayionphos_gi_volume_set_enabled(data->get_rid(), false);
+			if (volume_rid.is_valid() && RS::get_singleton()) {
+				RS::get_singleton()->ayionphos_gi_volume_set_enabled(volume_rid, false);
 			}
 		} break;
 	}
@@ -1011,10 +1098,19 @@ void AyionphosGIVolume::set_memory_budget_mb(int p_mb) {
 }
 
 void AyionphosGIVolume::set_data(const Ref<AyionphosGIData> &p_data) {
-	if (data.is_valid() && data->get_rid().is_valid() && data != p_data) {
-		RS::get_singleton()->ayionphos_gi_volume_set_enabled(data->get_rid(), false);
+	if (data == p_data) {
+		_update_server_state();
+		update_configuration_warnings();
+		return;
+	}
+	if (data.is_valid()) {
+		data->disconnect_changed(callable_mp(this, &AyionphosGIVolume::_on_data_changed));
 	}
 	data = p_data;
+	if (data.is_valid()) {
+		data->connect_changed(callable_mp(this, &AyionphosGIVolume::_on_data_changed));
+	}
+	_sync_data_to_server();
 	_update_server_state();
 	update_configuration_warnings();
 }
@@ -1040,6 +1136,7 @@ void AyionphosGIVolume::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_data", "data"), &AyionphosGIVolume::set_data);
 	ClassDB::bind_method(D_METHOD("get_data"), &AyionphosGIVolume::get_data);
 
+	ClassDB::bind_method(D_METHOD("inject_dynamic_meshes", "meshes"), &AyionphosGIVolume::inject_dynamic_meshes);
 	ClassDB::bind_method(D_METHOD("bake", "from_node"), &AyionphosGIVolume::bake, DEFVAL(Variant()));
 
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "size", PROPERTY_HINT_NONE, "suffix:m"), "set_size", "get_size");
@@ -1051,10 +1148,17 @@ void AyionphosGIVolume::_bind_methods() {
 AyionphosGIVolume::AyionphosGIVolume() {
 	set_notify_transform(true);
 	set_disable_scale(true);
+	if (RS::get_singleton()) {
+		volume_rid = RS::get_singleton()->ayionphos_gi_volume_create();
+	}
 }
 
 AyionphosGIVolume::~AyionphosGIVolume() {
-	if (data.is_valid() && data->get_rid().is_valid() && RS::get_singleton()) {
-		RS::get_singleton()->ayionphos_gi_volume_set_enabled(data->get_rid(), false);
+	if (data.is_valid()) {
+		data->disconnect_changed(callable_mp(this, &AyionphosGIVolume::_on_data_changed));
+	}
+	if (volume_rid.is_valid() && RS::get_singleton()) {
+		RS::get_singleton()->ayionphos_gi_volume_free(volume_rid);
+		volume_rid = RID();
 	}
 }

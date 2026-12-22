@@ -62,6 +62,7 @@ static _FORCE_INLINE_ void _wb_add_uniform(LocalVector<RD::Uniform> &r_uniforms,
 void AyionphosGIWorldBaked::BakedVolume::free_gpu_data() {
 	_wb_free_rid(volume_ubo);
 	_wb_free_rid(indirection_buf);
+	_wb_free_rid(dynamic_voxels);
 	_wb_free_rid(surface_voxels_buf);
 	_wb_free_rid(bounce_history_buf);
 	_wb_free_rid(coarse_sdf_tex);
@@ -116,6 +117,9 @@ void AyionphosGIWorldBaked::free() {
 
 RID AyionphosGIWorldBaked::volume_create() {
 	RID rid = volume_owner.make_rid(BakedVolume());
+	if (BakedVolume *vol = volume_owner.get_or_null(rid)) {
+		vol->self_rid = rid;
+	}
 	volume_rids.push_back(rid);
 	return rid;
 }
@@ -135,6 +139,7 @@ void AyionphosGIWorldBaked::volume_allocate_data(
 	ERR_FAIL_NULL(vol);
 
 	vol->free_gpu_data();
+	vol->data_generation++;
 
 	if (p_grid_size.x <= 0 || p_grid_size.y <= 0 || p_grid_size.z <= 0 ||
 			p_brick_grid_size.x <= 0 || p_brick_grid_size.y <= 0 || p_brick_grid_size.z <= 0 ||
@@ -256,16 +261,49 @@ void AyionphosGIWorldBaked::volume_set_transform(RID p_volume, const Transform3D
 		RD::get_singleton()->buffer_clear(vol->bounce_history_buf, 0, vol->surface_voxel_count * BAKED_BOUNCE_HISTORY_BYTES);
 	}
 	vol->transform = p_transform;
+	vol->data_generation++;
 	vol->lights_dirty = true;
 }
 
 void AyionphosGIWorldBaked::volume_set_enabled(RID p_volume, bool p_enabled) {
 	BakedVolume *vol = volume_owner.get_or_null(p_volume);
 	ERR_FAIL_NULL(vol);
+	const bool enabling = !vol->enabled && p_enabled;
 	vol->enabled = p_enabled;
-	if (p_enabled) {
+	if (enabling) {
+		if (vol->bounce_history_buf.is_valid() && vol->surface_voxel_count > 0) {
+			RD::get_singleton()->buffer_clear(vol->bounce_history_buf, 0, vol->surface_voxel_count * BAKED_BOUNCE_HISTORY_BYTES);
+		}
+		vol->data_generation++;
 		vol->lights_dirty = true;
 	}
+}
+
+void AyionphosGIWorldBaked::volume_set_dynamic_voxels(RID p_volume, const PackedByteArray &p_voxels) {
+	BakedVolume *vol = volume_owner.get_or_null(p_volume);
+	ERR_FAIL_NULL(vol);
+	if (p_voxels.is_empty()) {
+#ifdef DEBUG_ENABLED
+		if (vol->dynamic_voxels.is_valid()) {
+			dynamic_upload_stats.clear_calls++;
+		}
+		dynamic_upload_stats.last_upload_bytes = 0;
+#endif
+		_wb_free_rid(vol->dynamic_voxels);
+		return;
+	}
+	ERR_FAIL_COND(p_voxels.size() != (2 + 48 * 48 * 48) * sizeof(uint32_t));
+	RD *rd = RD::get_singleton();
+	if (vol->dynamic_voxels.is_null()) {
+		vol->dynamic_voxels = rd->storage_buffer_create(p_voxels.size(), p_voxels);
+	} else {
+		rd->buffer_update(vol->dynamic_voxels, 0, p_voxels.size(), p_voxels.ptr());
+	}
+#ifdef DEBUG_ENABLED
+	dynamic_upload_stats.upload_calls++;
+	dynamic_upload_stats.upload_bytes += uint64_t(p_voxels.size());
+	dynamic_upload_stats.last_upload_bytes = uint64_t(p_voxels.size());
+#endif
 }
 
 void AyionphosGIWorldBaked::volume_free(RID p_volume) {
@@ -326,7 +364,7 @@ void AyionphosGIWorldBaked::_fill_volume_ubo(const BakedVolume &p_vol, BakedVolu
 	r_ubo.brick_grid_size[0] = p_vol.brick_grid_size.x;
 	r_ubo.brick_grid_size[1] = p_vol.brick_grid_size.y;
 	r_ubo.brick_grid_size[2] = p_vol.brick_grid_size.z;
-	r_ubo.brick_grid_size[3] = (p_vol.enabled && p_vol.has_data) ? 1 : 0;
+	r_ubo.brick_grid_size[3] = (p_vol.enabled && p_vol.has_data) ? (p_vol.dynamic_voxels.is_valid() ? 3 : 1) : 0;
 
 	r_ubo.atlas_bricks[0] = p_vol.atlas_bricks.x;
 	r_ubo.atlas_bricks[1] = p_vol.atlas_bricks.y;

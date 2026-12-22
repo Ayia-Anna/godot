@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh">
+<meta charset="utf-8">
+<title>AyionphosGI · L_MainRoom</title>
+<style>
+body{margin:auto;padding:2em;max-width:1400px;background:#16191e;color:#eef2f8;font:16px system-ui}
+h1{font-size:1.5rem}small,p{color:#a9bacc}table{border-collapse:collapse;font-variant-numeric:tabular-nums}
+td,th{padding:.35em 1em;border-bottom:1px solid #343b47;text-align:right}
+section{display:grid;grid-template-columns:1fr 1fr;gap:1em}img{width:100%}select,button{padding:.4em}
+input{width:40%;vertical-align:middle}pre{white-space:pre-wrap}strong{color:#ffb488}
+</style>
+<h1>AyionphosGI · L_MainRoom</h1>
+<strong id="status"></strong>
+<div id="visual">
+<p>选择模式和帧号，对照相同机位去程与回程的光照。静止帧 0–7，转向点 19。</p>
+<select id="mode"></select> <input id="frame" type="range" min="0" max="19" value="7">
+<button id="play">连续播放</button>
+<section><div><p id="a"></p><img id="first"></div><div><p id="b"></p><img id="second"></div></section>
+<section><div><p>地板往返平均绝对亮度差 ×16，越亮越不稳定</p><img id="heat"></div><div>
+<table id="metrics"><tr><th>模式</th><th>静止</th><th>往返均值</th><th>P95</th><th>地板亮度</th></tr></table></div></section>
+</div>
+<div id="dynamic"></div>
+<table id="perf"><tr><th>GPU 整帧</th><th>中位数 ms</th><th>P95 ms</th><th>各轮中位数 ms</th></tr></table>
+<pre id="extra"></pre>
+<script>
+const report = __RESULTS__;
+const el = id => document.getElementById(id);
+const num = n => n.toFixed(3);
+el('status').before(document.createTextNode(report.device + ' · '));
+el('status').textContent = report.failures.length ? report.failures.join(' · ') : '本轮检查通过';
+for (const [key, v] of Object.entries(report)) {
+  if (v.return_mae !== undefined) {
+    el('mode').add(new Option(key,key));
+    el('metrics').insertRow().innerHTML = [key,...[v.still,v.return_mae,v.return_p95,v.floor_mean].map(num)].map(x=>'<td>'+x+'</td>').join('');
+  }
+  if (v.p50_ms !== undefined) {
+    el('perf').insertRow().innerHTML = [key,num(v.p50_ms),num(v.p95_ms),v.rounds_ms.map(num).join(' / ')].map(x=>'<td>'+x+'</td>').join('');
+  }
+}
+function draw() {
+  const key=el('mode').value, i=Number(el('frame').value), j=i<7?i+1:38-i;
+  const path=n=>key+'_'+String(n).padStart(2,'0')+'.png';
+  el('first').src=path(i); el('second').src=path(j);
+  el('a').textContent='帧 '+i; el('b').textContent='帧 '+j; el('heat').src=key+'_drift.png';
+}
+if (el('mode').length) draw(); else el('visual').hidden=true;
+el('mode').onchange=el('frame').oninput=draw;
+let timer;
+el('play').onclick=()=>{
+  if (timer) { clearInterval(timer); timer=null; el('play').textContent='连续播放'; }
+  else { timer=setInterval(()=>{el('frame').value=(Number(el('frame').value)+1)%20; draw()},120); el('play').textContent='暂停'; }
+};
+if (report.hold) el('extra').insertAdjacentHTML('beforebegin','<h2>静止 96 帧亮度标准差 ×64</h2><img src="hold_noise.png">');
+if (!report.bench_live) el('perf').hidden=true;
+if (report.dynamic) el('dynamic').innerHTML='<h2>动态注入</h2><section>'+['empty','block','emit','move','clear'].map(k=>'<div><p>'+k+'</p><img src="'+k+'_95.png"></div>').join('')+'</section>';
+el('extra').textContent=JSON.stringify({hold:report.hold,relight:report.relight,cut_mae:report.cut_mae,dynamic:report.dynamic},null,2);
+</script>
+</html>

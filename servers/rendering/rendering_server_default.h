@@ -907,6 +907,7 @@ public:
 	FUNC10(ayionphos_gi_volume_allocate_data, RID, const AABB &, const Vector3i &, const Vector3i &, const Vector3i &, float, const PackedByteArray &, const PackedByteArray &, const PackedByteArray &, const PackedByteArray &)
 	FUNC2(ayionphos_gi_volume_set_transform, RID, const Transform3D &)
 	FUNC2(ayionphos_gi_volume_set_enabled, RID, bool)
+	FUNC2(ayionphos_gi_volume_set_dynamic_voxels, RID, const PackedByteArray &)
 	FUNC1(ayionphos_gi_volume_free, RID)
 
 	FUNC3R(Ref<Image>, environment_bake_panorama, RID, bool, const Size2i &)

@@ -10,12 +10,12 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 #include "ayionphos_common_inc.glsl"
 
 #ifdef AY_RAY_STATS
-layout(set = 2, binding = 0, std430) restrict buffer AyRayStats { uint values[]; } ay_stats;
-bool ay_stats_capture() { return (ay_frame.flags & 0x80000000u) != 0u; }
-uint ay_stats_capacity() {
-    uint p = uint(ay_frame.probe_atlas_size.x * ay_frame.probe_atlas_size.y) * ay_frame.probe_trace_res * ay_frame.probe_trace_res;
-    uint g = uint(ay_frame.hiz_size.x * ay_frame.hiz_size.y);
-    return max(p, g);
+layout(set = 2, binding = 0, std430) restrict buffer AyRayStats {
+	uint values[];
+}
+ay_stats;
+bool ay_stats_capture() {
+	return (ay_frame.flags & 0x80000000u) != 0u;
 }
 #endif
 
@@ -423,8 +423,12 @@ void main() {
 
 #ifdef AY_RAY_STATS
 	if (ay_stats_capture()) {
-		uint stats_index = uint(trace_buf_coord.y * (ay_frame.probe_atlas_size.x * int(trace_res)) + trace_buf_coord.x);
-		ay_stats.values[stats_index] = 1u | (b_hit ? 2u : 0u);
+		atomicAdd(ay_stats.values[0], 1u);
+		if (b_hit) {
+			atomicAdd(ay_stats.values[1], 1u);
+		} else if ((ay_frame.flags & AY_FLAG_HAS_WORLD_SCENE) == 0u) {
+			atomicAdd(ay_stats.values[2], 1u);
+		}
 	}
 #endif
 

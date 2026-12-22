@@ -1,0 +1,6 @@
+[gd_resource type="StandardMaterial3D" format=3]
+
+[resource]
+resource_name = "M_WB_Coat"
+albedo_color = Color(0.4, 0.36, 0.3, 1)
+roughness = 0.94

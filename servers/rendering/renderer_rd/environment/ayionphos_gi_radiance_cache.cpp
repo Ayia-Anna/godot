@@ -32,8 +32,22 @@
 
 #include "servers/rendering/renderer_rd/environment/ayionphos_gi_world_live.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#ifdef DEBUG_ENABLED
+#include "servers/rendering/rendering_server_globals.h"
+#include "servers/rendering/storage/utilities.h"
+#endif
 
 using namespace RendererRD;
+
+#ifdef DEBUG_ENABLED
+static void _rc_profile_stage(RD::ComputeListID &r_cl, bool p_profile_stages, const char *p_name) {
+	if (p_profile_stages && RSG::utilities->capturing_timestamps) {
+		RD::get_singleton()->compute_list_end();
+		RENDER_TIMESTAMP(p_name);
+		r_cl = RD::get_singleton()->compute_list_begin();
+	}
+}
+#endif
 
 static _FORCE_INLINE_ void _rc_free_rid(RID &r_rid) {
 	if (r_rid.is_valid()) {
@@ -70,11 +84,19 @@ void AyionphosGIRadianceCache::State::free_data() {
 	_rc_free_rid(radiance_atlas);
 	_rc_free_rid(depth_atlas);
 	_rc_free_rid(trace_scratch_tex);
+#ifdef DEBUG_ENABLED
+	_rc_free_rid(rc_stats_buf);
+#endif
 	rc_frame_index = 0;
 	initialized = false;
 }
 
-void AyionphosGIRadianceCache::init() {
+void AyionphosGIRadianceCache::init(bool p_enable_ray_stats) {
+#ifdef DEBUG_ENABLED
+	enable_ray_stats = p_enable_ray_stats;
+#else
+	(void)p_enable_ray_stats;
+#endif
 }
 
 void AyionphosGIRadianceCache::_ensure_initialized() {
@@ -91,7 +113,13 @@ void AyionphosGIRadianceCache::_ensure_initialized() {
 	modes.push_back("\n#define MODE_COMMIT_BORDER\n");
 	modes.push_back("\n#define MODE_TRACE_BAKED\n");
 	modes.push_back("\n#define MODE_TRACE_BAKED_HYBRID\n");
-	shader.initialize(modes);
+	String defines;
+#ifdef DEBUG_ENABLED
+	if (enable_ray_stats) {
+		defines += "\n#define AY_RAY_STATS\n";
+	}
+#endif
+	shader.initialize(modes, defines);
 	shader_version = shader.version_create();
 	for (int i = 0; i < MODE_MAX; i++) {
 		pipelines[i] = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, i));
@@ -158,6 +186,11 @@ void AyionphosGIRadianceCache::ensure_state(State &r_state) {
 	r_state.radiance_atlas = _rc_create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, ATLAS_GRID * BORDER_RES, ATLAS_GRID * BORDER_RES);
 	r_state.depth_atlas = _rc_create_tex_2d(RD::DATA_FORMAT_R32_SFLOAT, ATLAS_GRID * PROBE_RES, ATLAS_GRID * PROBE_RES);
 	r_state.trace_scratch_tex = _rc_create_tex_2d(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, 64u * PROBE_RES, (MAX_UPDATES_PER_FRAME / 64u) * PROBE_RES);
+#ifdef DEBUG_ENABLED
+	if (enable_ray_stats) {
+		r_state.rc_stats_buf = RD::get_singleton()->storage_buffer_create(RC_STATS_UINTS * sizeof(uint32_t));
+	}
+#endif
 
 	_clear_state_buffers(r_state);
 	r_state.initialized = true;
@@ -210,7 +243,7 @@ void AyionphosGIRadianceCache::prepare_frame(
 }
 
 void AyionphosGIRadianceCache::update_cache(
-		RD::ComputeListID p_cl,
+		RD::ComputeListID &r_cl,
 		State &r_state,
 		Ref<GI::SDFGI> p_live_world,
 		const AyionphosGIWorldBaked::BakedVolume *p_baked_vol,
@@ -219,7 +252,8 @@ void AyionphosGIRadianceCache::update_cache(
 		RID p_depth_tex,
 		RID p_normal_roughness_tex,
 		RID p_linear_sampler,
-		RID p_point_sampler) {
+		RID p_point_sampler,
+		bool p_profile_stages) {
 	bool has_live = p_live_world.is_valid() && !p_live_world->cascades.is_empty();
 	bool has_baked = (p_baked_vol != nullptr) && p_baked_vol->has_data;
 	if (!r_state.initialized || (!has_live && !has_baked)) {
@@ -229,6 +263,11 @@ void AyionphosGIRadianceCache::update_cache(
 
 	UniformSetCacheRD *usc = UniformSetCacheRD::get_singleton();
 
+#ifdef DEBUG_ENABLED
+	_rc_profile_stage(r_cl, p_profile_stages, "AyionphosGI RC Manage");
+#else
+	(void)p_profile_stages;
+#endif
 	// Stage 1: Manage Pool (evict scrolled-out or stale probes, reset update_count)
 	{
 		RID s = shader.version_get_shader(shader_version, MODE_MANAGE_POOL);
@@ -239,10 +278,10 @@ void AyionphosGIRadianceCache::update_cache(
 		_rc_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, r_state.probe_meta_buf);
 		_rc_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, r_state.update_queue_buf);
 
-		RD::get_singleton()->compute_list_bind_compute_pipeline(p_cl, pipelines[MODE_MANAGE_POOL]);
-		RD::get_singleton()->compute_list_bind_uniform_set(p_cl, usc->get_cache_vec(s, 0, u), 0);
-		RD::get_singleton()->compute_list_dispatch(p_cl, POOL_SIZE / 64u, 1, 1);
-		RD::get_singleton()->compute_list_add_barrier(p_cl);
+		RD::get_singleton()->compute_list_bind_compute_pipeline(r_cl, pipelines[MODE_MANAGE_POOL]);
+		RD::get_singleton()->compute_list_bind_uniform_set(r_cl, usc->get_cache_vec(s, 0, u), 0);
+		RD::get_singleton()->compute_list_dispatch(r_cl, POOL_SIZE / 64u, 1, 1);
+		RD::get_singleton()->compute_list_add_barrier(r_cl);
 	}
 
 	// Stage 2: Allocate Marked Cells & Schedule Update Queue
@@ -255,10 +294,10 @@ void AyionphosGIRadianceCache::update_cache(
 		_rc_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, r_state.probe_meta_buf);
 		_rc_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, r_state.update_queue_buf);
 
-		RD::get_singleton()->compute_list_bind_compute_pipeline(p_cl, pipelines[MODE_ALLOCATE_AND_SCHEDULE]);
-		RD::get_singleton()->compute_list_bind_uniform_set(p_cl, usc->get_cache_vec(s, 0, u), 0);
-		RD::get_singleton()->compute_list_dispatch(p_cl, TOTAL_CELLS / 64u, 1, 1);
-		RD::get_singleton()->compute_list_add_barrier(p_cl);
+		RD::get_singleton()->compute_list_bind_compute_pipeline(r_cl, pipelines[MODE_ALLOCATE_AND_SCHEDULE]);
+		RD::get_singleton()->compute_list_bind_uniform_set(r_cl, usc->get_cache_vec(s, 0, u), 0);
+		RD::get_singleton()->compute_list_dispatch(r_cl, TOTAL_CELLS / 64u, 1, 1);
+		RD::get_singleton()->compute_list_add_barrier(r_cl);
 	}
 
 	// Stage 3: Setup Indirect Dispatch Args
@@ -269,14 +308,17 @@ void AyionphosGIRadianceCache::update_cache(
 		_rc_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, r_state.update_queue_buf);
 		_rc_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, r_state.indirect_buf);
 
-		RD::get_singleton()->compute_list_bind_compute_pipeline(p_cl, pipelines[MODE_SETUP_INDIRECT]);
-		RD::get_singleton()->compute_list_bind_uniform_set(p_cl, usc->get_cache_vec(s, 0, u), 0);
-		RD::get_singleton()->compute_list_dispatch(p_cl, 1, 1, 1);
-		RD::get_singleton()->compute_list_add_barrier(p_cl);
+		RD::get_singleton()->compute_list_bind_compute_pipeline(r_cl, pipelines[MODE_SETUP_INDIRECT]);
+		RD::get_singleton()->compute_list_bind_uniform_set(r_cl, usc->get_cache_vec(s, 0, u), 0);
+		RD::get_singleton()->compute_list_dispatch(r_cl, 1, 1, 1);
+		RD::get_singleton()->compute_list_add_barrier(r_cl);
 	}
 
 	// Stage 4A: Trace 8x8 Rays against Tier 1 Live Clipmap (LIVE or HYBRID)
 	if (has_live) {
+#ifdef DEBUG_ENABLED
+		_rc_profile_stage(r_cl, p_profile_stages, "AyionphosGI RC Trace Live");
+#endif
 		RID s = shader.version_get_shader(shader_version, MODE_TRACE_AND_FILTER);
 		LocalVector<RD::Uniform> u0;
 		_rc_add_uniform(u0, RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, r_state.ubo);
@@ -303,15 +345,24 @@ void AyionphosGIRadianceCache::update_cache(
 			_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 9u + c, p_live_world->cascades[src].light_aniso_1_tex);
 		}
 
-		RD::get_singleton()->compute_list_bind_compute_pipeline(p_cl, pipelines[MODE_TRACE_AND_FILTER]);
-		RD::get_singleton()->compute_list_bind_uniform_set(p_cl, usc->get_cache_vec(s, 0, u0), 0);
-		RD::get_singleton()->compute_list_bind_uniform_set(p_cl, usc->get_cache_vec(s, 1, u1), 1);
-		RD::get_singleton()->compute_list_dispatch_indirect(p_cl, r_state.indirect_buf, 0);
-		RD::get_singleton()->compute_list_add_barrier(p_cl);
+		RD::get_singleton()->compute_list_bind_compute_pipeline(r_cl, pipelines[MODE_TRACE_AND_FILTER]);
+		RD::get_singleton()->compute_list_bind_uniform_set(r_cl, usc->get_cache_vec(s, 0, u0), 0);
+		RD::get_singleton()->compute_list_bind_uniform_set(r_cl, usc->get_cache_vec(s, 1, u1), 1);
+#ifdef DEBUG_ENABLED
+		if (enable_ray_stats && r_state.rc_stats_buf.is_valid()) {
+			RD::Uniform stats(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, { r_state.rc_stats_buf });
+			RD::get_singleton()->compute_list_bind_uniform_set(r_cl, usc->get_cache(s, 2, stats), 2);
+		}
+#endif
+		RD::get_singleton()->compute_list_dispatch_indirect(r_cl, r_state.indirect_buf, 0);
+		RD::get_singleton()->compute_list_add_barrier(r_cl);
 	}
 
 	// Stage 4B: Trace 8x8 Rays against Tier 2 Sparse Baked Bricks (SEMI_BAKED full pass, or HYBRID interior hit override)
 	if (has_baked) {
+#ifdef DEBUG_ENABLED
+		_rc_profile_stage(r_cl, p_profile_stages, "AyionphosGI RC Trace Baked");
+#endif
 		Mode trace_mode = has_live ? MODE_TRACE_BAKED_HYBRID : MODE_TRACE_BAKED;
 		RID s = shader.version_get_shader(shader_version, trace_mode);
 		LocalVector<RD::Uniform> u0;
@@ -337,13 +388,22 @@ void AyionphosGIRadianceCache::update_cache(
 		_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 3, p_baked_vol->aniso0_atlas_tex);
 		_rc_add_uniform(u1, RD::UNIFORM_TYPE_TEXTURE, 4, p_baked_vol->aniso1_atlas_tex);
 
-		RD::get_singleton()->compute_list_bind_compute_pipeline(p_cl, pipelines[trace_mode]);
-		RD::get_singleton()->compute_list_bind_uniform_set(p_cl, usc->get_cache_vec(s, 0, u0), 0);
-		RD::get_singleton()->compute_list_bind_uniform_set(p_cl, usc->get_cache_vec(s, 1, u1), 1);
-		RD::get_singleton()->compute_list_dispatch_indirect(p_cl, r_state.indirect_buf, 0);
-		RD::get_singleton()->compute_list_add_barrier(p_cl);
+		RD::get_singleton()->compute_list_bind_compute_pipeline(r_cl, pipelines[trace_mode]);
+		RD::get_singleton()->compute_list_bind_uniform_set(r_cl, usc->get_cache_vec(s, 0, u0), 0);
+		RD::get_singleton()->compute_list_bind_uniform_set(r_cl, usc->get_cache_vec(s, 1, u1), 1);
+#ifdef DEBUG_ENABLED
+		if (enable_ray_stats && r_state.rc_stats_buf.is_valid()) {
+			RD::Uniform stats(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, { r_state.rc_stats_buf });
+			RD::get_singleton()->compute_list_bind_uniform_set(r_cl, usc->get_cache(s, 2, stats), 2);
+		}
+#endif
+		RD::get_singleton()->compute_list_dispatch_indirect(r_cl, r_state.indirect_buf, 0);
+		RD::get_singleton()->compute_list_add_barrier(r_cl);
 	}
 
+#ifdef DEBUG_ENABLED
+	_rc_profile_stage(r_cl, p_profile_stages, "AyionphosGI RC Commit");
+#endif
 	// Stage 5: Commit 8x8 Scratch -> 10x10 Wrapped Octahedral Border in Radiance Atlas (DispatchIndirect)
 	{
 		RID s = shader.version_get_shader(shader_version, MODE_COMMIT_BORDER);
@@ -354,9 +414,9 @@ void AyionphosGIRadianceCache::update_cache(
 		_rc_add_uniform(u, RD::UNIFORM_TYPE_SAMPLER, 3, p_point_sampler);
 		_rc_add_uniform(u, RD::UNIFORM_TYPE_IMAGE, 4, r_state.radiance_atlas);
 
-		RD::get_singleton()->compute_list_bind_compute_pipeline(p_cl, pipelines[MODE_COMMIT_BORDER]);
-		RD::get_singleton()->compute_list_bind_uniform_set(p_cl, usc->get_cache_vec(s, 0, u), 0);
-		RD::get_singleton()->compute_list_dispatch_indirect(p_cl, r_state.indirect_buf, 0);
-		RD::get_singleton()->compute_list_add_barrier(p_cl);
+		RD::get_singleton()->compute_list_bind_compute_pipeline(r_cl, pipelines[MODE_COMMIT_BORDER]);
+		RD::get_singleton()->compute_list_bind_uniform_set(r_cl, usc->get_cache_vec(s, 0, u), 0);
+		RD::get_singleton()->compute_list_dispatch_indirect(r_cl, r_state.indirect_buf, 0);
+		RD::get_singleton()->compute_list_add_barrier(r_cl);
 	}
 }

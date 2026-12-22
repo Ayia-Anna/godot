@@ -1,0 +1,6 @@
+[gd_resource type="StandardMaterial3D" format=3 uid="uid://defyf446etl27"]
+
+[resource]
+resource_name = "M_WB_Wall"
+albedo_color = Color(0.337, 0.421, 0.411, 1)
+roughness = 0.92

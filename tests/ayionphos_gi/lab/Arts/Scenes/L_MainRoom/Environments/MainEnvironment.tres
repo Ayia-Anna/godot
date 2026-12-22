@@ -1,0 +1,77 @@
+[gd_resource type="Environment" format=3 uid="uid://ndxo53a8ksvp"]
+
+[sub_resource type="PhysicalSkyMaterial" id="PhysicalSkyMaterial_x05su"]
+rayleigh_coefficient = 1.6
+rayleigh_color = Color(0.29, 0.49, 0.8, 1)
+mie_coefficient = 0.008
+mie_color = Color(0.96, 0.94, 0.88, 1)
+turbidity = 5.2
+sun_disk_scale = 1.6
+ground_color = Color(0.45, 0.44, 0.42, 1)
+
+[sub_resource type="Sky" id="Sky_pq5im"]
+sky_material = SubResource("PhysicalSkyMaterial_x05su")
+
+[resource]
+background_mode = 2
+background_intensity = 3850.0
+sky = SubResource("Sky_pq5im")
+ambient_light_source = 3
+ambient_light_color = Color(0.28, 0.32, 0.36, 1)
+ambient_light_sky_contribution = 0.35
+ambient_light_energy = 0.19
+reflected_light_source = 2
+tonemap_mode = 4
+ssao_enabled = true
+ssao_radius = 1.5
+ssao_intensity = 2.2
+ssao_power = 1.8
+ayionphos_gi_enabled = true
+ayionphos_gi_energy = 1.35
+ayionphos_gi_bounce_feedback = 0.72
+ayionphos_gi_short_range_gi_strength = 0.7
+ayionphos_gi_max_trace_distance = 24.0
+glow_enabled = true
+glow_normalized = true
+glow_intensity = 0.47
+glow_strength = 0.81
+glow_bloom = 0.004
+glow_hdr_threshold = 1.43
+fog_enabled = true
+fog_mode = 1
+fog_light_color = Color(0.99, 0.953, 0.913, 1)
+fog_sun_scatter = 0.28
+fog_density = 0.475
+fog_aerial_perspective = 0.38
+fog_sky_affect = 0.0
+fog_depth_curve = 1.19
+fog_depth_begin = 19.0
+fog_depth_end = 193.0
+volumetric_fog_density = 0.004
+volumetric_fog_albedo = Color(1, 0.97, 0.91, 1)
+volumetric_fog_gi_inject = 0.04
+volumetric_fog_anisotropy = 0.54
+volumetric_fog_length = 10.0
+volumetric_fog_detail_spread = 1.0
+volumetric_fog_sky_affect = 0.0
+adjustment_enabled = true
+adjustment_brightness = 1.012
+adjustment_contrast = 0.936
+adjustment_saturation = 0.656
+adjustment_temperature_temp = 6740.0
+adjustment_shadows_contrast = Vector4(1, 1, 1, 1.05)
+adjustment_shadows_gamma = Vector4(1, 1, 1, 1.034)
+adjustment_shadows_gain = Vector4(0.959, 0.99, 1.036, 1)
+adjustment_shadows_offset = Vector4(0.00055, 0.00065, 0.0009, 0)
+adjustment_midtones_contrast = Vector4(1, 1, 1, 1.05)
+adjustment_midtones_gamma = Vector4(1, 1, 1, 1.022)
+adjustment_midtones_gain = Vector4(1.015, 1.004, 0.991, 1.075)
+adjustment_highlights_saturation = Vector4(1, 1, 1, 0.87)
+adjustment_highlights_contrast = Vector4(1, 1, 1, 0.94)
+adjustment_highlights_gain = Vector4(1.012, 1, 0.974, 0.85)
+adjustment_highlights_min = 0.39
+adjustment_highlights_max = 1.65
+adjustment_vignette_enabled = true
+adjustment_vignette_intensity = 0.5
+adjustment_vignette_radius = 1.06
+adjustment_vignette_inner_radius = 0.44

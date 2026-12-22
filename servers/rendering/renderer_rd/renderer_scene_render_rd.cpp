@@ -127,6 +127,10 @@ void RendererSceneRenderRD::ayionphos_gi_volume_set_enabled(RID p_volume, bool p
 	ayionphos_gi.volume_set_enabled(p_volume, p_enabled);
 }
 
+void RendererSceneRenderRD::ayionphos_gi_volume_set_dynamic_voxels(RID p_volume, const PackedByteArray &p_voxels) {
+	ayionphos_gi.volume_set_dynamic_voxels(p_volume, p_voxels);
+}
+
 void RendererSceneRenderRD::ayionphos_gi_volume_free(RID p_volume) {
 	ayionphos_gi.volume_free(p_volume);
 }

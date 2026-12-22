@@ -1,0 +1,765 @@
+[gd_scene format=3]
+
+[ext_resource type="Material" path="res://Arts/Scenes/L_MainRoom/Materials/WhiteBox/M_WB_Brass.tres" id="2_bnv3n"]
+[ext_resource type="Material" path="res://Arts/Scenes/L_MainRoom/Materials/WhiteBox/M_WB_Iron.tres" id="3_4rvtw"]
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_lxwvy"]
+resource_name = "M_WB_WoodDark"
+albedo_color = Color(0.30588236, 0.1979085, 0.16078432, 1)
+roughness = 0.54
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_1xq38"]
+material = SubResource("StandardMaterial3D_lxwvy")
+top_radius = 0.228
+bottom_radius = 0.228
+height = 0.038
+radial_segments = 80
+rings = 1
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_bnv3n"]
+material = SubResource("StandardMaterial3D_lxwvy")
+top_radius = 0.218
+bottom_radius = 0.218
+height = 0.026
+radial_segments = 80
+rings = 1
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_4rvtw"]
+material = SubResource("StandardMaterial3D_lxwvy")
+top_radius = 0.204
+bottom_radius = 0.204
+height = 0.018
+radial_segments = 80
+rings = 1
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_xct2m"]
+material = ExtResource("2_bnv3n")
+top_radius = 0.186
+bottom_radius = 0.186
+height = 0.014
+radial_segments = 80
+rings = 1
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_kuk3j"]
+resource_name = "M_WB_Paper"
+albedo_color = Color(0.87058824, 0.80784315, 0.6901961, 1)
+roughness = 0.88
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_lxeoa"]
+material = SubResource("StandardMaterial3D_kuk3j")
+top_radius = 0.173
+bottom_radius = 0.173
+height = 0.005
+radial_segments = 80
+rings = 1
+
+[sub_resource type="TorusMesh" id="TorusMesh_i0mj6"]
+material = ExtResource("2_bnv3n")
+inner_radius = 0.175
+outer_radius = 0.179
+rings = 32
+ring_segments = 8
+
+[sub_resource type="TorusMesh" id="TorusMesh_8bfap"]
+material = ExtResource("2_bnv3n")
+inner_radius = 0.164
+outer_radius = 0.168
+rings = 32
+ring_segments = 8
+
+[sub_resource type="TorusMesh" id="TorusMesh_ehbkg"]
+material = ExtResource("2_bnv3n")
+inner_radius = 0.102
+outer_radius = 0.106
+rings = 32
+ring_segments = 8
+
+[sub_resource type="BoxMesh" id="BoxMesh_v3p83"]
+material = ExtResource("3_4rvtw")
+size = Vector3(0.003, 0.012, 0.001)
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_olbe5"]
+material = ExtResource("3_4rvtw")
+top_radius = 0.002
+bottom_radius = 0.002
+height = 0.03130495
+radial_segments = 8
+rings = 1
+
+[sub_resource type="BoxMesh" id="BoxMesh_h6i02"]
+material = ExtResource("3_4rvtw")
+size = Vector3(0.0038, 0.031, 0.001)
+
+[sub_resource type="BoxMesh" id="BoxMesh_shcyv"]
+material = ExtResource("3_4rvtw")
+size = Vector3(0.0014, 0.006, 0.001)
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_kss42"]
+material = ExtResource("3_4rvtw")
+top_radius = 0.002
+bottom_radius = 0.002
+height = 0.02886174
+radial_segments = 8
+rings = 1
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_qsc8k"]
+resource_name = "M_WB_Paper"
+albedo_color = Color(0.25882354, 0.34901962, 0.40784314, 1)
+roughness = 0.88
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_u1n1s"]
+material = SubResource("StandardMaterial3D_qsc8k")
+top_radius = 0.036
+bottom_radius = 0.036
+height = 0.0018
+radial_segments = 24
+rings = 1
+
+[sub_resource type="TorusMesh" id="TorusMesh_x30ek"]
+material = ExtResource("2_bnv3n")
+inner_radius = 0.035
+outer_radius = 0.038
+rings = 32
+ring_segments = 8
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_2xf6f"]
+material = SubResource("StandardMaterial3D_kuk3j")
+top_radius = 0.018
+bottom_radius = 0.018
+height = 0.001
+radial_segments = 24
+rings = 1
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_0xpe4"]
+material = SubResource("StandardMaterial3D_qsc8k")
+top_radius = 0.017
+bottom_radius = 0.017
+height = 0.0006
+radial_segments = 24
+rings = 1
+
+[sub_resource type="SphereMesh" id="SphereMesh_t5qe7"]
+material = SubResource("StandardMaterial3D_kuk3j")
+radius = 0.0016
+height = 0.0032
+radial_segments = 24
+rings = 12
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pcthk"]
+resource_name = "M_WB_Iron"
+albedo_color = Color(0.14117648, 0.20392157, 0.28627452, 1)
+metallic = 0.8
+roughness = 0.5
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_eum0y"]
+material = SubResource("StandardMaterial3D_pcthk")
+top_radius = 0.0036
+bottom_radius = 0.0036
+height = 0.118
+radial_segments = 12
+rings = 1
+
+[sub_resource type="SphereMesh" id="SphereMesh_64ia6"]
+material = SubResource("StandardMaterial3D_pcthk")
+radius = 0.008
+height = 0.016
+radial_segments = 24
+rings = 12
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_wonul"]
+material = SubResource("StandardMaterial3D_pcthk")
+top_radius = 0.0036
+bottom_radius = 0.0036
+height = 0.172
+radial_segments = 12
+rings = 1
+
+[sub_resource type="SphereMesh" id="SphereMesh_14o2t"]
+material = ExtResource("2_bnv3n")
+radius = 0.011
+height = 0.022
+radial_segments = 24
+rings = 12
+
+[node name="ObservatoryClock" type="Node3D" unique_id=1990216848]
+
+[node name="Case" type="MeshInstance3D" parent="." unique_id=1094091150]
+transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 0, 0.02)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_1xq38")
+
+[node name="Case2" type="MeshInstance3D" parent="." unique_id=1469027874]
+transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 0, 0.047)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_bnv3n")
+
+[node name="Case3" type="MeshInstance3D" parent="." unique_id=1969235947]
+transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 0, 0.067)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_4rvtw")
+
+[node name="Case4" type="MeshInstance3D" parent="." unique_id=1919941495]
+transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 0, 0.079)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_xct2m")
+
+[node name="Case5" type="MeshInstance3D" parent="." unique_id=2034689153]
+transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 0, 0.088)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_lxeoa")
+
+[node name="Bezel" type="MeshInstance3D" parent="." unique_id=1404404593]
+transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 0, 0.091)
+gi_mode = 0
+mesh = SubResource("TorusMesh_i0mj6")
+
+[node name="Bezel2" type="MeshInstance3D" parent="." unique_id=1744345060]
+transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 0, 0.091)
+gi_mode = 0
+mesh = SubResource("TorusMesh_8bfap")
+
+[node name="Bezel3" type="MeshInstance3D" parent="." unique_id=2145840383]
+transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 0, 0.091)
+gi_mode = 0
+mesh = SubResource("TorusMesh_ehbkg")
+
+[node name="Index" type="MeshInstance3D" parent="." unique_id=2048616887]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.161, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_v3p83")
+
+[node name="Hour" type="Node3D" parent="." unique_id=1082218691]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.132, 0.092)
+
+[node name="Ink" type="MeshInstance3D" parent="Hour" unique_id=1101668891]
+transform = Transform3D(0, 0.44721362, -0.89442724, 0, -0.89442724, -0.44721362, -1, 0, 0, -0.007, 0, 0)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_olbe5")
+
+[node name="Ink2" type="MeshInstance3D" parent="Hour" unique_id=1017379477]
+transform = Transform3D(0, -0.44721362, 0.89442724, 0, -0.89442724, -0.44721362, 1, 0, 0, -0.007, 0, 0)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_olbe5")
+
+[node name="Ink3" type="MeshInstance3D" parent="Hour" unique_id=293452752]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.0055, 0, 0)
+gi_mode = 0
+mesh = SubResource("BoxMesh_h6i02")
+
+[node name="Ink4" type="MeshInstance3D" parent="Hour" unique_id=1756459646]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.0125, 0, 0)
+gi_mode = 0
+mesh = SubResource("BoxMesh_h6i02")
+
+[node name="Index2" type="MeshInstance3D" parent="." unique_id=1770977193]
+transform = Transform3D(0.9945219, 0.104528464, 0, -0.104528464, 0.9945219, 0, 0, 0, 1, 0.016829083, 0.16011803, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index3" type="MeshInstance3D" parent="." unique_id=2011310387]
+transform = Transform3D(0.9781476, 0.2079117, 0, -0.2079117, 0.9781476, 0, 0, 0, 1, 0.033473782, 0.15748176, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index4" type="MeshInstance3D" parent="." unique_id=1652033220]
+transform = Transform3D(0.95105654, 0.309017, 0, -0.309017, 0.95105654, 0, 0, 0, 1, 0.049751736, 0.1531201, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index5" type="MeshInstance3D" parent="." unique_id=1653719471]
+transform = Transform3D(0.9135454, 0.40673664, 0, -0.40673664, 0.9135454, 0, 0, 0, 1, 0.0654846, 0.14708081, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index6" type="MeshInstance3D" parent="." unique_id=1662650480]
+transform = Transform3D(0.8660254, 0.5, 0, -0.5, 0.8660254, 0, 0, 0, 1, 0.0805, 0.13943009, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_v3p83")
+
+[node name="Hour2" type="Node3D" parent="." unique_id=804476984]
+transform = Transform3D(0.8660254, 0.5, 0, -0.5, 0.8660254, 0, 0, 0, 1, 0.066, 0.11431535, 0.092)
+
+[node name="Ink" type="MeshInstance3D" parent="Hour2" unique_id=1950000506]
+gi_mode = 0
+mesh = SubResource("BoxMesh_h6i02")
+
+[node name="Index7" type="MeshInstance3D" parent="." unique_id=1185704542]
+transform = Transform3D(0.809017, 0.58778524, 0, -0.58778524, 0.809017, 0, 0, 0, 1, 0.09463342, 0.13025174, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index8" type="MeshInstance3D" parent="." unique_id=1255086156]
+transform = Transform3D(0.7431448, 0.6691306, 0, -0.6691306, 0.7431448, 0, 0, 0, 1, 0.10773003, 0.11964631, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index9" type="MeshInstance3D" parent="." unique_id=176349325]
+transform = Transform3D(0.66913056, 0.74314487, 0, -0.74314487, 0.66913056, 0, 0, 0, 1, 0.119646326, 0.107730016, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index10" type="MeshInstance3D" parent="." unique_id=1897862323]
+transform = Transform3D(0.5877853, 0.809017, 0, -0.809017, 0.5877853, 0, 0, 0, 1, 0.13025174, 0.09463342, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index11" type="MeshInstance3D" parent="." unique_id=907568213]
+transform = Transform3D(0.49999997, 0.86602545, 0, -0.86602545, 0.49999997, 0, 0, 0, 1, 0.13943009, 0.08049999, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_v3p83")
+
+[node name="Hour3" type="Node3D" parent="." unique_id=1351051239]
+transform = Transform3D(0.49999997, 0.86602545, 0, -0.86602545, 0.49999997, 0, 0, 0, 1, 0.11431536, 0.06599999, 0.092)
+
+[node name="Ink" type="MeshInstance3D" parent="Hour3" unique_id=1444980522]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.0035, 0, 0)
+gi_mode = 0
+mesh = SubResource("BoxMesh_h6i02")
+
+[node name="Ink2" type="MeshInstance3D" parent="Hour3" unique_id=1071931972]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.0035, 0, 0)
+gi_mode = 0
+mesh = SubResource("BoxMesh_h6i02")
+
+[node name="Index12" type="MeshInstance3D" parent="." unique_id=2093500901]
+transform = Transform3D(0.4067366, 0.9135455, 0, -0.9135455, 0.4067366, 0, 0, 0, 1, 0.14708082, 0.06548459, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index13" type="MeshInstance3D" parent="." unique_id=607419421]
+transform = Transform3D(0.30901697, 0.95105654, 0, -0.95105654, 0.30901697, 0, 0, 0, 1, 0.1531201, 0.049751732, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index14" type="MeshInstance3D" parent="." unique_id=2091881168]
+transform = Transform3D(0.20791166, 0.9781476, 0, -0.9781476, 0.20791166, 0, 0, 0, 1, 0.15748176, 0.033473775, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index15" type="MeshInstance3D" parent="." unique_id=1993020589]
+transform = Transform3D(0.10452842, 0.9945219, 0, -0.9945219, 0.10452842, 0, 0, 0, 1, 0.16011803, 0.016829075, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index16" type="MeshInstance3D" parent="." unique_id=443442620]
+transform = Transform3D(-4.371139e-08, 1, 0, -1, -4.371139e-08, 0, 0, 0, 1, 0.161, -7.0375337e-09, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_v3p83")
+
+[node name="Hour4" type="Node3D" parent="." unique_id=1104658148]
+transform = Transform3D(-4.371139e-08, 1, 0, -1, -4.371139e-08, 0, 0, 0, 1, 0.132, -5.769903e-09, 0.092)
+
+[node name="Ink" type="MeshInstance3D" parent="Hour4" unique_id=1719766665]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.007, 0, 0)
+gi_mode = 0
+mesh = SubResource("BoxMesh_h6i02")
+
+[node name="Ink2" type="MeshInstance3D" parent="Hour4" unique_id=503804582]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -8.6736174e-19, 0, 0)
+gi_mode = 0
+mesh = SubResource("BoxMesh_h6i02")
+
+[node name="Ink3" type="MeshInstance3D" parent="Hour4" unique_id=1592151846]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.007, 0, 0)
+gi_mode = 0
+mesh = SubResource("BoxMesh_h6i02")
+
+[node name="Index17" type="MeshInstance3D" parent="." unique_id=1469563789]
+transform = Transform3D(-0.10452851, 0.9945219, 0, -0.9945219, -0.10452851, 0, 0, 0, 1, 0.16011803, -0.01682909, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index18" type="MeshInstance3D" parent="." unique_id=134536093]
+transform = Transform3D(-0.20791163, 0.9781476, 0, -0.9781476, -0.20791163, 0, 0, 0, 1, 0.15748176, -0.03347379, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index19" type="MeshInstance3D" parent="." unique_id=910526226]
+transform = Transform3D(-0.30901694, 0.95105654, 0, -0.95105654, -0.30901694, 0, 0, 0, 1, 0.15312009, -0.04975174, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index20" type="MeshInstance3D" parent="." unique_id=361076616]
+transform = Transform3D(-0.40673658, 0.9135455, 0, -0.9135455, -0.40673658, 0, 0, 0, 1, 0.14708081, -0.065484606, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index21" type="MeshInstance3D" parent="." unique_id=281538664]
+transform = Transform3D(-0.50000006, 0.8660254, 0, -0.8660254, -0.50000006, 0, 0, 0, 1, 0.13943009, -0.08050001, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_v3p83")
+
+[node name="Hour5" type="Node3D" parent="." unique_id=1181408763]
+transform = Transform3D(-0.50000006, 0.8660254, 0, -0.8660254, -0.50000006, 0, 0, 0, 1, 0.11431535, -0.06600001, 0.092)
+
+[node name="Ink" type="MeshInstance3D" parent="Hour5" unique_id=1618778187]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.009, 0, 0)
+gi_mode = 0
+mesh = SubResource("BoxMesh_h6i02")
+
+[node name="Ink2" type="MeshInstance3D" parent="Hour5" unique_id=1702509641]
+transform = Transform3D(0, 0.24253562, -0.97014254, 0, -0.9701425, -0.24253564, -1, 0, 0, 0, 0, 0)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_kss42")
+
+[node name="Ink3" type="MeshInstance3D" parent="Hour5" unique_id=1207722691]
+transform = Transform3D(0, -0.2425356, 0.97014254, 0, -0.9701425, -0.24253562, 1, 0, 0, 0.007, 0, 0)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_kss42")
+
+[node name="Index22" type="MeshInstance3D" parent="." unique_id=1925036020]
+transform = Transform3D(-0.5877852, 0.809017, 0, -0.809017, -0.5877852, 0, 0, 0, 1, 0.13025174, -0.094633415, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index23" type="MeshInstance3D" parent="." unique_id=743742222]
+transform = Transform3D(-0.6691307, 0.7431448, 0, -0.7431448, -0.6691307, 0, 0, 0, 1, 0.11964631, -0.10773004, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index24" type="MeshInstance3D" parent="." unique_id=301735574]
+transform = Transform3D(-0.7431448, 0.6691306, 0, -0.6691306, -0.7431448, 0, 0, 0, 1, 0.10773003, -0.11964631, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index25" type="MeshInstance3D" parent="." unique_id=1865951701]
+transform = Transform3D(-0.80901706, 0.5877852, 0, -0.5877852, -0.80901706, 0, 0, 0, 1, 0.094633415, -0.13025175, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index26" type="MeshInstance3D" parent="." unique_id=1762318536]
+transform = Transform3D(-0.8660254, 0.50000006, 0, -0.50000006, -0.8660254, 0, 0, 0, 1, 0.08050001, -0.13943009, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_v3p83")
+
+[node name="Hour6" type="Node3D" parent="." unique_id=455857157]
+transform = Transform3D(-0.8660254, 0.50000006, 0, -0.50000006, -0.8660254, 0, 0, 0, 1, 0.06600001, -0.11431535, 0.092)
+
+[node name="Ink" type="MeshInstance3D" parent="Hour6" unique_id=799616186]
+transform = Transform3D(0, 0.24253562, -0.97014254, 0, -0.9701425, -0.24253564, -1, 0, 0, -0.0035, 0, 0)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_kss42")
+
+[node name="Ink2" type="MeshInstance3D" parent="Hour6" unique_id=1143494566]
+transform = Transform3D(0, -0.24253562, 0.97014254, 0, -0.9701425, -0.24253564, 1, 0, 0, 0.0035, 0, 0)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_kss42")
+
+[node name="Index27" type="MeshInstance3D" parent="." unique_id=1231406082]
+transform = Transform3D(-0.9135455, 0.40673658, 0, -0.40673658, -0.9135455, 0, 0, 0, 1, 0.06548459, -0.14708082, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index28" type="MeshInstance3D" parent="." unique_id=1219116496]
+transform = Transform3D(-0.9510565, 0.30901703, 0, -0.30901703, -0.9510565, 0, 0, 0, 1, 0.04975174, -0.15312009, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index29" type="MeshInstance3D" parent="." unique_id=421508865]
+transform = Transform3D(-0.9781476, 0.20791161, 0, -0.20791161, -0.9781476, 0, 0, 0, 1, 0.033473767, -0.15748176, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index30" type="MeshInstance3D" parent="." unique_id=938295038]
+transform = Transform3D(-0.9945219, 0.104528494, 0, -0.104528494, -0.9945219, 0, 0, 0, 1, 0.016829088, -0.16011803, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index31" type="MeshInstance3D" parent="." unique_id=1338209604]
+transform = Transform3D(-1, -8.742278e-08, 0, 8.742278e-08, -1, 0, 0, 0, 1, -1.4075067e-08, -0.161, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_v3p83")
+
+[node name="Hour7" type="Node3D" parent="." unique_id=1727308769]
+transform = Transform3D(-1, -8.742278e-08, 0, 8.742278e-08, -1, 0, 0, 0, 1, -1.1539806e-08, -0.132, 0.092)
+
+[node name="Ink" type="MeshInstance3D" parent="Hour7" unique_id=510820595]
+transform = Transform3D(0, 0.2425356, -0.97014254, 0, -0.9701425, -0.24253562, -1, 0, 0, -0.007, 0, 0)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_kss42")
+
+[node name="Ink2" type="MeshInstance3D" parent="Hour7" unique_id=806593683]
+transform = Transform3D(0, -0.24253562, 0.97014254, 0, -0.9701425, -0.24253564, 1, 0, 0, 0, 0, 0)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_kss42")
+
+[node name="Ink3" type="MeshInstance3D" parent="Hour7" unique_id=36977510]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.009, 0, 0)
+gi_mode = 0
+mesh = SubResource("BoxMesh_h6i02")
+
+[node name="Index32" type="MeshInstance3D" parent="." unique_id=809668080]
+transform = Transform3D(-0.9945219, -0.104528435, 0, 0.104528435, -0.9945219, 0, 0, 0, 1, -0.016829077, -0.16011803, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index33" type="MeshInstance3D" parent="." unique_id=1100713953]
+transform = Transform3D(-0.97814757, -0.20791179, 0, 0.20791179, -0.97814757, 0, 0, 0, 1, -0.033473797, -0.15748176, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index34" type="MeshInstance3D" parent="." unique_id=1909624324]
+transform = Transform3D(-0.95105654, -0.30901697, 0, 0.30901697, -0.95105654, 0, 0, 0, 1, -0.049751732, -0.1531201, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index35" type="MeshInstance3D" parent="." unique_id=1921186261]
+transform = Transform3D(-0.9135455, -0.40673652, 0, 0.40673652, -0.9135455, 0, 0, 0, 1, -0.06548461, -0.14708081, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index36" type="MeshInstance3D" parent="." unique_id=1405772215]
+transform = Transform3D(-0.8660254, -0.5, 0, 0.5, -0.8660254, 0, 0, 0, 1, -0.0805, -0.13943009, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_v3p83")
+
+[node name="Hour8" type="Node3D" parent="." unique_id=544094577]
+transform = Transform3D(-0.8660254, -0.5, 0, 0.5, -0.8660254, 0, 0, 0, 1, -0.066, -0.11431535, 0.092)
+
+[node name="Ink" type="MeshInstance3D" parent="Hour8" unique_id=1714769246]
+transform = Transform3D(0, 0.24253562, -0.97014254, 0, -0.9701425, -0.24253564, -1, 0, 0, -0.010500001, 0, 0)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_kss42")
+
+[node name="Ink2" type="MeshInstance3D" parent="Hour8" unique_id=1878406215]
+transform = Transform3D(0, -0.24253562, 0.97014254, 0, -0.9701425, -0.24253564, 1, 0, 0, -0.0035, 0, 0)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_kss42")
+
+[node name="Ink3" type="MeshInstance3D" parent="Hour8" unique_id=148355586]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.0055, 0, 0)
+gi_mode = 0
+mesh = SubResource("BoxMesh_h6i02")
+
+[node name="Ink4" type="MeshInstance3D" parent="Hour8" unique_id=829456572]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.0125, 0, 0)
+gi_mode = 0
+mesh = SubResource("BoxMesh_h6i02")
+
+[node name="Index37" type="MeshInstance3D" parent="." unique_id=1599729046]
+transform = Transform3D(-0.80901706, -0.5877851, 0, 0.5877851, -0.80901706, 0, 0, 0, 1, -0.094633445, -0.13025172, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index38" type="MeshInstance3D" parent="." unique_id=1028755934]
+transform = Transform3D(-0.7431448, -0.6691306, 0, 0.6691306, -0.7431448, 0, 0, 0, 1, -0.10773003, -0.11964631, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index39" type="MeshInstance3D" parent="." unique_id=2000504153]
+transform = Transform3D(-0.6691307, -0.74314475, 0, 0.74314475, -0.6691307, 0, 0, 0, 1, -0.119646326, -0.10773001, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index40" type="MeshInstance3D" parent="." unique_id=1398021076]
+transform = Transform3D(-0.5877854, -0.8090168, 0, 0.8090168, -0.5877854, 0, 0, 0, 1, -0.13025175, -0.09463339, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index41" type="MeshInstance3D" parent="." unique_id=1926083254]
+transform = Transform3D(-0.4999999, -0.86602545, 0, 0.86602545, -0.4999999, 0, 0, 0, 1, -0.13943009, -0.080499984, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_v3p83")
+
+[node name="Hour9" type="Node3D" parent="." unique_id=93594685]
+transform = Transform3D(-0.4999999, -0.86602545, 0, 0.86602545, -0.4999999, 0, 0, 0, 1, -0.11431536, -0.065999985, 0.092)
+
+[node name="Ink" type="MeshInstance3D" parent="Hour9" unique_id=1793388063]
+transform = Transform3D(0, 0.24253562, -0.97014254, 0, -0.9701425, -0.24253564, -1, 0, 0, -0.014, 0, 0)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_kss42")
+
+[node name="Ink2" type="MeshInstance3D" parent="Hour9" unique_id=1955822781]
+transform = Transform3D(0, -0.2425356, 0.97014254, 0, -0.9701425, -0.24253562, 1, 0, 0, -0.007, 0, 0)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_kss42")
+
+[node name="Ink3" type="MeshInstance3D" parent="Hour9" unique_id=2042936018]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.002, 0, 0)
+gi_mode = 0
+mesh = SubResource("BoxMesh_h6i02")
+
+[node name="Ink4" type="MeshInstance3D" parent="Hour9" unique_id=1801397066]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.009, 0, 0)
+gi_mode = 0
+mesh = SubResource("BoxMesh_h6i02")
+
+[node name="Ink5" type="MeshInstance3D" parent="Hour9" unique_id=1944864416]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.016, 0, 0)
+gi_mode = 0
+mesh = SubResource("BoxMesh_h6i02")
+
+[node name="Index42" type="MeshInstance3D" parent="." unique_id=327221243]
+transform = Transform3D(-0.40673664, -0.9135454, 0, 0.9135454, -0.40673664, 0, 0, 0, 1, -0.14708081, -0.0654846, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index43" type="MeshInstance3D" parent="." unique_id=995737598]
+transform = Transform3D(-0.3090171, -0.9510565, 0, 0.9510565, -0.3090171, 0, 0, 0, 1, -0.15312009, -0.04975175, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index44" type="MeshInstance3D" parent="." unique_id=1084542667]
+transform = Transform3D(-0.20791192, -0.97814757, 0, 0.97814757, -0.20791192, 0, 0, 0, 1, -0.15748176, -0.03347382, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index45" type="MeshInstance3D" parent="." unique_id=847020662]
+transform = Transform3D(-0.10452834, -0.9945219, 0, 0.9945219, -0.10452834, 0, 0, 0, 1, -0.16011803, -0.016829062, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index46" type="MeshInstance3D" parent="." unique_id=910999391]
+transform = Transform3D(1.1924881e-08, -1, 0, 1, 1.1924881e-08, 0, 0, 0, 1, -0.161, 1.9199058e-09, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_v3p83")
+
+[node name="Hour10" type="Node3D" parent="." unique_id=463265764]
+transform = Transform3D(1.1924881e-08, -1, 0, 1, 1.1924881e-08, 0, 0, 0, 1, -0.132, 1.5740842e-09, 0.092)
+
+[node name="Ink" type="MeshInstance3D" parent="Hour10" unique_id=2053967106]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.009, 0, 0)
+gi_mode = 0
+mesh = SubResource("BoxMesh_h6i02")
+
+[node name="Ink2" type="MeshInstance3D" parent="Hour10" unique_id=878199610]
+transform = Transform3D(0, 0.44721362, -0.89442724, 0, -0.89442724, -0.44721362, -1, 0, 0, 0.0034999999, 0, 0)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_olbe5")
+
+[node name="Ink3" type="MeshInstance3D" parent="Hour10" unique_id=1552426588]
+transform = Transform3D(0, -0.44721362, 0.89442724, 0, -0.89442724, -0.44721362, 1, 0, 0, 0.0034999999, 0, 0)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_olbe5")
+
+[node name="Index47" type="MeshInstance3D" parent="." unique_id=1497293636]
+transform = Transform3D(0.10452836, -0.9945219, 0, 0.9945219, 0.10452836, 0, 0, 0, 1, -0.16011803, 0.016829066, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index48" type="MeshInstance3D" parent="." unique_id=537539855]
+transform = Transform3D(0.20791148, -0.9781476, 0, 0.9781476, 0.20791148, 0, 0, 0, 1, -0.15748176, 0.03347375, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index49" type="MeshInstance3D" parent="." unique_id=89000225]
+transform = Transform3D(0.30901712, -0.9510565, 0, 0.9510565, 0.30901712, 0, 0, 0, 1, -0.15312009, 0.049751755, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index50" type="MeshInstance3D" parent="." unique_id=1762504360]
+transform = Transform3D(0.40673667, -0.9135454, 0, 0.9135454, 0.40673667, 0, 0, 0, 1, -0.14708081, 0.065484606, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index51" type="MeshInstance3D" parent="." unique_id=1638594880]
+transform = Transform3D(0.4999999, -0.86602545, 0, 0.86602545, 0.4999999, 0, 0, 0, 1, -0.13943009, 0.080499984, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_v3p83")
+
+[node name="Hour11" type="Node3D" parent="." unique_id=1106738453]
+transform = Transform3D(0.4999999, -0.86602545, 0, 0.86602545, 0.4999999, 0, 0, 0, 1, -0.11431536, 0.065999985, 0.092)
+
+[node name="Ink" type="MeshInstance3D" parent="Hour11" unique_id=721159697]
+transform = Transform3D(0, 0.44721362, -0.89442724, 0, -0.89442724, -0.44721362, -1, 0, 0, 0, 0, 0)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_olbe5")
+
+[node name="Ink2" type="MeshInstance3D" parent="Hour11" unique_id=1461056581]
+transform = Transform3D(0, -0.44721362, 0.89442724, 0, -0.89442724, -0.44721362, 1, 0, 0, 0, 0, 0)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_olbe5")
+
+[node name="Index52" type="MeshInstance3D" parent="." unique_id=1029628810]
+transform = Transform3D(0.58778507, -0.8090171, 0, 0.8090171, 0.58778507, 0, 0, 0, 1, -0.13025175, 0.09463339, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index53" type="MeshInstance3D" parent="." unique_id=1366209267]
+transform = Transform3D(0.66913074, -0.74314475, 0, 0.74314475, 0.66913074, 0, 0, 0, 1, -0.1196463, 0.107730046, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index54" type="MeshInstance3D" parent="." unique_id=1990598054]
+transform = Transform3D(0.74314487, -0.66913056, 0, 0.66913056, 0.74314487, 0, 0, 0, 1, -0.107730016, 0.119646326, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index55" type="MeshInstance3D" parent="." unique_id=1676238207]
+transform = Transform3D(0.80901694, -0.5877853, 0, 0.5877853, 0.80901694, 0, 0, 0, 1, -0.09463343, 0.13025172, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index56" type="MeshInstance3D" parent="." unique_id=1673289291]
+transform = Transform3D(0.8660253, -0.5000002, 0, 0.5000002, 0.8660253, 0, 0, 0, 1, -0.08050003, 0.13943008, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_v3p83")
+
+[node name="Hour12" type="Node3D" parent="." unique_id=539191198]
+transform = Transform3D(0.8660253, -0.5000002, 0, 0.5000002, 0.8660253, 0, 0, 0, 1, -0.06600002, 0.114315346, 0.092)
+
+[node name="Ink" type="MeshInstance3D" parent="Hour12" unique_id=1292374842]
+transform = Transform3D(0, 0.44721362, -0.89442724, 0, -0.89442724, -0.44721362, -1, 0, 0, -0.0034999999, 0, 0)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_olbe5")
+
+[node name="Ink2" type="MeshInstance3D" parent="Hour12" unique_id=1998336011]
+transform = Transform3D(0, -0.44721362, 0.89442724, 0, -0.89442724, -0.44721362, 1, 0, 0, -0.0034999999, 0, 0)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_olbe5")
+
+[node name="Ink3" type="MeshInstance3D" parent="Hour12" unique_id=1540975871]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.009, 0, 0)
+gi_mode = 0
+mesh = SubResource("BoxMesh_h6i02")
+
+[node name="Index57" type="MeshInstance3D" parent="." unique_id=673656933]
+transform = Transform3D(0.91354555, -0.4067365, 0, 0.4067365, 0.91354555, 0, 0, 0, 1, -0.065484576, 0.14708084, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index58" type="MeshInstance3D" parent="." unique_id=1331838105]
+transform = Transform3D(0.95105654, -0.30901694, 0, 0.30901694, 0.95105654, 0, 0, 0, 1, -0.04975173, 0.1531201, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index59" type="MeshInstance3D" parent="." unique_id=1246026496]
+transform = Transform3D(0.97814757, -0.20791176, 0, 0.20791176, 0.97814757, 0, 0, 0, 1, -0.033473793, 0.15748176, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Index60" type="MeshInstance3D" parent="." unique_id=1338361159]
+transform = Transform3D(0.99452186, -0.10452865, 0, 0.10452865, 0.99452186, 0, 0, 0, 1, -0.016829113, 0.16011801, 0.091)
+gi_mode = 0
+mesh = SubResource("BoxMesh_shcyv")
+
+[node name="Hand" type="Node3D" parent="." unique_id=216655884]
+transform = Transform3D(0.57357645, -0.81915206, 0, 0.81915206, 0.57357645, 0, 0, 0, 1, 0, 0, 0.095)
+
+[node name="Pointer" type="MeshInstance3D" parent="Hand" unique_id=1940551629]
+transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, 0, 0.030000001, 0)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_eum0y")
+
+[node name="Lance" type="MeshInstance3D" parent="Hand" unique_id=1968118756]
+transform = Transform3D(1, 0, 0, 0, 2.7, 0, 0, 0, 0.4, 0, 0.06764, 0)
+gi_mode = 0
+mesh = SubResource("SphereMesh_64ia6")
+
+[node name="Hand2" type="Node3D" parent="." unique_id=1942171326]
+transform = Transform3D(0.49999997, 0.86602545, 0, -0.86602545, 0.49999997, 0, 0, 0, 1, 0, 0, 0.099)
+
+[node name="Pointer" type="MeshInstance3D" parent="Hand2" unique_id=857813711]
+transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, 0, 0.057000004, 0)
+gi_mode = 0
+mesh = SubResource("CylinderMesh_wonul")
+
+[node name="Lance" type="MeshInstance3D" parent="Hand2" unique_id=1465177649]
+transform = Transform3D(1, 0, 0, 0, 2.7, 0, 0, 0, 0.4, 0, 0.10868, 0)
+gi_mode = 0
+mesh = SubResource("SphereMesh_64ia6")
+
+[node name="Pivot" type="MeshInstance3D" parent="." unique_id=990778210]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0.101)
+gi_mode = 0
+mesh = SubResource("SphereMesh_14o2t")

@@ -1,0 +1,19 @@
+config_version=5
+
+[application]
+config/name="Ayionphos GI Lab"
+run/main_scene="res://lab.tscn"
+config/features=PackedStringArray("4.8", "Forward Plus")
+
+[display]
+window/size/viewport_width=960
+window/size/viewport_height=540
+window/vsync/vsync_mode=0
+
+[rendering]
+renderer/rendering_method="forward_plus"
+rendering_device/driver.windows="vulkan"
+lights_and_shadows/use_physical_light_units=true
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=4
+lights_and_shadows/multi_bounce_occlusion/enabled=true
+environment/ssao/quality=3

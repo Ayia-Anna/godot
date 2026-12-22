@@ -243,6 +243,12 @@ public:
 		Projection prev_world_to_clip[RendererSceneRender::MAX_RENDER_VIEWS];
 		Vector2 prev_taa_jitter;
 		float prev_exposure_normalization = 1.0f;
+		RID prev_environment;
+		RID prev_baked_volume_rid;
+		uint32_t prev_baked_volume_generation = 0;
+		RSE::EnvironmentAyionphosGIMode prev_mode = RSE::ENV_AYIONPHOS_GI_MODE_MAX;
+		bool prev_use_radiance_cache = false;
+		RID prev_live_world_rid;
 
 		// Hi-Z pyramid
 		RID hiz_texture;
@@ -286,7 +292,8 @@ public:
 		RID compacted_count_buf[4];
 		RID compacted_rays_buf;
 		uint32_t max_compacted_rays = 0;
-#if defined(DEBUG_ENABLED) && defined(WEB_ENABLED)
+#ifdef DEBUG_ENABLED
+		static constexpr uint32_t RAY_STATS_UINTS = 32;
 		RID ray_stats_diffuse;
 		RID ray_stats_glossy;
 #endif
@@ -415,6 +422,7 @@ public:
 	}
 	void volume_set_transform(RID p_volume, const Transform3D &p_transform) { world_baked.volume_set_transform(p_volume, p_transform); }
 	void volume_set_enabled(RID p_volume, bool p_enabled) { world_baked.volume_set_enabled(p_volume, p_enabled); }
+	void volume_set_dynamic_voxels(RID p_volume, const PackedByteArray &p_voxels) { world_baked.volume_set_dynamic_voxels(p_volume, p_voxels); }
 	void volume_free(RID p_volume) { world_baked.volume_free(p_volume); }
 	bool owns_volume(RID p_volume) const { return world_baked.owns_volume(p_volume); }
 

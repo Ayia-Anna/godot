@@ -1,0 +1,42 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://Scripts/TADev/godray.gd" id="1"]
+[ext_resource type="Shader" path="res://Arts/Shaders/VFX/godray.gdshader" id="2"]
+[ext_resource type="ArrayMesh" path="res://Arts/VFX/Godray/godray_card.tres" id="3"]
+[ext_resource type="Shader" path="res://Arts/Shaders/VFX/godray_dust.gdshader" id="4"]
+[ext_resource type="Shader" path="res://Arts/Shaders/VFX/godray_dust_process.gdshader" id="5"]
+
+[sub_resource type="ShaderMaterial" id="BeamMaterial"]
+resource_local_to_scene = true
+shader = ExtResource("2")
+
+[sub_resource type="ShaderMaterial" id="DustMaterial"]
+resource_local_to_scene = true
+shader = ExtResource("4")
+
+[sub_resource type="ShaderMaterial" id="DustProcess"]
+resource_local_to_scene = true
+shader = ExtResource("5")
+
+[sub_resource type="QuadMesh" id="Speck"]
+
+[node name="Godray" type="Node3D"]
+script = ExtResource("1")
+spotlight = false
+
+[node name="Beam" type="MeshInstance3D" parent="."]
+cast_shadow = 0
+gi_mode = 0
+material_override = SubResource("BeamMaterial")
+mesh = ExtResource("3")
+
+[node name="Dust" type="GPUParticles3D" parent="."]
+cast_shadow = 0
+gi_mode = 0
+material_override = SubResource("DustMaterial")
+amount = 9
+lifetime = 6.0
+preprocess = 6.0
+local_coords = true
+process_material = SubResource("DustProcess")
+draw_pass_1 = SubResource("Speck")

@@ -1,0 +1,13 @@
+[gd_resource type="StandardMaterial3D" format=3]
+
+[resource]
+resource_name = "M_WB_Curtain"
+transparency = 1
+cull_mode = 2
+albedo_color = Color(0.97, 0.96, 0.93, 0.64)
+roughness = 0.92
+emission_enabled = true
+emission = Color(0.95, 0.94, 0.91, 1)
+emission_intensity = 140.0
+backlight_enabled = true
+backlight = Color(0.76, 0.74, 0.7, 1)

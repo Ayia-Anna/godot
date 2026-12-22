@@ -51,6 +51,9 @@ public:
 	static constexpr uint32_t PROBE_RES = 8;
 	static constexpr uint32_t BORDER_RES = 10;
 	static constexpr uint32_t MAX_UPDATES_PER_FRAME = 512;
+#ifdef DEBUG_ENABLED
+	static constexpr uint32_t RC_STATS_UINTS = 8;
+#endif
 
 	enum Mode {
 		MODE_MANAGE_POOL,
@@ -88,6 +91,9 @@ public:
 		RID radiance_atlas; // 640x640 RGBA16F (64x64 probes x 10x10 bordered oct)
 		RID depth_atlas; // 512x512 R32F (64x64 probes x 8x8 parallax hit dist)
 		RID trace_scratch_tex; // 512x64 RGBA16F (512 updated probes x 8x8 interior)
+#ifdef DEBUG_ENABLED
+		RID rc_stats_buf;
+#endif
 		uint32_t rc_frame_index = 0;
 		bool initialized = false;
 
@@ -96,6 +102,9 @@ public:
 
 private:
 	bool initialized = false;
+#ifdef DEBUG_ENABLED
+	bool enable_ray_stats = false;
+#endif
 	AyionphosRadianceCacheShaderRD shader;
 	RID shader_version;
 	RID pipelines[MODE_MAX];
@@ -104,7 +113,7 @@ private:
 	void _clear_state_buffers(State &r_state);
 
 public:
-	void init();
+	void init(bool p_enable_ray_stats = false);
 	void ensure_initialized() { _ensure_initialized(); }
 	void free();
 
@@ -118,7 +127,7 @@ public:
 			uint32_t p_max_updates);
 
 	void update_cache(
-			RD::ComputeListID p_cl,
+			RD::ComputeListID &r_cl,
 			State &r_state,
 			Ref<GI::SDFGI> p_live_world,
 			const AyionphosGIWorldBaked::BakedVolume *p_baked_vol,
@@ -127,7 +136,8 @@ public:
 			RID p_depth_tex,
 			RID p_normal_roughness_tex,
 			RID p_linear_sampler,
-			RID p_point_sampler);
+			RID p_point_sampler,
+			bool p_profile_stages = false);
 };
 
 } // namespace RendererRD

@@ -9,6 +9,15 @@
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 #include "ayionphos_common_inc.glsl"
+#ifdef AY_RAY_STATS
+layout(set = 2, binding = 0, std430) restrict buffer AyRayStats {
+	uint values[];
+}
+ay_stats;
+bool ay_stats_capture() {
+	return (ay_frame.flags & 0x80000000u) != 0u;
+}
+#endif
 #include "ayionphos_rc_inc.glsl"
 
 struct AyCompactedRay {
@@ -206,6 +215,9 @@ void main() {
 	bool b_reached_rc = false;
 	vec4 rc_value;
 	float rc_distance;
+#ifdef AY_RAY_STATS
+	bool stats_rc_attempt = false;
+#endif
 	float max_remain = max(ay_frame.max_world_trace_dist - start_t, 0.0);
 	float traveled = start_t;
 	bool b_hit = false;
@@ -286,6 +298,9 @@ void main() {
 			}
 			if (can_sample_rc && cur_traveled >= coverage.handoff_distance) {
 				can_sample_rc = false;
+#ifdef AY_RAY_STATS
+				stats_rc_attempt = true;
+#endif
 				b_reached_rc = sample_rc(coverage, probe_world_pos, origin_world, probe_normal, ray_dir, cell0 * 0.65, rc_value, rc_distance);
 				if (b_reached_rc) {
 					break;
@@ -321,8 +336,29 @@ void main() {
 
 	// A ray that finished marching the live cascades may still use the cache outside them.
 	if (!b_hit && can_sample_rc && total_steps < max_steps) {
+#ifdef AY_RAY_STATS
+		stats_rc_attempt = true;
+#endif
 		b_reached_rc = sample_rc(coverage, probe_world_pos, origin_world, probe_normal, ray_dir, cell0 * 0.65, rc_value, rc_distance);
 	}
+
+#ifdef AY_RAY_STATS
+	if (ay_stats_capture()) {
+		atomicAdd(ay_stats.values[14], 1u);
+		uint outcome_slot = b_hit ? 15u : (b_reached_rc ? 16u : 17u);
+		atomicAdd(ay_stats.values[outcome_slot], 1u);
+		if (stats_rc_attempt) {
+			atomicAdd(ay_stats.values[18], 1u);
+		}
+		if (b_reached_rc) {
+			atomicAdd(ay_stats.values[19], 1u);
+		}
+		if (total_steps >= max_steps) {
+			atomicAdd(ay_stats.values[20], 1u);
+		}
+		atomicAdd(ay_stats.values[21], uint(total_steps));
+	}
+#endif
 
 	vec3 radiance;
 	float hit_dist;

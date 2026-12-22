@@ -83,6 +83,7 @@ public:
 	};
 
 	struct BakedVolume {
+		RID self_rid;
 		Transform3D transform;
 		AABB local_bounds;
 		Vector3i grid_size;
@@ -91,12 +92,14 @@ public:
 		float voxel_size = 0.08f;
 		uint32_t surface_voxel_count = 0;
 		uint32_t first_phase_count = 0;
+		uint32_t data_generation = 0;
 		bool enabled = false;
 		bool has_data = false;
 		bool lights_dirty = true;
 
 		RID volume_ubo;
 		RID indirection_buf;
+		RID dynamic_voxels;
 		RID surface_voxels_buf;
 		RID bounce_history_buf; // Persistent per-voxel 6-face indirect history (2 x uvec4 per surface voxel).
 		RID coarse_sdf_tex;
@@ -126,6 +129,26 @@ private:
 	void _fill_volume_ubo(const BakedVolume &p_vol, BakedVolumeUBO &r_ubo) const;
 
 public:
+#ifdef DEBUG_ENABLED
+	struct DynamicUploadStats {
+		uint64_t upload_calls = 0;
+		uint64_t upload_bytes = 0;
+		uint64_t clear_calls = 0;
+		uint64_t last_upload_bytes = 0;
+	};
+	DynamicUploadStats consume_dynamic_upload_stats() {
+		DynamicUploadStats out = dynamic_upload_stats;
+		dynamic_upload_stats.upload_calls = 0;
+		dynamic_upload_stats.upload_bytes = 0;
+		dynamic_upload_stats.clear_calls = 0;
+		return out;
+	}
+
+private:
+	DynamicUploadStats dynamic_upload_stats;
+
+public:
+#endif
 	void init(bool p_use_octmap_array);
 	void ensure_initialized() { _ensure_initialized(); }
 	void free();
@@ -144,6 +167,7 @@ public:
 			const PackedByteArray &p_surface_voxels_data);
 	void volume_set_transform(RID p_volume, const Transform3D &p_transform);
 	void volume_set_enabled(RID p_volume, bool p_enabled);
+	void volume_set_dynamic_voxels(RID p_volume, const PackedByteArray &p_voxels);
 	void volume_free(RID p_volume);
 	bool owns_volume(RID p_volume) const { return volume_owner.owns(p_volume); }
 

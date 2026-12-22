@@ -1,0 +1,7 @@
+[gd_resource type="StandardMaterial3D" format=3 uid="uid://b85s6yfhtbcp6"]
+
+[resource]
+resource_name = "M_WB_Copper"
+albedo_color = Color(0.631, 0.409, 0.339, 1)
+metallic = 0.92
+roughness = 0.354

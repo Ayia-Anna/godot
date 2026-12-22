@@ -14,12 +14,12 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #include "ayionphos_common_inc.glsl"
 
 #ifdef AY_RAY_STATS
-layout(set = 2, binding = 0, std430) restrict buffer AyRayStats { uint values[]; } ay_stats;
-bool ay_stats_capture() { return (ay_frame.flags & 0x80000000u) != 0u; }
-uint ay_stats_capacity() {
-    uint p = uint(ay_frame.probe_atlas_size.x * ay_frame.probe_atlas_size.y) * ay_frame.probe_trace_res * ay_frame.probe_trace_res;
-    uint g = uint(ay_frame.hiz_size.x * ay_frame.hiz_size.y);
-    return max(p, g);
+layout(set = 2, binding = 0, std430) restrict buffer AyRayStats {
+	uint values[];
+}
+ay_stats;
+bool ay_stats_capture() {
+	return (ay_frame.flags & 0x80000000u) != 0u;
 }
 #endif
 
@@ -172,6 +172,49 @@ float rc_receiver_visibility(vec3 p_midpoint) {
 #include "ayionphos_rc_trace_inc.glsl"
 #endif
 
+layout(set = 0, binding = 14, std430) restrict readonly buffer DynamicVoxelBuffer {
+	uint words[];
+} dynamic_grid;
+
+// Traverse only the occupied bounds and stop at the nearest baked surface.
+// Grid distances stay in volume-local units even for non-cubic volumes.
+bool trace_dynamic(vec3 origin, vec3 dir, vec3 inv_dir, float start, inout float limit, out vec3 light) {
+	const int dim = 48;
+	vec3 cell_size = (vol.local_max_inv_voxel.xyz - vol.local_min_voxel.xyz) / float(dim);
+	ivec3 low = ay_baked_unpack_xyz10(dynamic_grid.words[0]);
+	ivec3 high = ay_baked_unpack_xyz10(dynamic_grid.words[1]);
+	float entry;
+	float exit_t;
+	if (!ay_baked_intersect_aabb(origin, inv_dir, vol.local_min_voxel.xyz + vec3(low) * cell_size,
+			vol.local_min_voxel.xyz + vec3(high + 1) * cell_size, entry, exit_t)) {
+		return false;
+	}
+	float t = max(start, entry);
+	float end_t = min(limit, exit_t);
+	vec3 grid_origin = (origin - vol.local_min_voxel.xyz) / cell_size;
+	ivec3 cell = clamp(ivec3(floor(grid_origin + dir * t / cell_size)), low, high);
+	ivec3 step_dir = ivec3(sign(dir));
+	vec3 next_t = (vec3(cell + max(step_dir, ivec3(0))) - grid_origin) * cell_size * inv_dir;
+	next_t = mix(next_t, vec3(1e20), lessThan(abs(dir), vec3(1e-6)));
+	vec3 delta = cell_size * abs(inv_dir);
+	for (int i = 0; i < 3 * dim && t < end_t; i++) {
+		uint value = dynamic_grid.words[2 + cell.x + dim * (cell.y + dim * cell.z)];
+		if (value != 0u) {
+			limit = t;
+			light = ay_baked_decode_rgbe9995(value);
+			return true;
+		}
+		t = min(next_t.x, min(next_t.y, next_t.z));
+		ivec3 advance = ivec3(lessThanEqual(next_t, vec3(t)));
+		cell += advance * step_dir;
+		if (any(lessThan(cell, low)) || any(greaterThan(cell, high))) {
+			break;
+		}
+		next_t += vec3(advance) * delta;
+	}
+	return false;
+}
+
 void main() {
 	uint idx = gl_GlobalInvocationID.x;
 	uint total_rays = min(compact_count.count, compact_count.max_rays);
@@ -228,6 +271,8 @@ void main() {
 	float t_enter = 0.0;
 	float t_exit = 0.0;
 	bool b_hit = false;
+	bool b_timed_out = false;
+	float tested_t = ay_frame.max_world_trace_dist;
 	float hit_t = ay_frame.max_world_trace_dist;
 	uint hit_bid = AY_BAKED_INVALID_BRICK;
 	vec3 hit_gpos = vec3(0.0);
@@ -362,6 +407,10 @@ void main() {
 #ifdef AY_RAY_STATS
 		stats_limit = steps >= max_steps;
 #endif
+		if (!b_hit && steps >= max_steps && t_cur < t_end) {
+			b_timed_out = true;
+			tested_t = t_cur;
+		}
 #ifndef MODE_HYBRID_PREPASS
 		can_sample_rc = can_sample_rc && t_cur >= t_end;
 #endif
@@ -376,7 +425,62 @@ void main() {
 		}
 	}
 
+	if ((vol.brick_grid_size.w & 2) != 0) {
+		float dynamic_limit = hit_t;
+		if (!b_hit) {
+#ifndef MODE_HYBRID_PREPASS
+			if (b_reached_rc) {
+				dynamic_limit = min(dynamic_limit, min(coverage.handoff_distance, ay_frame.max_world_trace_dist));
+			}
+#endif
+			if (b_timed_out) {
+				dynamic_limit = min(dynamic_limit, tested_t);
+			}
+		}
+		vec3 dynamic_light;
+		if (trace_dynamic(local_origin, local_dir, inv_local_dir, start_t, dynamic_limit, dynamic_light)) {
+#ifdef AY_RAY_STATS
+			if (ay_stats_capture()) {
+				atomicAdd(ay_stats.values[3], 1u);
+				atomicAdd(ay_stats.values[5], 1u);
+#ifndef MODE_HYBRID_PREPASS
+				if (stats_rc_attempt) {
+					atomicAdd(ay_stats.values[9], 1u);
+				}
+				if (b_reached_rc) {
+					atomicAdd(ay_stats.values[10], 1u);
+				}
+#endif
+				if (stats_limit) {
+					atomicAdd(ay_stats.values[11], 1u);
+				}
+				atomicAdd(ay_stats.values[12], stats_empty);
+				atomicAdd(ay_stats.values[13], stats_fine);
+			}
+#endif
+			vec3 color = ay_clamp_firefly(dynamic_light, ay_frame.max_ray_intensity);
+			if (ay_frame.debug_mode == AY_DEBUG_TRACE_SOURCES) {
+				color = vec3(1.0, 0.1, 0.8);
+			}
+			float dyn_dist = clamp(dynamic_limit, 0.0, ay_frame.max_world_trace_dist);
+			imageStore(dst_trace_radiance, trace_buf_coord, vec4(color, 1.0));
+			imageStore(dst_trace_hit, trace_buf_coord, uvec4(ay_encode_probe_ray_hit(dyn_dist, true, true, false), 0u, 0u, 0u));
+			return;
+		}
+	}
+
 #ifdef MODE_HYBRID_PREPASS
+#ifdef AY_RAY_STATS
+	if (ay_stats_capture()) {
+		atomicAdd(ay_stats.values[3], 1u);
+		atomicAdd(ay_stats.values[b_hit ? 4 : 8], 1u);
+		if (stats_limit) {
+			atomicAdd(ay_stats.values[11], 1u);
+		}
+		atomicAdd(ay_stats.values[12], stats_empty);
+		atomicAdd(ay_stats.values[13], stats_fine);
+	}
+#endif
 	// In HYBRID mode, ONLY commit hits (leaving misses with b_hit=false so Tier 1 Live Clipmap seamlessly takes over!)
 	if (b_hit) {
 		vec3 radiance = sample_baked_aniso_radiance(hit_bid, hit_gpos, hit_bcell, local_dir);
@@ -401,9 +505,20 @@ void main() {
 	}
 #ifdef AY_RAY_STATS
 	if (ay_stats_capture()) {
-		uint outcome = b_hit ? 1u : (b_reached_rc ? 2u : 3u);
-		uint packed = 0x80000000u | min(stats_steps, 127u) | (min(stats_empty, 127u) << 7u) | (min(stats_fine, 127u) << 14u) | (uint(stats_rc_attempt) << 21u) | (uint(b_reached_rc) << 22u) | (uint(stats_limit) << 23u) | (outcome << 24u);
-		ay_stats.values[ay_stats_capacity() + idx] = packed;
+		atomicAdd(ay_stats.values[3], 1u);
+		uint outcome_slot = b_hit ? 4u : (b_reached_rc ? 6u : 7u);
+		atomicAdd(ay_stats.values[outcome_slot], 1u);
+		if (stats_rc_attempt) {
+			atomicAdd(ay_stats.values[9], 1u);
+		}
+		if (b_reached_rc) {
+			atomicAdd(ay_stats.values[10], 1u);
+		}
+		if (stats_limit) {
+			atomicAdd(ay_stats.values[11], 1u);
+		}
+		atomicAdd(ay_stats.values[12], stats_empty);
+		atomicAdd(ay_stats.values[13], stats_fine);
 	}
 #endif
 	if (b_hit) {

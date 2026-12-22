@@ -1,0 +1,6 @@
+[gd_resource type="StandardMaterial3D" format=3]
+
+[resource]
+resource_name = "M_WB_Airship"
+albedo_color = Color(0.42, 0.39, 0.36, 1)
+roughness = 0.72

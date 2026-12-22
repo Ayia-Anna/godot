@@ -948,6 +948,7 @@ public:
 	void ayionphos_gi_volume_allocate_data(RID p_volume, const AABB &p_local_bounds, const Vector3i &p_grid_size, const Vector3i &p_brick_grid_size, const Vector3i &p_atlas_bricks, float p_voxel_size, const PackedByteArray &p_indirection_data, const PackedByteArray &p_coarse_sdf_data, const PackedByteArray &p_sdf_atlas_data, const PackedByteArray &p_surface_voxels_data) override {}
 	void ayionphos_gi_volume_set_transform(RID p_volume, const Transform3D &p_transform) override {}
 	void ayionphos_gi_volume_set_enabled(RID p_volume, bool p_enabled) override {}
+	void ayionphos_gi_volume_set_dynamic_voxels(RID p_volume, const PackedByteArray &p_voxels) override {}
 	void ayionphos_gi_volume_free(RID p_volume) override {}
 
 	void environment_set_volumetric_fog_volume_size(int p_size, int p_depth) override;

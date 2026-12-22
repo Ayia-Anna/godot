@@ -1,0 +1,6 @@
+[gd_resource type="StandardMaterial3D" format=3 uid="uid://dfubwny4g86yd"]
+
+[resource]
+resource_name = "M_WB_Beam"
+albedo_color = Color(0.235, 0.18, 0.145, 1)
+roughness = 0.72

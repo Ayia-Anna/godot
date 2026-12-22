@@ -338,6 +338,19 @@ void main() {
 				float norm_dist = length(abs(clamped_surf_yc - surf_yc) / max(extent, vec3(0.05)));
 				confidence = clamp(1.0 - norm_dist * 0.5, 0.25, 1.0);
 				float clamp_blend = is_glossy ? 1.0 : smoothstep(0.05, 0.5, moving_factor);
+				// Only relax clipping for reprojected stationary surfaces in the rough
+				// GGX/probe transition. Keep the original response for dynamic hits.
+				if (!is_static_uv && is_glossy && moving_factor <= 0.05 && roughness >= 0.32) {
+					float ggx = clamp(curr_spec_sample.a, 0.0, 1.0);
+					// Adjacent reconstructed pixels can all share one bright half-res ray.
+					// Only accelerate clipping for a corroborated lighting change.
+					vec3 prev_d = ay_reinhard_tonemap(hist_diff_acc.rgb * ay_frame.prev_camera_position.w);
+					float diffuse_change = abs(ay_luminance(ay_reinhard_tonemap(curr_diff) - prev_d));
+					float shock = smoothstep(0.15, 0.30, abs(m1.x - surf_yc.x));
+					float response = max(smoothstep(0.04, 0.15, diffuse_change), 1.0 - smoothstep(1.0, 5.0, prev_s_frames));
+					clamp_blend = max(ggx * ggx, shock * response);
+					confidence = mix(1.0, confidence, clamp_blend);
+				}
 				chosen_hist_tm = mix(hist_s_surf_tm, ay_ycocg_to_rgb(clamped_surf_yc), clamp_blend);
 			}
 		}
@@ -352,6 +365,12 @@ void main() {
 
 		float min_s_alpha = mix(1.0 / max_spec_frames, 0.35, moving_factor);
 		float s_alpha = max(min_s_alpha, 1.0 / spec_accum_frames);
+		// Reduce only small fluctuations on converged rough reflections. Never
+		// change the stored age or slow recovery after movement/disocclusion.
+		if (is_static_uv && is_glossy && roughness >= 0.32 && moving_factor <= 0.05 && prev_s_frames >= 23.0) {
+			float delta = length(curr_s_tm - chosen_hist_tm);
+			s_alpha *= mix(0.65, 1.0, smoothstep(0.025, 0.10, delta));
+		}
 		resolved_spec = ay_reinhard_inverse(mix(chosen_hist_tm, curr_s_tm, s_alpha));
 	}
 

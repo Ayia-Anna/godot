@@ -1,0 +1,36 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>Ayionphos GI · 帧检查</title>
+<style>
+body{max-width:1140px;margin:32px auto;background:#10161d;color:#ecf1f6;font:15px/1.6 system-ui;padding:0 16px}
+p,small{color:#afc1d4}select,button,pre{background:#1b2734;color:inherit;padding:9px;border:0;border-radius:5px}
+button,select{cursor:pointer}button:hover{background:#365979}img{max-width:100%;display:block;margin:10px auto}
+pre{overflow:auto}#status{color:#78dfb4}summary{cursor:pointer}
+</style>
+<h1>Ayionphos GI · 帧检查</h1><div id="status"></div><p id="device"></p>
+<select id="pick"></select> <span id="buttons"></span>
+<p id="stats"></p><img id="picture" alt="画面"><div id="burst">
+<div id="compare"><h3>基线最差帧 · 上方基线，下方本次同位置同时间</h3><img id="pair" alt="两版同位置对照"></div><h3>本次最差帧前后 · 运动补偿后局部放大</h3><img id="strip" alt="前帧、当前帧、后帧">
+<p>下图显示检测区内各像素最大的反向跳变，亮度放大 16 倍。黑色包括排除的边缘和背景。</p><img id="map" alt="热图"></div>
+<details open><summary>本用例数据</summary><pre id="values"></pre></details>
+<details open><summary>场景响应与残留</summary><pre id="scene"></pre></details>
+<script>
+const data=__DATA__;
+const el=k=>document.getElementById(k), pick=el('pick');
+el('status').textContent=data.failures.length?'FAIL · '+data.failures.join(' / '):'PASS';
+if(data.failures.length) el('status').style.color='#ff987d';
+el('device').textContent=[data.device,data.engine,data.reference||'无对照版本'].join(' · ');
+for(const k in data.cases) pick.add(new Option(k,k));
+for(const i of [0,24,48,72]){
+ const btn=document.createElement('button');btn.textContent=i+'–'+(i+7)+' 帧均值';
+ btn.onclick=()=>el('picture').src=pick.value+'-'+i+'.png';el('buttons').append(btn);
+}
+function show(){
+ const k=pick.value,r=data.cases[k], motion='worst' in r;
+ el('picture').src=k+'-0.png';el('burst').hidden=!motion;
+ el('stats').textContent='预热期视口 GPU 中位数 '+r.gpu_ms.toFixed(2)+' ms'+(motion?' · 平均帧差 '+r.mae.toFixed(3)+' · 最差帧 '+r.worst+' · 闪点占比 '+(r.burst_ppm/10000).toFixed(4)+'% · P99.9 反跳 '+r.pop999.toFixed(2):'');
+ el('compare').hidden=!('reference_frame' in r);
+ if(!el('compare').hidden) el('pair').src=k+'.pair.png';
+ if(motion){el('strip').src=k+'.burst.png';el('map').src=k+'.peak.png'}
+ el('values').textContent=JSON.stringify(r,null,2);
+}
+el('scene').textContent=JSON.stringify(data.scene||{},null,2);pick.onchange=show;show()
+</script></html>

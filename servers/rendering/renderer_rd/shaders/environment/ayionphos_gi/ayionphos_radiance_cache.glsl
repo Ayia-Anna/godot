@@ -285,6 +285,16 @@ layout(set = 1, binding = 9) uniform texture3D aniso1_cascade_0;
 layout(set = 1, binding = 10) uniform texture3D aniso1_cascade_1;
 layout(set = 1, binding = 11) uniform texture3D aniso1_cascade_2;
 
+#ifdef AY_RAY_STATS
+layout(set = 2, binding = 0, std430) restrict buffer AyRCStats {
+	uint values[];
+}
+rc_stats;
+bool ay_rc_stats_capture() {
+	return (ay_frame.flags & 0x80000000u) != 0u;
+}
+#endif
+
 float sample_sdf(uint p_c, vec3 p_uvw) {
 	if (p_c == 0u) {
 		return textureLod(sampler3D(sdf_cascade_0, linear_sampler), p_uvw, 0.0).r;
@@ -565,6 +575,13 @@ void main() {
 		hit_uvw = last_uvw;
 	}
 
+#ifdef AY_RAY_STATS
+	if (ay_rc_stats_capture()) {
+		atomicAdd(rc_stats.values[0], 1u);
+		atomicAdd(rc_stats.values[b_hit ? 1 : 6], 1u);
+	}
+#endif
+
 	// Store hit radiance in rgb and independent SkyVisibility (0 = hit, 1 = sky) in alpha!
 	vec3 new_rad = b_hit ? ay_clamp_firefly(sample_aniso_radiance(hit_cascade, hit_uvw, ray_dir), 24.0) : vec3(0.0);
 	float new_sky_vis = b_hit ? 0.0 : 1.0;
@@ -698,6 +715,16 @@ layout(set = 1, binding = 1) uniform texture3D baked_sdf_atlas;
 layout(set = 1, binding = 2) uniform texture3D baked_light_atlas;
 layout(set = 1, binding = 3) uniform texture3D baked_aniso0_atlas;
 layout(set = 1, binding = 4) uniform texture3D baked_aniso1_atlas;
+
+#ifdef AY_RAY_STATS
+layout(set = 2, binding = 0, std430) restrict buffer AyRCStats {
+	uint values[];
+}
+rc_stats;
+bool ay_rc_stats_capture() {
+	return (ay_frame.flags & 0x80000000u) != 0u;
+}
+#endif
 
 #include "ayionphos_baked_gradient_inc.glsl"
 
@@ -960,6 +987,22 @@ void main() {
 			hit_bcell = last_bcell;
 		}
 	}
+
+#ifdef AY_RAY_STATS
+	if (ay_rc_stats_capture()) {
+		atomicAdd(rc_stats.values[2], 1u);
+		if (b_hit) {
+			atomicAdd(rc_stats.values[3], 1u);
+#ifdef MODE_TRACE_BAKED_HYBRID
+			atomicAdd(rc_stats.values[4], 1u);
+#endif
+		} else {
+#ifndef MODE_TRACE_BAKED_HYBRID
+			atomicAdd(rc_stats.values[5], 1u);
+#endif
+		}
+	}
+#endif
 
 #ifdef MODE_TRACE_BAKED_HYBRID
 	// Only override Tier 1 scratch result when Tier 2 Baked Bricks got a crisp interior hit!

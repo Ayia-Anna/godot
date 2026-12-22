@@ -1,0 +1,6 @@
+[gd_resource type="StandardMaterial3D" format=3 uid="uid://buprv50qv8uc6"]
+
+[resource]
+resource_name = "M_WB_Paper"
+albedo_color = Color(0.77, 0.69, 0.55, 1)
+roughness = 0.88
