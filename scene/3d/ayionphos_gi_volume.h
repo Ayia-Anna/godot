@@ -34,6 +34,7 @@
 #include "scene/3d/node_3d.h"
 
 class Material;
+class ShaderMaterial;
 class Mesh;
 
 class AyionphosGIData : public Resource {
@@ -89,6 +90,13 @@ class AyionphosGIVolume : public Node3D {
 	GDCLASS(AyionphosGIVolume, Node3D);
 
 public:
+	enum DynamicMaterialMode {
+		DYNAMIC_MATERIAL_AUTO,
+		DYNAMIC_MATERIAL_CACHED,
+		DYNAMIC_MATERIAL_REALTIME,
+		DYNAMIC_MATERIAL_MANUAL,
+	};
+
 	typedef void (*BakeBeginFunc)();
 	typedef bool (*BakeStepFunc)(int, const String &);
 	typedef void (*BakeEndFunc)();
@@ -114,7 +122,7 @@ private:
 	void _sync_data_to_server();
 	void _on_data_changed();
 	void _on_dynamic_mesh_changed(ObjectID p_mesh_id);
-	void _clear_dynamic_state();
+	void _clear_dynamic_state(bool p_keep_policies = false);
 	void _inject_dynamic_meshes_full(const TypedArray<MeshInstance3D> &p_meshes);
 	void _update_server_state();
 
@@ -142,6 +150,9 @@ public:
 	AABB get_aabb() const { return AABB(-size * 0.5f, size); }
 
 	void inject_dynamic_meshes(const TypedArray<MeshInstance3D> &p_meshes);
+	void set_dynamic_material_update(const Ref<ShaderMaterial> &p_material, DynamicMaterialMode p_mode, int p_hz = 15);
+	void refresh_dynamic_material(const Ref<ShaderMaterial> &p_material);
+	Dictionary get_dynamic_material_stats() const;
 	void bake(Node *p_from_node = nullptr);
 
 	PackedStringArray get_configuration_warnings() const override;
@@ -149,3 +160,5 @@ public:
 	AyionphosGIVolume();
 	~AyionphosGIVolume();
 };
+
+VARIANT_ENUM_CAST(AyionphosGIVolume::DynamicMaterialMode);

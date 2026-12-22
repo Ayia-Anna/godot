@@ -32,6 +32,7 @@
 
 #include "core/config/project_settings.h"
 #include "core/io/image.h"
+#include "core/object/callable_mp.h"
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
@@ -1675,6 +1676,25 @@ float RendererSceneRenderRD::screen_space_roughness_limiter_get_limit() const {
 }
 
 TypedArray<Image> RendererSceneRenderRD::bake_render_uv2(RID p_base, const TypedArray<RID> &p_material_overrides, const Size2i &p_image_size) {
+	return _bake_render_uv2(p_base, p_material_overrides, p_image_size, Callable());
+}
+
+static void _deliver_uv2_attachment(PackedByteArray p_data, Callable p_callback, bool p_emission) {
+	p_callback.call_deferred(p_data, p_emission);
+}
+
+void RendererSceneRenderRD::bake_render_uv2_async(RID p_mesh, RID p_material, Size2i p_size, Callable p_callback) {
+	if (!singleton || RSG::utilities->get_base_type(p_mesh) != RSE::INSTANCE_MESH) {
+		p_callback.call_deferred(PackedByteArray(), false);
+		return;
+	}
+	RSG::utilities->update_dirty_resources();
+	TypedArray<RID> materials;
+	materials.push_back(p_material);
+	singleton->_bake_render_uv2(p_mesh, materials, p_size, p_callback);
+}
+
+TypedArray<Image> RendererSceneRenderRD::_bake_render_uv2(RID p_base, const TypedArray<RID> &p_material_overrides, const Size2i &p_image_size, const Callable &p_callback) {
 	ERR_FAIL_COND_V_MSG(p_image_size.width <= 0, TypedArray<Image>(), "Image width must be greater than 0.");
 	ERR_FAIL_COND_V_MSG(p_image_size.height <= 0, TypedArray<Image>(), "Image height must be greater than 0.");
 	RD::TextureFormat tf;
@@ -1739,6 +1759,21 @@ TypedArray<Image> RendererSceneRenderRD::bake_render_uv2(RID p_base, const Typed
 #endif
 
 	geometry_instance_free(gi_inst);
+
+	if (!p_callback.is_null()) {
+		// Read only the attachments used by dynamic GI. The device retains
+		// the queued copies through the frame fence after freeing the RIDs.
+		for (RID texture : { albedo_alpha_tex, emission_tex }) {
+			const Callable callback = callable_mp_static(_deliver_uv2_attachment).bind(p_callback, texture == emission_tex);
+			if (RD::get_singleton()->texture_get_data_async(texture, 0, callback) != OK) {
+				p_callback.call_deferred(PackedByteArray(), texture == emission_tex);
+			}
+		}
+		for (RID texture : fb_tex) {
+			RD::get_singleton()->free_rid(texture);
+		}
+		return TypedArray<Image>();
+	}
 
 	TypedArray<Image> ret;
 

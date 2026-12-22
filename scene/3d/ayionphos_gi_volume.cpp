@@ -30,6 +30,7 @@
 
 #include "ayionphos_gi_volume.h"
 
+#include "core/config/engine.h"
 #include "core/io/compression.h"
 #include "core/io/image.h"
 #include "core/math/triangle_mesh.h"
@@ -535,6 +536,8 @@ static Vector<T> _bake_triangle_stream(const Vector<T> &p_src, int p_vertices, c
 }
 
 struct ShaderBakeAtlas {
+	Ref<ArrayMesh> mesh;
+	Size2i size;
 	Ref<Image> albedo;
 	Ref<Image> emission;
 	int first = 0;
@@ -547,19 +550,18 @@ struct ShaderBakeAtlas {
 		return Vector2i(index % columns, index / columns) * tile;
 	}
 
-	bool render(const Array &p_arrays, uint64_t p_format, RID p_material, int p_first, int p_total) {
+	bool prepare(const Array &p_arrays, uint64_t p_format, int p_first, int p_total, int p_max_size) {
 		// Bound readback memory on dense meshes. Leave a gutter for the
 		// material pass's one-pixel conservative wireframe draws.
-		constexpr int max_size = 1024;
 		tile = 128;
-		while (tile > 8 && p_total > (max_size / tile) * (max_size / tile)) {
+		while (tile > 8 && p_total > (p_max_size / tile) * (p_max_size / tile)) {
 			tile /= 2;
 		}
 		first = p_first;
-		columns = MIN(max_size / tile, int(Math::ceil(Math::sqrt(float(p_total - first)))));
-		end = MIN(p_total, first + columns * (max_size / tile));
+		columns = MIN(p_max_size / tile, int(Math::ceil(Math::sqrt(float(p_total - first)))));
+		end = MIN(p_total, first + columns * (p_max_size / tile));
 		const int count = end - first;
-		Size2i size(columns * tile, ((count + columns - 1) / columns) * tile);
+		size = Size2i(columns * tile, ((count + columns - 1) / columns) * tile);
 		const PackedVector3Array vertices = p_arrays[Mesh::ARRAY_VERTEX];
 		const PackedInt32Array indices = p_arrays[Mesh::ARRAY_INDEX];
 		Array arrays;
@@ -591,10 +593,14 @@ struct ShaderBakeAtlas {
 			charts.write[i + 2] = (base + Vector2(0, tile - 2)) / Vector2(size);
 		}
 		arrays[Mesh::ARRAY_TEX_UV2] = charts;
-		Ref<ArrayMesh> mesh;
 		mesh.instantiate();
 		mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, Array(), Dictionary(), p_format & ~(Mesh::ARRAY_FORMAT_INDEX | Mesh::ARRAY_FLAG_COMPRESS_ATTRIBUTES));
-		if (!mesh->get_surface_count()) {
+		return mesh->get_surface_count() > 0;
+	}
+
+	bool render(const Array &p_arrays, uint64_t p_format, RID p_material, int p_first, int p_total) {
+#ifdef RD_ENABLED
+		if (!RS::get_singleton()->get_rendering_device() || !prepare(p_arrays, p_format, p_first, p_total, 1024)) {
 			return false;
 		}
 		TypedArray<RID> materials;
@@ -606,6 +612,9 @@ struct ShaderBakeAtlas {
 		albedo = images[0];
 		emission = images[3];
 		return albedo.is_valid() && emission.is_valid() && albedo->get_size() == size && emission->get_size() == size;
+#else
+		return false;
+#endif
 	}
 
 	bool sample(int p_triangle, float p_b, float p_c, Color &r_albedo, Color &r_emission) const {
@@ -775,7 +784,7 @@ void AyionphosGIVolume::bake(Node *p_from_node) {
 					geo_n.normalize();
 
 					if (use_shader && t >= atlas.end) {
-						if (!RS::get_singleton()->get_rendering_device() || !atlas.render(arrays, pm.mesh->surface_get_format(s), shader->get_rid(), t, tri_count)) {
+						if (!atlas.render(arrays, pm.mesh->surface_get_format(s), shader->get_rid(), t, tri_count)) {
 							WARN_PRINT("AyionphosGIVolume: ShaderMaterial capture unavailable, using default material.");
 							use_shader = false;
 						}
@@ -1084,7 +1093,7 @@ void AyionphosGIVolume::bake(Node *p_from_node) {
 }
 
 void AyionphosGIVolume::_sync_data_to_server() {
-	_clear_dynamic_state();
+	_clear_dynamic_state(true);
 	if (!volume_rid.is_valid() || !RS::get_singleton()) {
 		return;
 	}
@@ -1146,15 +1155,17 @@ constexpr uint32_t DYN_PATCH_MAGIC = 0x41594450u; // "AYDP"
 constexpr uint32_t DYN_DIFFUSE_TAG = 31u << 27u; // Exponent 31 reserved for non-emissive diffuse/black dynamic voxels
 constexpr uint32_t DYN_SHADOW_BIT = 1u << 24u; // Bit 24 inside diffuse tag marks direct-light shadow casters
 
+static _FORCE_INLINE_ uint32_t _dyn_encode_emission(const Color &p_emission) {
+	const uint32_t rgbe = p_emission.to_rgbe9995();
+	// Exponent 31 is reserved for diffuse/occluder voxels.
+	return (rgbe >> 27u) == 31u ? (30u << 27u) | 0x07FFFFFFu : rgbe;
+}
+
 static _FORCE_INLINE_ uint32_t _dyn_encode_material(const Ref<BaseMaterial3D> &p_material, bool p_casts_shadow) {
 	if (p_material.is_valid() && p_material->get_feature(BaseMaterial3D::FEATURE_EMISSION)) {
 		Color em = p_material->get_emission().srgb_to_linear() * p_material->get_emission_energy_multiplier();
-		uint32_t rgbe = em.to_rgbe9995();
+		uint32_t rgbe = _dyn_encode_emission(em);
 		if (rgbe != 0u) {
-			// Clamp exponent <= 30 so E5 == 31 stays exclusively reserved for non-emissive diffuse/occluder voxels.
-			if ((rgbe >> 27u) == 31u) {
-				rgbe = (30u << 27u) | 0x07FFFFFFu;
-			}
 			return rgbe;
 		}
 	}
@@ -1202,9 +1213,10 @@ struct DynSurfaceCacheKey {
 	ObjectID mesh_id;
 	int surface = 0;
 	int step_bucket = 0;
+	ObjectID material_id;
 
 	bool operator==(const DynSurfaceCacheKey &p_other) const {
-		return mesh_id == p_other.mesh_id && surface == p_other.surface && step_bucket == p_other.step_bucket;
+		return mesh_id == p_other.mesh_id && surface == p_other.surface && step_bucket == p_other.step_bucket && material_id == p_other.material_id;
 	}
 };
 
@@ -1213,6 +1225,7 @@ struct DynSurfaceCacheKeyHasher {
 		uint64_t h = uint64_t(p_key.mesh_id) * 0x9e3779b97f4a7c15ULL;
 		h ^= uint64_t(uint32_t(p_key.surface)) * 0xbf58476d1ce4e5b9ULL;
 		h ^= uint64_t(uint32_t(p_key.step_bucket)) * 0x94d049bb133111ebULL;
+		h ^= uint64_t(p_key.material_id);
 		return uint32_t(h ^ (h >> 32));
 	}
 };
@@ -1223,10 +1236,13 @@ struct DynSurfaceBinding {
 	int step_bucket = 0;
 	uint32_t encoded_rgbe = 0;
 	uint64_t mesh_gen = 0;
+	ObjectID shader_cache;
+	uint64_t shader_version = 0;
 
 	bool operator==(const DynSurfaceBinding &p_other) const {
 		return mesh_id == p_other.mesh_id && surface == p_other.surface && step_bucket == p_other.step_bucket &&
-				encoded_rgbe == p_other.encoded_rgbe && mesh_gen == p_other.mesh_gen;
+				encoded_rgbe == p_other.encoded_rgbe && mesh_gen == p_other.mesh_gen &&
+				shader_cache == p_other.shader_cache && shader_version == p_other.shader_version;
 	}
 };
 
@@ -1304,7 +1320,13 @@ static _FORCE_INLINE_ bool _dyn_force_full_path() {
 #endif
 }
 
-static LocalVector<Vector3> _sample_mesh_surface_local(const Ref<Mesh> &p_mesh, int p_surface, float p_step) {
+struct DynSampleUV {
+	int triangle;
+	float b;
+	float c;
+};
+
+static LocalVector<Vector3> _sample_mesh_surface_local(const Ref<Mesh> &p_mesh, int p_surface, float p_step, LocalVector<DynSampleUV> *r_coords = nullptr) {
 	LocalVector<Vector3> out;
 	Array arrays = p_mesh->surface_get_arrays(p_surface);
 	if (arrays.size() <= Mesh::ARRAY_VERTEX) {
@@ -1321,11 +1343,14 @@ static LocalVector<Vector3> _sample_mesh_surface_local(const Ref<Mesh> &p_mesh, 
 	const float dedup_inv = 1.0f / (step * 0.45f);
 
 	HashSet<Vector3i> seen;
-	auto emit_point = [&](const Vector3 &p) {
+	auto emit_point = [&](const Vector3 &p, int p_triangle, float p_u, float p_v) {
 		Vector3i key(int(Math::floor(p.x * dedup_inv)), int(Math::floor(p.y * dedup_inv)), int(Math::floor(p.z * dedup_inv)));
 		if (!seen.has(key)) {
 			seen.insert(key);
 			out.push_back(p);
+			if (r_coords) {
+				r_coords->push_back({ p_triangle, p_u, p_v });
+			}
 		}
 	};
 
@@ -1355,17 +1380,232 @@ static LocalVector<Vector3> _sample_mesh_surface_local(const Ref<Mesh> &p_mesh, 
 			int max_v = n - iu;
 			for (int iv = 0; iv <= max_v; iv++) {
 				float v = float(iv) * inv_n;
-				emit_point(row_base + ac * v);
+				emit_point(row_base + ac * v, t, u, v);
 			}
 		}
 	}
 	return out;
 }
 
+struct DynMaterialPolicy {
+	AyionphosGIVolume::DynamicMaterialMode mode = AyionphosGIVolume::DYNAMIC_MATERIAL_AUTO;
+	int hz = 15;
+};
+
+// Main-thread only. One FIFO across volumes bounds GPU readback to one pair
+// of 512² attachments per drawn frame. A large mesh yields after each batch.
+struct DynShaderSurface : public RefCounted {
+	static inline List<DynShaderSurface *> queue;
+	static inline uint64_t submitted_frame = UINT64_MAX;
+	List<DynShaderSurface *>::Element *queued = nullptr;
+	Ref<ShaderMaterial> material;
+	Ref<Mesh> mesh;
+	int surface = 0;
+	int triangles = 0;
+	LocalVector<Vector3> points;
+	LocalVector<DynSampleUV> coords;
+	LocalVector<uint32_t> values;
+	LocalVector<uint32_t> staging;
+	LocalVector<ShaderBakeAtlas> batches;
+	int batch = 0;
+	uint32_t cursor = 0;
+	uint32_t seen = 0;
+	uint64_t version = 0;
+	uint64_t submissions = 0;
+	uint64_t last_start = 0;
+	bool requested = true;
+	bool pending = false;
+	bool failed = false;
+	bool changed = false;
+	RID program;
+	uint64_t revision = 0;
+	LocalVector<StringName> uniforms;
+	LocalVector<uint32_t> hashes;
+	Vector<Ref<Texture>> textures;
+
+	void invalidate() {
+		requested = true;
+	}
+
+	void unwatch() {
+		for (const Ref<Texture> &texture : textures) {
+			texture->disconnect_changed(callable_mp(this, &DynShaderSurface::invalidate));
+		}
+		textures.clear();
+	}
+
+	void watch_texture(const Ref<Texture> &p_texture) {
+		if (p_texture.is_valid() && !textures.has(p_texture)) {
+			textures.push_back(p_texture);
+			p_texture->connect_changed(callable_mp(this, &DynShaderSurface::invalidate));
+		}
+	}
+
+	~DynShaderSurface() {
+		unwatch();
+		if (queued) {
+			queue.erase(queued);
+		}
+	}
+
+	void watch_parameters() {
+		const RID rid = material->get_shader_rid();
+		const uint64_t rev = material->get_shader()->get_feature_revision();
+		const bool new_program = program != rid || revision != rev;
+		bool rebind = new_program;
+		if (new_program) {
+			invalidate();
+			program = rid;
+			revision = rev;
+			uniforms.clear();
+			for (const Variant &item : material->get_active_shader_uniform_list()) {
+				Dictionary info = item;
+				uniforms.push_back(info["name"]);
+			}
+			hashes.resize(uniforms.size());
+		}
+		for (uint32_t i = 0; i < uniforms.size(); i++) {
+			const Variant value = material->get_shader_parameter(uniforms[i]);
+			const uint32_t hash = value.hash();
+			if (new_program || hashes[i] != hash) {
+				invalidate();
+				hashes[i] = hash;
+				rebind |= value.get_type() == Variant::OBJECT || value.get_type() == Variant::NIL;
+			}
+		}
+		if (rebind) {
+			unwatch();
+			for (const StringName &name : uniforms) {
+				const Variant value = material->get_shader_parameter(name);
+				if (value.get_type() == Variant::OBJECT) {
+					watch_texture(value);
+				}
+			}
+			List<StringName> defaults;
+			material->get_shader()->get_default_texture_parameter_list(&defaults);
+			for (const StringName &name : defaults) {
+				watch_texture(material->get_shader()->get_default_texture_parameter(name));
+			}
+		}
+	}
+
+	void schedule(const DynMaterialPolicy &p_policy) {
+		if (failed) {
+			return;
+		}
+		if (p_policy.mode == AyionphosGIVolume::DYNAMIC_MATERIAL_AUTO) {
+			watch_parameters();
+		} else if (p_policy.mode == AyionphosGIVolume::DYNAMIC_MATERIAL_REALTIME) {
+			if (OS::get_singleton()->get_ticks_usec() - last_start >= 1000000u / p_policy.hz) {
+				requested = true;
+			}
+		}
+		if (!pending && !queued && (batch || requested)) {
+			queued = queue.push_back(this);
+		}
+	}
+
+	// Only an ObjectID travels through the render thread. Deleting a volume,
+	// replacing its mesh or removing the last instance cancels late results.
+	static void receive(PackedByteArray p_bytes, bool p_emission, uint64_t p_id) {
+		DynShaderSurface *entry = static_cast<DynShaderSurface *>(ObjectDB::get_instance(ObjectID(p_id)));
+		if (entry && entry->pending) {
+			entry->finish(p_bytes, p_emission);
+		}
+	}
+
+	void fail() {
+		pending = false;
+		failed = true;
+		requested = false;
+		cursor = 0;
+		batch = 0;
+		batches.clear();
+		WARN_PRINT("AyionphosGIVolume: Dynamic material capture failed. Keeping the previous samples or default material.");
+	}
+
+	void finish(const PackedByteArray &p_bytes, bool p_emission) {
+		ShaderBakeAtlas &atlas = batches[batch];
+		if (p_bytes.size() != atlas.size.x * atlas.size.y * (p_emission ? 8 : 4)) {
+			fail();
+			return;
+		}
+		Ref<Image> &target = p_emission ? atlas.emission : atlas.albedo;
+		target = Image::create_from_data(atlas.size.x, atlas.size.y, false, p_emission ? Image::FORMAT_RGBAH : Image::FORMAT_RGBA8, p_bytes);
+		if (atlas.albedo.is_null() || atlas.emission.is_null()) {
+			return;
+		}
+		pending = false;
+		for (; cursor < coords.size() && coords[cursor].triangle < atlas.end; cursor++) {
+			const DynSampleUV &uv = coords[cursor];
+			Color alb, em;
+			uint32_t word = 0;
+			if (atlas.sample(uv.triangle, uv.b, uv.c, alb, em)) {
+				word = _dyn_encode_emission(em);
+				if (!word) {
+					word = DYN_DIFFUSE_TAG | _pack_rgb8(alb.r, alb.g, alb.b);
+				}
+			}
+			staging[cursor] = word;
+		}
+		atlas.albedo.unref();
+		atlas.emission.unref();
+		if (atlas.end < triangles) {
+			batch++;
+			return;
+		}
+		// Publish only complete captures. A uniform change during readback
+		// schedules a follow-up without starving constantly animated materials.
+		batch = 0;
+		cursor = 0;
+		if (values.size() != staging.size() || memcmp(values.ptr(), staging.ptr(), staging.size() * sizeof(uint32_t))) {
+			SWAP(values, staging);
+			version++;
+			changed = true;
+		}
+	}
+
+	void submit() {
+#ifdef RD_ENABLED
+		if (!batch) {
+			last_start = OS::get_singleton()->get_ticks_usec();
+			requested = false;
+			staging.resize(points.size());
+		}
+		if (batch == int(batches.size())) {
+			Array arrays = mesh->surface_get_arrays(surface);
+			PackedInt32Array indices = arrays[Mesh::ARRAY_INDEX];
+			triangles = (indices.is_empty() ? PackedVector3Array(arrays[Mesh::ARRAY_VERTEX]).size() : indices.size()) / 3;
+			batches.push_back(ShaderBakeAtlas());
+			if (!triangles || points.is_empty() || !batches[batch].prepare(arrays, mesh->surface_get_format(surface), batch ? batches[batch - 1].end : 0, triangles, 512)) {
+				fail();
+				return;
+			}
+		}
+		ShaderBakeAtlas &atlas = batches[batch];
+		pending = true;
+		submissions++;
+		RS::get_singleton()->bake_render_uv2_async(atlas.mesh->get_rid(), material->get_rid(), atlas.size, callable_mp_static(receive).bind(uint64_t(get_instance_id())));
+#endif
+	}
+
+	static void drain() {
+		const uint64_t frame = Engine::get_singleton()->get_frames_drawn();
+		if (!queue.is_empty() && submitted_frame != frame) {
+			submitted_frame = frame;
+			DynShaderSurface *entry = queue.front()->get();
+			queue.pop_front();
+			entry->queued = nullptr;
+			entry->submit();
+		}
+	}
+};
+
 } // namespace
 
 struct AyionphosGIVolume::DynamicGridState {
 	bool gpu_allocated = false;
+	bool mesh_changed = false;
 	uint32_t epoch = 0;
 	LocalVector<uint32_t> cells;
 	uint16_t brick_nonempty[DYN_TOTAL_BRICKS] = {};
@@ -1373,6 +1613,9 @@ struct AyionphosGIVolume::DynamicGridState {
 	HashMap<ObjectID, DynTrackedInstance> instances;
 	HashMap<ObjectID, uint64_t> mesh_generations;
 	HashMap<DynSurfaceCacheKey, LocalVector<Vector3>, DynSurfaceCacheKeyHasher> surface_cache;
+	HashMap<DynSurfaceCacheKey, Ref<DynShaderSurface>, DynSurfaceCacheKeyHasher> shader_surfaces;
+	HashMap<ObjectID, DynMaterialPolicy> policies;
+	LocalVector<ObjectID> submitted;
 
 	DynamicGridState() {
 		cells.resize(DYN_TOTAL_CELLS);
@@ -1396,9 +1639,19 @@ void AyionphosGIVolume::_on_dynamic_mesh_changed(ObjectID p_mesh_id) {
 	for (const DynSurfaceCacheKey &k : to_erase) {
 		dynamic_state->surface_cache.erase(k);
 	}
+	to_erase.clear();
+	for (const auto &entry : dynamic_state->shader_surfaces) {
+		if (entry.key.mesh_id == p_mesh_id) {
+			to_erase.push_back(entry.key);
+		}
+	}
+	for (const DynSurfaceCacheKey &key : to_erase) {
+		dynamic_state->mesh_changed = true;
+		dynamic_state->shader_surfaces.erase(key);
+	}
 }
 
-void AyionphosGIVolume::_clear_dynamic_state() {
+void AyionphosGIVolume::_clear_dynamic_state(bool p_keep_policies) {
 	if (!dynamic_state) {
 		return;
 	}
@@ -1408,8 +1661,17 @@ void AyionphosGIVolume::_clear_dynamic_state() {
 			m->disconnect_changed(callable_mp(this, &AyionphosGIVolume::_on_dynamic_mesh_changed).bind(E.key));
 		}
 	}
+	HashMap<ObjectID, DynMaterialPolicy> policies;
+	if (p_keep_policies) {
+		policies = std::move(dynamic_state->policies);
+	}
 	memdelete(dynamic_state);
 	dynamic_state = nullptr;
+	if (!policies.is_empty()) {
+		dynamic_state = memnew(DynamicGridState);
+		dynamic_state->policies = std::move(policies);
+	}
+	set_process_internal(false);
 }
 
 // Reference full-rebuild path (used when --ay-dyn-full is enabled for A/B verification).
@@ -1482,6 +1744,50 @@ void AyionphosGIVolume::_inject_dynamic_meshes_full(const TypedArray<MeshInstanc
 
 // Cached object-space surface sampling + 12x12x12 dirty-brick replay + batched contiguous upload.
 // Pure transforms skip triangle extraction; stationary frames do zero re-projection and zero GPU upload.
+void AyionphosGIVolume::set_dynamic_material_update(const Ref<ShaderMaterial> &p_material, DynamicMaterialMode p_mode, int p_hz) {
+	ERR_FAIL_COND(p_material.is_null());
+	ERR_FAIL_INDEX(p_mode, DYNAMIC_MATERIAL_MANUAL + 1);
+	ERR_FAIL_COND(p_hz < 1 || p_hz > 120);
+	if (!dynamic_state) {
+		dynamic_state = memnew(DynamicGridState);
+	}
+	dynamic_state->policies[p_material->get_instance_id()] = { p_mode, p_hz };
+	for (auto &entry : dynamic_state->shader_surfaces) {
+		if (entry.value->material == p_material) {
+			entry.value->unwatch();
+			entry.value->program = RID();
+		}
+	}
+}
+
+void AyionphosGIVolume::refresh_dynamic_material(const Ref<ShaderMaterial> &p_material) {
+	ERR_FAIL_COND(p_material.is_null());
+	if (dynamic_state) {
+		for (auto &entry : dynamic_state->shader_surfaces) {
+			if (entry.value->material == p_material) {
+				entry.value->failed = false;
+				entry.value->invalidate();
+			}
+		}
+	}
+}
+
+Dictionary AyionphosGIVolume::get_dynamic_material_stats() const {
+	Dictionary result;
+	int pending = 0;
+	uint64_t captures = 0;
+	if (dynamic_state) {
+		for (const auto &entry : dynamic_state->shader_surfaces) {
+			captures += entry.value->submissions;
+			pending += entry.value->pending || entry.value->queued || entry.value->batch || entry.value->requested;
+		}
+	}
+	result["surfaces"] = dynamic_state ? dynamic_state->shader_surfaces.size() : 0;
+	result["captures"] = captures;
+	result["pending"] = pending;
+	return result;
+}
+
 void AyionphosGIVolume::inject_dynamic_meshes(const TypedArray<MeshInstance3D> &p_meshes) {
 	ERR_FAIL_COND(!is_inside_tree() || !volume_rid.is_valid() || data.is_null() || !data->is_valid_data());
 	if (_dyn_force_full_path()) {
@@ -1497,6 +1803,7 @@ void AyionphosGIVolume::inject_dynamic_meshes(const TypedArray<MeshInstance3D> &
 	}
 
 	DynamicGridState &st = *dynamic_state;
+	st.mesh_changed = false;
 	st.epoch++;
 	const uint32_t epoch = st.epoch;
 
@@ -1567,14 +1874,40 @@ void AyionphosGIVolume::inject_dynamic_meshes(const TypedArray<MeshInstance3D> &
 			if (mesh->surface_get_primitive_type(surface) != Mesh::PRIMITIVE_TRIANGLES) {
 				continue;
 			}
-			Ref<BaseMaterial3D> material = instance->get_active_material(surface);
-			uint32_t value = _dyn_encode_material(material, casts_shadow);
+			Ref<Material> active = instance->get_active_material(surface);
+			Ref<BaseMaterial3D> material = active;
 			DynSurfaceBinding sb;
 			sb.mesh_id = mesh_id;
 			sb.surface = surface;
 			sb.step_bucket = step_bucket;
-			sb.encoded_rgbe = value;
+			sb.encoded_rgbe = _dyn_encode_material(material, casts_shadow);
 			sb.mesh_gen = mesh_gen;
+#ifdef RD_ENABLED
+			if (material.is_null() && active.is_valid() && RS::get_singleton()->get_rendering_device()) {
+				Ref<ShaderMaterial> shader = active;
+				if (shader.is_valid() && shader->get_shader().is_valid() && shader->get_shader_mode() == Shader::MODE_SPATIAL) {
+					const ObjectID material_id = shader->get_instance_id();
+					DynSurfaceCacheKey key{ mesh_id, surface, step_bucket, material_id };
+					Ref<DynShaderSurface> &entry = st.shader_surfaces[key];
+					const DynMaterialPolicy *policy = st.policies.getptr(material_id);
+					if (entry.is_null()) {
+						entry.instantiate();
+						entry->material = shader;
+						entry->mesh = mesh;
+						entry->surface = surface;
+						entry->points = _sample_mesh_surface_local(mesh, surface, bucket_step, &entry->coords);
+						entry->requested = !policy || policy->mode != DYNAMIC_MATERIAL_MANUAL;
+					}
+					if (entry->seen != epoch) {
+						entry->seen = epoch;
+						entry->changed = false;
+						entry->schedule(policy ? *policy : DynMaterialPolicy());
+					}
+					sb.shader_cache = entry->get_instance_id();
+					sb.shader_version = entry->version;
+				}
+			}
+#endif
 			cur_surfaces.push_back(sb);
 		}
 		if (cur_surfaces.is_empty()) {
@@ -1613,15 +1946,25 @@ void AyionphosGIVolume::inject_dynamic_meshes(const TypedArray<MeshInstance3D> &
 
 		scratch_voxels.clear();
 		for (const DynSurfaceBinding &sb : cur_surfaces) {
-			DynSurfaceCacheKey key{ sb.mesh_id, sb.surface, sb.step_bucket };
-			LocalVector<Vector3> *pts = st.surface_cache.getptr(key);
-			if (!pts) {
-				st.surface_cache[key] = _sample_mesh_surface_local(mesh, sb.surface, bucket_step);
+			DynShaderSurface *shader = sb.shader_cache.is_valid() ? static_cast<DynShaderSurface *>(ObjectDB::get_instance(sb.shader_cache)) : nullptr;
+			const uint32_t *samples = shader && sb.shader_version ? shader->values.ptr() : nullptr;
+			const LocalVector<Vector3> *pts = nullptr;
+			if (shader) {
+				pts = &shader->points;
+			} else {
+				DynSurfaceCacheKey key{ sb.mesh_id, sb.surface, sb.step_bucket, ObjectID() };
 				pts = st.surface_cache.getptr(key);
+				if (!pts) {
+					st.surface_cache[key] = _sample_mesh_surface_local(mesh, sb.surface, bucket_step);
+					pts = st.surface_cache.getptr(key);
+				}
 			}
 			const Vector3 *pp = pts->ptr();
 			const uint32_t pcount = pts->size();
 			for (uint32_t pi = 0; pi < pcount; pi++) {
+				if (samples && !samples[pi]) {
+					continue;
+				}
 				const Vector3 gp = grid_basis.xform(pp[pi]) + grid_origin;
 				const int x = int(Math::floor(gp.x));
 				const int y = int(Math::floor(gp.y));
@@ -1632,12 +1975,15 @@ void AyionphosGIVolume::inject_dynamic_meshes(const TypedArray<MeshInstance3D> &
 				DynBrickVoxel bv;
 				bv.brick = _dyn_cell_to_brick(x, y, z);
 				bv.cell = uint32_t(x + DYN_DIM * (y + DYN_DIM * z));
-				bv.value = sb.encoded_rgbe;
+				bv.value = samples ? samples[pi] : sb.encoded_rgbe;
+				if (samples && casts_shadow && (bv.value >> 27u) == 31u) {
+					bv.value |= DYN_SHADOW_BIT;
+				}
 				scratch_voxels.push_back(bv);
 			}
 		}
 
-		if (scratch_voxels.is_empty()) {
+		if (scratch_voxels.is_empty() && st.shader_surfaces.is_empty()) {
 			st.instances.erase(inst_id);
 			continue;
 		}
@@ -1682,7 +2028,30 @@ void AyionphosGIVolume::inject_dynamic_meshes(const TypedArray<MeshInstance3D> &
 		st.instances.erase(rid);
 	}
 
-	if (!any_dirty && (st.instances.is_empty() == !st.gpu_allocated)) {
+	if (!st.shader_surfaces.is_empty()) {
+		LocalVector<DynSurfaceCacheKey> expired;
+		for (const auto &entry : st.shader_surfaces) {
+			if (entry.value->seen != epoch) {
+				expired.push_back(entry.key);
+			}
+		}
+		for (const DynSurfaceCacheKey &key : expired) {
+			st.shader_surfaces.erase(key);
+		}
+	}
+	st.submitted.clear();
+	if (!st.shader_surfaces.is_empty()) {
+		for (int i = 0; i < p_meshes.size(); i++) {
+			MeshInstance3D *item = Object::cast_to<MeshInstance3D>(p_meshes[i]);
+			if (item && item->is_visible_in_tree() && item->get_mesh().is_valid()) {
+				st.submitted.push_back(item->get_instance_id());
+			}
+		}
+		DynShaderSurface::drain();
+	}
+	set_process_internal(!st.submitted.is_empty());
+
+	if (!any_dirty && (!st.shader_surfaces.is_empty() || st.instances.is_empty() == !st.gpu_allocated)) {
 		return; // Zero changes this frame -> zero CPU replay & zero GPU upload!
 	}
 
@@ -1826,6 +2195,39 @@ void AyionphosGIVolume::inject_dynamic_meshes(const TypedArray<MeshInstance3D> &
 
 void AyionphosGIVolume::_notification(int p_what) {
 	switch (p_what) {
+		case NOTIFICATION_INTERNAL_PROCESS: {
+			if (dynamic_state && !dynamic_state->submitted.is_empty()) {
+				// A single explicit submission must suffice for async completion.
+				// Don't rebuild a typed array or replay unchanged samples every frame.
+				bool replay = dynamic_state->mesh_changed;
+				for (const auto &entry : dynamic_state->shader_surfaces) {
+					if (entry.value->changed || entry.value->material->get_shader().is_null()) {
+						replay = true;
+						break;
+					}
+					const DynMaterialPolicy *policy = dynamic_state->policies.getptr(entry.key.material_id);
+					entry.value->schedule(policy ? *policy : DynMaterialPolicy());
+				}
+				for (ObjectID id : dynamic_state->submitted) {
+					MeshInstance3D *item = ObjectDB::get_instance<MeshInstance3D>(id);
+					if (!item || !item->is_visible_in_tree() || item->get_mesh().is_null()) {
+						replay = true;
+						break;
+					}
+				}
+				if (!replay) {
+					DynShaderSurface::drain();
+					break;
+				}
+				TypedArray<MeshInstance3D> meshes;
+				for (ObjectID id : dynamic_state->submitted) {
+					if (MeshInstance3D *item = ObjectDB::get_instance<MeshInstance3D>(id)) {
+						meshes.push_back(item);
+					}
+				}
+				inject_dynamic_meshes(meshes);
+			}
+		} break;
 		case NOTIFICATION_ENTER_TREE:
 		case NOTIFICATION_VISIBILITY_CHANGED:
 		case NOTIFICATION_TRANSFORM_CHANGED: {
@@ -1892,6 +2294,13 @@ void AyionphosGIVolume::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_data"), &AyionphosGIVolume::get_data);
 
 	ClassDB::bind_method(D_METHOD("inject_dynamic_meshes", "meshes"), &AyionphosGIVolume::inject_dynamic_meshes);
+	ClassDB::bind_method(D_METHOD("set_dynamic_material_update", "material", "mode", "hz"), &AyionphosGIVolume::set_dynamic_material_update, DEFVAL(15));
+	ClassDB::bind_method(D_METHOD("refresh_dynamic_material", "material"), &AyionphosGIVolume::refresh_dynamic_material);
+	ClassDB::bind_method(D_METHOD("get_dynamic_material_stats"), &AyionphosGIVolume::get_dynamic_material_stats);
+	BIND_ENUM_CONSTANT(DYNAMIC_MATERIAL_AUTO);
+	BIND_ENUM_CONSTANT(DYNAMIC_MATERIAL_CACHED);
+	BIND_ENUM_CONSTANT(DYNAMIC_MATERIAL_REALTIME);
+	BIND_ENUM_CONSTANT(DYNAMIC_MATERIAL_MANUAL);
 	ClassDB::bind_method(D_METHOD("bake", "from_node"), &AyionphosGIVolume::bake, DEFVAL(Variant()));
 
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "size", PROPERTY_HINT_NONE, "suffix:m"), "set_size", "get_size");

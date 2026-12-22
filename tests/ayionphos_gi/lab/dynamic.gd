@@ -101,6 +101,85 @@ func _capture(name: String, settle_frames := 96):
 	print("DYN_STATE ", name)
 
 
+func _cache_checks(vol, proxy: MeshInstance3D, mat: ShaderMaterial) -> bool:
+	var pair: Array[MeshInstance3D] = [proxy, proxy.duplicate()]
+	var peer := pair[1]
+	proxy.get_parent().add_child(peer)
+	peer.material_override = mat
+	peer.mesh = proxy.mesh
+	for i in 12:
+		peer.position.x = i * 0.02
+		peer.rotation.y = i * 0.1
+		vol.inject_dynamic_meshes(pair)
+		await RenderingServer.frame_post_draw
+	var stats: Dictionary = vol.get_dynamic_material_stats()
+	print("SHADER_SHARED ", stats)
+	if stats.surfaces != 1 or stats.captures != 1 or stats.pending:
+		return false
+
+	vol.set_dynamic_material_update(mat, vol.DYNAMIC_MATERIAL_CACHED)
+	mat.set_shader_parameter("power", 9.0)
+	for i in 8:
+		await RenderingServer.frame_post_draw
+	if vol.get_dynamic_material_stats().captures != 1:
+		return false
+	vol.refresh_dynamic_material(mat)
+	for i in 12:
+		await RenderingServer.frame_post_draw
+	if vol.get_dynamic_material_stats().captures != 2:
+		return false
+
+	var other := mat.duplicate() as ShaderMaterial
+	peer.material_override = other
+	vol.set_dynamic_material_update(other, vol.DYNAMIC_MATERIAL_MANUAL)
+	vol.inject_dynamic_meshes(pair)
+	if vol.get_dynamic_material_stats().captures != 2:
+		return false
+	vol.refresh_dynamic_material(other)
+	vol.refresh_dynamic_material(mat)
+	var previous := 2
+	for i in 16:
+		await RenderingServer.frame_post_draw
+		stats = vol.get_dynamic_material_stats()
+		if stats.captures - previous > 1:
+			return false
+		previous = stats.captures
+	print("SHADER_BUDGET ", stats)
+	if stats.surfaces != 2 or previous != 4 or stats.pending:
+		return false
+	vol.set_dynamic_material_update(other, vol.DYNAMIC_MATERIAL_REALTIME, 30)
+	for i in 60:
+		await RenderingServer.frame_post_draw
+	stats = vol.get_dynamic_material_stats()
+	print("SHADER_REALTIME ", stats)
+	if stats.captures <= 4:
+		return false
+	# Remove both surfaces with an outstanding request. Late results must not
+	# restore their bricks or reference a deleted cache.
+	vol.refresh_dynamic_material(mat)
+	vol.inject_dynamic_meshes(pair)
+	var empty: Array[MeshInstance3D] = []
+	vol.inject_dynamic_meshes(empty)
+	peer.queue_free()
+	for i in 12:
+		await RenderingServer.frame_post_draw
+	if vol.get_dynamic_material_stats().surfaces != 0:
+		return false
+	# 4290 triangles cross the 4096-chart boundary of a 512² dynamic batch.
+	var dense := QuadMesh.new()
+	dense.subdivide_width = 64
+	dense.subdivide_depth = 32
+	proxy.mesh = dense
+	var single: Array[MeshInstance3D] = [proxy]
+	vol.inject_dynamic_meshes(single)
+	for i in 20:
+		await RenderingServer.frame_post_draw
+	stats = vol.get_dynamic_material_stats()
+	print("SHADER_BATCH ", stats)
+	vol.inject_dynamic_meshes(empty)
+	return stats.captures == 2 and stats.pending == 0
+
+
 func run():
 	var args := _user_args()
 	output = args[0]
@@ -178,6 +257,14 @@ func run():
 	proxy.position = Vector3(0.0, 1.6, -6.5)
 	wall_vol.inject_dynamic_meshes(one_mesh)
 	await _capture("behind_wall_norc", 96)
+	var original_mat := proxy.material_override
+	var wall_shader := ShaderMaterial.new()
+	wall_shader.shader = Shader.new()
+	wall_shader.shader.code = "shader_type spatial; void fragment() { EMISSION = vec3(18.0, 0.0, 0.0); }"
+	proxy.material_override = wall_shader
+	wall_vol.inject_dynamic_meshes(one_mesh)
+	await _capture("shader_behind_wall")
+	proxy.material_override = original_mat
 
 	# 1g. Emitter BEFORE wall (4.5m), RC OFF -> MUST glow red (static SDF reaches 5.3m wall)
 	proxy.position = Vector3(0.0, 1.6, -3.7)
@@ -266,6 +353,68 @@ func run():
 		await process_frame
 	peer.queue_free()
 	await _capture("multi_a_after_churn", 96)
+
+	# Same hidden proxy and receiver as multi_a_injected. Submit once, then
+	# change the uniform and sampler without moving or resubmitting the mesh.
+	var custom := ShaderMaterial.new()
+	custom.shader = Shader.new()
+	custom.shader.code = """
+shader_type spatial;
+uniform vec3 light_color;
+uniform sampler2D mask_tex : filter_nearest;
+void fragment() {
+	ALBEDO = vec3(0.0);
+	EMISSION = light_color;
+	ALPHA = texture(mask_tex, UV).r;
+}
+"""
+	var mask := Image.create(2, 2, false, Image.FORMAT_RGBA8)
+	mask.fill(Color.WHITE)
+	custom.set_shader_parameter("mask_tex", ImageTexture.create_from_image(mask))
+	custom.set_shader_parameter("light_color", Vector3(18, 0.13, 0.056))
+	proxy.material_override = custom
+	open_vol.inject_dynamic_meshes(one_mesh)
+	await _capture("shader_red")
+	custom.set_shader_parameter("light_color", Vector3(0, 0, 18))
+	await _capture("shader_blue")
+	mask.fill(Color.BLACK)
+	custom.set_shader_parameter("mask_tex", ImageTexture.create_from_image(mask))
+	await _capture("shader_cut")
+	mask.fill(Color.WHITE)
+	var mask_texture: ImageTexture = custom.get_shader_parameter("mask_tex")
+	mask_texture.update(mask)
+	await _capture("shader_updated")
+	open_vol.inject_dynamic_meshes(empty_meshes)
+
+	# Match the blue-to-empty history with an explicit built-in removal.
+	var blue := _surface(Color.BLACK)
+	blue.emission_enabled = true
+	blue.emission = Color.BLUE
+	blue.emission_energy_multiplier = 18.0
+	proxy.material_override = blue
+	open_vol.inject_dynamic_meshes(one_mesh)
+	await _capture("control_blue")
+	open_vol.inject_dynamic_meshes(empty_meshes)
+	await _capture("control_cut")
+
+	var split := ShaderMaterial.new()
+	split.shader = Shader.new()
+	split.shader.code = """
+shader_type spatial;
+uniform float power = 18.0;
+varying float local_x;
+void vertex() { local_x = VERTEX.x; }
+void fragment() {
+	EMISSION = local_x < 0.0 ? vec3(power, 0.0, 0.0) : vec3(0.0, 0.0, power);
+}
+"""
+	proxy.material_override = split
+	open_vol.inject_dynamic_meshes(one_mesh)
+	await _capture("shader_split")
+	if open_vol.has_method("get_dynamic_material_stats") and not await _cache_checks(open_vol, proxy, split):
+		push_error("Dynamic material cache, budget or invalidation failed")
+		quit(2)
+		return
 
 	if shared_data._get_data() != original_payload:
 		push_error("Shared AyionphosGIData payload mutated during multi-instance test")

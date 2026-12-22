@@ -66,7 +66,7 @@ AyionphosGI 提供实时漫反射间接光和间接反射。这份指南适用�
 
 - 无需为网格展开 UV2。烘焙会临时用 UV2 定位每个三角形，保留原始 UV、顶点色和局部坐标。依赖原始 UV2、实例参数、世界变换、相机、屏幕纹理或时间的效果可能与场景不同。体素位置与朝向仍来自原始网格，顶点位移不会改变遮挡形状。
 - 体素只记录有无覆盖。丢弃的片元和输出透明度低于 0.5 的采样点不写入遮挡、颜色或自发光。半透明透射无法连续表达。若全部采样都被裁掉，Volume 会解除旧数据的关联。
-- GPU 回读会增加烘焙时间。大网格按批采样，细小纹理可能丢失。无法使用 RenderingDevice 时会警告并采用默认灰色、无自发光材质。动态注入仍沿用原有材质路径。
+- GPU 回读会增加烘焙时间。大网格按批采样，细小纹理可能丢失。无法使用 RenderingDevice 时会警告并采用默认灰色、无自发光材质。动态注入的刷新方式见下文。
 
 ## 项目设置和 WebGPU 导出
 
@@ -89,9 +89,30 @@ AyionphosGI 提供实时漫反射间接光和间接反射。这份指南适用�
 
 把 [dynamic_volume.gd](../tests/ayionphos_gi/dynamic_volume.gd) 复制到项目，挂到已烘焙的 AyionphosGIVolume，将少量低模 MeshInstance3D 拖进 proxies。烘焙前把动态对象设为 GI_MODE_DYNAMIC，已经烘进静态层的物体需要先移出静态烘焙再重新烘焙。也可自行在几何或发光变化时调用 volume.inject_dynamic_meshes(meshes)，参数是 Array[MeshInstance3D]。每次替换全部动态数据，传空数组清除。脚本监听刚体变换、可见性、网格替换和常量发光，原地修改顶点或重新烘焙后应主动重提。
 
-以当前活动体积的局部包围盒划分 48³ 格。CPU 将三角形表面写成不透明遮挡和 BaseMaterial3D 常量发光。首次全量上传 442376 字节，后续可只传脏区，完全不变时可跳过上传。Semi-Baked 与 Hybrid 中，从屏幕追踪交给烘焙场的漫反射和光泽射线用 DDA 在最近静态命中前测试动态层。空层不分配体素缓冲。动态层不会序列化，每个体积实例独立持有动态状态。
+以当前活动体积的局部包围盒划分 48³ 格。BaseMaterial3D 沿用 CPU 常量材质路径。首次全量上传 442376 字节，后续可只传脏区，完全不变时可跳过上传。Semi-Baked 与 Hybrid 中，从屏幕追踪交给烘焙场的漫反射和光泽射线用 DDA 在最近静态命中前测试动态层。空层不分配体素缓冲。动态层不会序列化，每个体积实例独立持有动态状态。
 
-当前只支持刚体代理。没有骨骼变形、透明度和纹理发光。非发光体素保留漫反射率和投影标志，直接命中可读取环境照度或 RC。动态自发光不会写入静态 RC。大网格每帧在 CPU 重新体素化可能较贵。参见[动态反弹实验与带宽口径](ayionphos_gi_bounce.md)。
+### 动态 ShaderMaterial
+
+Forward+ 下提交使用 spatial ShaderMaterial 的刚体即可启用。默认模式会跟踪普通 uniform、替换的纹理以及发出 `changed` 的纹理内容更新。材质变化后不必重复提交。移动、旋转、更换网格或材质、增删对象时，仍要提交完整列表，可使用上面的脚本。
+
+~~~gdscript
+var meshes: Array[MeshInstance3D] = [lamp]
+var mat := lamp.get_active_material(0) as ShaderMaterial
+volume.inject_dynamic_meshes(meshes)
+# 使用 TIME 或连续变化的纹理时，限制每秒采集次数。
+volume.set_dynamic_material_update(mat, AyionphosGIVolume.DYNAMIC_MATERIAL_REALTIME, 15)
+~~~
+
+| 更新模式 | 使用方式 |
+|---|---|
+| `DYNAMIC_MATERIAL_AUTO` | 默认。首次采集，随后按材质变化异步刷新。 |
+| `DYNAMIC_MATERIAL_CACHED` | 首次采集后复用。需要更新时调用 `volume.refresh_dynamic_material(mat)`。 |
+| `DYNAMIC_MATERIAL_REALTIME` | 按指定频率请求更新，范围 1～120 Hz，默认 15 Hz。适合动画纹理、时间或全局参数驱动的效果。 |
+| `DYNAMIC_MATERIAL_MANUAL` | 在首次提交前设置。提交后由脚本调用 `volume.refresh_dynamic_material(mat)` 触发首次及后续采集。 |
+
+模式按 Volume 和材质资源设置。相同网格、表面、材质和采样密度的实例共享缓存。移动和旋转复用局部采样，缩放跨越采样密度档位时会重建。所有 Volume 共用队列，每个渲染帧最多发起一批 512×512 的异步采集，读回两张图共最多 3 MiB。大型网格分批排队，整轮完成后一起替换。首次结果返回前使用默认材质，刷新期间保留旧结果。实际频率受帧率、队列和回读延迟限制。用 `volume.get_dynamic_material_stats()` 查看当前缓存表面数 `surfaces`、这些表面的累计提交批数 `captures` 和待完成表面数 `pending`。移除对应缓存后统计随之移除。
+
+每个采样点读取线性反照率、HDR 自发光与透明度。透明度低于 0.5 或被丢弃的采样点不写入体素。发光优先，非发光体素保留漫反射率和投影标志。动态自发光不会写入静态 RC。仍只支持刚体，原始 UV2、世界或实例相关参数、视角相关效果、连续透射和顶点变形有与静态烘焙相同的限制。大网格的首次采样和移动时重新体素化仍需 CPU 时间。参见[动态反弹实验与带宽口径](ayionphos_gi_bounce.md)。
 
 
 ### 额外一次动态反弹

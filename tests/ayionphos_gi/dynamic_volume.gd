@@ -16,11 +16,12 @@ func _process(_delta: float) -> void:
 		if not is_instance_valid(proxy) or not proxy.is_visible_in_tree() or not proxy.mesh:
 			continue
 		active.append(proxy)
-		state.append_array([proxy.get_instance_id(), proxy.global_transform, proxy.mesh])
+		state.append_array([proxy.get_instance_id(), proxy.global_transform, proxy.mesh, proxy.cast_shadow])
 		for i in proxy.mesh.get_surface_count():
-			var mat := proxy.get_active_material(i) as BaseMaterial3D
-			if mat:
-				state.append_array([mat.emission_enabled, mat.emission, mat.emission_energy_multiplier])
+			var mat := proxy.get_active_material(i)
+			state.append(mat)
+			if mat is BaseMaterial3D:
+				state.append_array([mat.albedo_color, mat.emission_enabled, mat.emission, mat.emission_energy_multiplier])
 	if previous != state:
 		inject_dynamic_meshes(active)
 		previous = state

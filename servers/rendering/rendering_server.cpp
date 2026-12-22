@@ -41,6 +41,11 @@
 #include "servers/rendering/shader_language.h"
 #include "servers/rendering/shader_warnings.h"
 
+#ifdef RD_ENABLED
+#include "core/object/callable_mp.h"
+#include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
+#endif
+
 RenderingServer *RenderingServer::singleton = nullptr;
 RenderingServer *(*RenderingServer::create_func)() = nullptr;
 
@@ -1883,6 +1888,10 @@ int RenderingServer::global_shader_uniform_type_get_shader_datatype(RSE::GlobalS
 }
 
 #ifdef RD_ENABLED
+void RenderingServer::bake_render_uv2_async(RID p_mesh, RID p_material, Size2i p_size, const Callable &p_callback) {
+	call_on_render_thread(callable_mp_static(RendererSceneRenderRD::bake_render_uv2_async).bind(p_mesh, p_material, p_size, p_callback));
+}
+
 RenderingDevice *RenderingServer::get_rendering_device() const {
 	// Return the rendering device we're using globally.
 	return RenderingDevice::get_singleton();

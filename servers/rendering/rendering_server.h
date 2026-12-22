@@ -1057,6 +1057,8 @@ public:
 	virtual Size2i get_maximum_viewport_size() const = 0;
 
 #ifdef RD_ENABLED
+	// Deferred callback receives (bytes, is_emission) once per attachment.
+	void bake_render_uv2_async(RID p_mesh, RID p_material, Size2i p_size, const Callable &p_callback);
 	RenderingDevice *get_rendering_device() const;
 	RenderingDevice *create_local_rendering_device() const;
 #endif // RD_ENABLED

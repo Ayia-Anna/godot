@@ -206,7 +206,7 @@ def history(folder, baseline=None, keep=False):
     return errors
 
 STATES = "empty red green blue ab ba remaining scaled outside red2 hidden cleared right split reversed same swapped right_after empty_after".split()
-DYNAMIC = "wall_empty_rc behind_wall_rc after_handoff_before_wall_rc before_handoff_rc wall_empty_norc behind_wall_norc before_wall_norc nowall_empty_rc nowall_far_rc nowall_near_rc nowall_empty_norc nowall_far_norc multi_a_clean multi_b_clean multi_a_injected multi_b_isolated multi_a_after_b_free multi_a_after_churn".split()
+DYNAMIC = "wall_empty_rc behind_wall_rc after_handoff_before_wall_rc before_handoff_rc wall_empty_norc behind_wall_norc shader_behind_wall before_wall_norc nowall_empty_rc nowall_far_rc nowall_near_rc nowall_empty_norc nowall_far_norc multi_a_clean multi_b_clean multi_a_injected multi_b_isolated multi_a_after_b_free multi_a_after_churn shader_red shader_blue shader_cut shader_updated control_blue control_cut shader_split".split()
 
 
 def bake_checks(folder, lines, report, ref):
@@ -343,6 +343,8 @@ def dynamic(folder, baseline=None):
     def mae(a, b):
         return float(abs(roi(image(a)) - roi(image(b))).mean())
 
+    left, right = [(half[..., 0] - half[..., 2]).mean()
+                   for half in np.array_split(roi(image("shader_split")), 2, axis=1)]
     metrics = dict(
         before_handoff_rc_red=red_gain("before_handoff_rc", "wall_empty_rc"),
         after_handoff_before_wall_rc_red=red_gain("after_handoff_before_wall_rc", "wall_empty_rc"),
@@ -357,6 +359,16 @@ def dynamic(folder, baseline=None):
         multi_b_drift=mae("multi_b_isolated", "multi_b_clean"),
         multi_a_after_b_free_red=red_gain("multi_a_after_b_free", "multi_a_clean"),
         multi_a_after_churn_diff=mae("multi_a_after_churn", "multi_a_injected"),
+        shader_behind_wall=red_gain("shader_behind_wall", "wall_empty_norc"),
+        updated_difference=mae("shader_updated", "control_blue"),
+        shader_red=red_gain("shader_red", "multi_a_clean"),
+        shader_match=mae("shader_red", "multi_a_injected"),
+        shader_blue=float((roi(image("shader_blue")) - roi(image("multi_a_clean"))).mean((0, 1)) @ [-0.5, -0.5, 1.0]),
+        shader_cut=mae("shader_cut", "multi_a_clean"),
+        control_cut=mae("control_cut", "multi_a_clean"),
+        cut_difference=mae("shader_cut", "control_cut"),
+        blue_difference=mae("shader_blue", "control_blue"),
+        split_contrast=abs(left - right),
         multi_a_after_b_free_diff=mae("multi_a_after_b_free", "multi_a_injected"),
     )
     errors = report["failures"]
@@ -371,6 +383,9 @@ def dynamic(folder, baseline=None):
         "nowall_far_norc_red": 0.4,
         "multi_a_red": 2.0,
         "multi_a_after_b_free_red": 2.0,
+        "shader_red": 2.0,
+        "shader_blue": 2.0,
+        "split_contrast": 2.0,
     }.items():
         if metrics[key] < low:
             errors.append(key + " missing emission")
@@ -381,6 +396,12 @@ def dynamic(folder, baseline=None):
         "multi_b_bleed": 0.8,
         "multi_b_drift": 1.5,
         "multi_a_after_churn_diff": 2.0,
+        "shader_match": 2.0,
+        # Match the preceding blue exposure, including normal history decay.
+        "cut_difference": 1.5,
+        "blue_difference": 2.0,
+        "updated_difference": 2.0,
+        "shader_behind_wall": 0.8,
         "multi_a_after_b_free_diff": 2.0,
     }.items():
         if metrics[key] > high:
