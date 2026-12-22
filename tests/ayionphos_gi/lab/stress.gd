@@ -106,4 +106,26 @@ func run():
 	await record("boundary",128,func(i):
 		cam.global_position = center + Vector3(half + 1.5*sin(2*PI*i/128),0,0.4)
 		cam.look_at(center))
+	# Move the first two proxies symmetrically while changing the number of
+	# stationary sources. All emitters stay hidden from the main camera.
+	await load_level("lab")
+	setup("hybrid")
+	var sources: Array[MeshInstance3D] = [world.proxy]
+	for j in 3:
+		var emitter = world.proxy.duplicate()
+		emitter.material_override = world.proxy.material_override.duplicate()
+		emitter.material_override.emission = [Color.BLUE, Color.GREEN, Color.YELLOW][j]
+		emitter.position = [Vector3(1.05, 0.43, 1.0), Vector3(-1.05, 1.65, 1.0), Vector3(1.05, 1.65, 1.0)][j]
+		world.add_child(emitter)
+		sources.append(emitter)
+	for count in [2, 3, 4]:
+		var active: Array[MeshInstance3D] = []
+		active.assign(sources.slice(0, count))
+		volume.inject_dynamic_meshes(active)
+		await wait_frames(128)
+		await record("multi%d" % count, 240, func(i):
+			var offset = 0.35 * sin(TAU * i / 60.0) if i < 120 else 0.0
+			active[0].position.x = -1.05 + offset
+			active[1].position.x = 1.05 - offset
+			volume.inject_dynamic_meshes(active))
 	quit()

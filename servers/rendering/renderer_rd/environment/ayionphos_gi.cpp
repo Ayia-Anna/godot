@@ -1154,6 +1154,11 @@ void AyionphosGI::process(
 		if (has_any_world) {
 			flags |= (1u << 6u);
 		}
+		// After the last changed upload, let the screen history catch up to the stationary source.
+		if (has_baked_world && active_baked->emitters[0].center_count[3] > 0.0f && p_bounce_feedback > 0.001f &&
+				active_baked->dyn_quiet_frames > 0 && active_baked->dyn_quiet_frames <= 16) {
+			flags |= (1u << 8u); // AY_FLAG_EMITTER_SETTLING
+		}
 		if (rc_dyn_dirty && active_baked->dynamic_voxels.is_null()) {
 			flags |= (1u << 7u); // AY_FLAG_DYNAMIC_CLEARED
 		}
@@ -1499,6 +1504,7 @@ void AyionphosGI::process(
 				_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 2, active_baked->light_atlas_tex);
 				_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 3, active_baked->aniso0_atlas_tex);
 				_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 4, active_baked->aniso1_atlas_tex);
+				_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 7, active_baked->bounce_material.is_valid() ? active_baked->bounce_material : active_baked->aniso0_atlas_tex);
 				if (bmode == BAKED_TRACE_FINAL) {
 					_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 5, sky_tex);
 					_add_uniform(uniforms1, RD::UNIFORM_TYPE_SAMPLER, 6, linear_mipmap_sampler);
@@ -1778,6 +1784,7 @@ void AyionphosGI::process(
 					_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 2, active_baked->light_atlas_tex);
 					_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 3, active_baked->aniso0_atlas_tex);
 					_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 4, active_baked->aniso1_atlas_tex);
+					_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 7, active_baked->bounce_material.is_valid() ? active_baked->bounce_material : active_baked->aniso0_atlas_tex);
 					if (bmode == BAKED_TRACE_FINAL) {
 						_add_uniform(uniforms1, RD::UNIFORM_TYPE_TEXTURE, 5, sky_tex);
 						_add_uniform(uniforms1, RD::UNIFORM_TYPE_SAMPLER, 6, linear_mipmap_sampler);

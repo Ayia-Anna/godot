@@ -50,6 +50,12 @@ public:
 	static constexpr uint32_t MAX_DIR_LIGHTS = AyionphosGIWorldLive::MAX_DIR_LIGHTS;
 	static constexpr uint32_t MAX_POS_LIGHTS = AyionphosGIWorldLive::MAX_POS_LIGHTS;
 
+	static constexpr uint32_t MAX_BOUNCE_EMITTERS = 4;
+	struct BounceEmitter {
+		float center_count[4] = {};
+		uint32_t material_bounds[4] = {}; // RGB9E5, packed minimum, packed maximum, padding.
+	};
+
 	struct BakedVolumeUBO {
 		float world_to_volume[16];
 		float volume_to_world[16];
@@ -60,6 +66,7 @@ public:
 		int32_t atlas_bricks[4];
 		float inv_atlas_texels[4];
 		float dyn_ambient_irradiance[4];
+		BounceEmitter emitters[MAX_BOUNCE_EMITTERS];
 	};
 
 	struct BakedLightUBO {
@@ -79,7 +86,7 @@ public:
 		float bounce_feedback;
 		float exposure_normalization;
 		uint32_t has_sky_radiance;
-		uint32_t pad0;
+		uint32_t relight_flags;
 
 		DirectionalLight dir_lights[MAX_DIR_LIGHTS];
 	};
@@ -121,6 +128,15 @@ public:
 		RID volume_ubo;
 		RID indirection_buf;
 		RID dynamic_voxels;
+		RID bounce_material;
+		LocalVector<uint64_t> emissive_rows;
+		LocalVector<uint32_t> emission_words;
+		LocalVector<uint32_t> component;
+		BounceEmitter emitters[MAX_BOUNCE_EMITTERS];
+		bool emission_dirty = false;
+		void rebuild_emitters();
+		void update_emission(uint32_t p_offset, const uint32_t *p_cells, uint32_t p_count);
+		void clear_emission();
 		RID surface_voxels_buf;
 		RID bounce_history_buf; // Persistent per-voxel 6-face indirect history (2 x uvec4 per surface voxel).
 		RID coarse_sdf_tex;
@@ -140,6 +156,8 @@ private:
 	RID direct_light_version;
 	RID direct_light_pipeline;
 
+	bool dynamic_bounce = false;
+	RID dummy_material;
 	RID baked_light_ubo;
 	RID pos_lights_ssbo;
 

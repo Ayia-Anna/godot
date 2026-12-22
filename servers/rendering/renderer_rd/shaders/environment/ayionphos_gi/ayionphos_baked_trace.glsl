@@ -6,8 +6,8 @@
 
 // Tier 2 Semi-Baked Sparse 4x4x4 Brick SDF World Trace (Dispatched via DispatchIndirect).
 // Two clean WebGPU-compliant modes:
-//   - MODE_FINAL (SEMI_BAKED): Traces Tier 2 Brick SDF -> World Radiance Cache -> Sky (8 sampled textures <= 16).
-//   - MODE_HYBRID_PREPASS (HYBRID): Traces Tier 2 Brick SDF only (5 sampled textures <= 16);
+//   - MODE_FINAL (SEMI_BAKED): Traces Tier 2 Brick SDF -> World Radiance Cache -> Sky (9 sampled textures <= 16).
+//   - MODE_HYBRID_PREPASS (HYBRID): Traces Tier 2 Brick SDF only (6 sampled textures <= 16);
 //     hits write Green-sourced crisp radiance & b_hit=true, misses leave b_hit=false for Tier 1 fallback!
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -99,7 +99,7 @@ shared uint s_miss_count;
 shared uint s_miss_base;
 #endif
 
-// Set 1: Tier 2 Sparse Brick Atlases (5 sampled textures) + Sky in MODE_FINAL (total <= 8 / 16!)
+// Set 1: Tier 2 Sparse Brick Atlases (6 sampled textures) + Sky in MODE_FINAL (total <= 9 / 16!)
 layout(set = 1, binding = 0) uniform texture3D baked_coarse_sdf;
 layout(set = 1, binding = 1) uniform texture3D baked_sdf_atlas;
 layout(set = 1, binding = 2) uniform texture3D baked_light_atlas;
@@ -130,7 +130,11 @@ vec3 sample_sky_fallback(vec3 p_dir, float p_mip) {
 
 #include "ayionphos_baked_gradient_inc.glsl"
 
-vec3 sample_baked_aniso_radiance(uint p_bid, vec3 p_grid_pos, ivec3 p_bcell, vec3 p_local_ray_dir) {
+layout(set = 1, binding = 7) uniform texture3D bounce_material;
+
+vec3 sample_dynamic_bounce(vec3 grid_pos, vec3 normal, vec3 uvw, vec3 receiver, ivec2 ray_coord);
+
+vec3 sample_baked_aniso_radiance(uint p_bid, vec3 p_grid_pos, ivec3 p_bcell, vec3 p_local_ray_dir, vec3 p_receiver, ivec2 ray_coord) {
 	vec3 uvw = ay_baked_voxel_to_atlas_uvw(vol, p_bid, p_grid_pos, p_bcell);
 
 	vec3 grad = ay_baked_sdf_gradient(p_grid_pos, 0.75);
@@ -158,6 +162,7 @@ vec3 sample_baked_aniso_radiance(uint p_bid, vec3 p_grid_pos, ivec3 p_bcell, vec
 			vec3 nudge_uvw = ay_baked_voxel_to_atlas_uvw(vol, nudge_bid, nudge_gpos, nudge_bcell);
 			vec4 nl = textureLod(sampler3D(baked_light_atlas, linear_sampler), nudge_uvw, 0.0);
 			if (nl.a > hit_light.a) {
+				uvw = nudge_uvw;
 				hit_light = nl;
 				aniso0 = textureLod(sampler3D(baked_aniso0_atlas, linear_sampler), nudge_uvw, 0.0);
 				aniso1 = textureLod(sampler3D(baked_aniso1_atlas, linear_sampler), nudge_uvw, 0.0).rg;
@@ -174,7 +179,11 @@ vec3 sample_baked_aniso_radiance(uint p_bid, vec3 p_grid_pos, ivec3 p_bcell, vec
 	vec3 pos_w = max(eval_n, vec3(0.0));
 	vec3 neg_w = max(-eval_n, vec3(0.0));
 	float aniso_w = clamp((dot(pos_w, aniso0.rgb) + dot(neg_w, vec3(aniso0.a, aniso1.rg))) * inv_cov, 0.0, 1.0);
-	return (hit_light.rgb * inv_cov) * aniso_w;
+	vec3 result = (hit_light.rgb * inv_cov) * aniso_w;
+	if (vol.emitters[0].center_count.w > 0.0 && ay_frame.bounce_feedback > 0.001 && glen > 1e-4) {
+		result += sample_dynamic_bounce(p_grid_pos, hit_normal, uvw, p_receiver, ray_coord);
+	}
+	return result;
 }
 
 #ifndef MODE_HYBRID_PREPASS
@@ -202,7 +211,7 @@ layout(set = 0, binding = 14, std430) restrict readonly buffer DynamicVoxelBuffe
 
 // Traverse only the occupied bounds and stop at the nearest baked surface.
 // Grid distances stay in volume-local units even for non-cubic volumes.
-bool trace_dynamic(vec3 origin, vec3 dir, vec3 inv_dir, float start, inout float limit, out uint hit_value) {
+bool trace_dynamic(vec3 origin, vec3 dir, vec3 inv_dir, float start, inout float limit, out uint hit_value, out ivec3 hit_cell) {
 	const int dim = 48;
 	vec3 cell_size = (vol.local_max_inv_voxel.xyz - vol.local_min_voxel.xyz) / float(dim);
 	ivec3 low = ay_baked_unpack_xyz10(dynamic_grid.words[0]);
@@ -225,6 +234,7 @@ bool trace_dynamic(vec3 origin, vec3 dir, vec3 inv_dir, float start, inout float
 		uint value = dynamic_grid.words[2 + cell.x + dim * (cell.y + dim * cell.z)];
 		if (value != 0u) {
 			limit = t;
+			hit_cell = cell;
 			hit_value = value;
 			return true;
 		}
@@ -238,6 +248,8 @@ bool trace_dynamic(vec3 origin, vec3 dir, vec3 inv_dir, float start, inout float
 	}
 	return false;
 }
+
+#include "ayionphos_dynamic_bounce_inc.glsl"
 
 vec3 eval_dynamic_hit_radiance(uint p_value, vec3 p_hit_world_pos, vec3 p_ray_dir) {
 	if (!ay_baked_dyn_is_diffuse(p_value)) {
@@ -309,7 +321,8 @@ void main() {
 	uint dynamic_word = 0u;
 	bool has_candidate = false;
 	if ((vol.brick_grid_size.w & 2) != 0) {
-		has_candidate = trace_dynamic(local_origin, local_dir, inv_local_dir, start_t, dynamic_limit, dynamic_word);
+		ivec3 dynamic_cell;
+		has_candidate = trace_dynamic(local_origin, local_dir, inv_local_dir, start_t, dynamic_limit, dynamic_word, dynamic_cell);
 	}
 
 #ifndef MODE_HYBRID_PREPASS
@@ -534,7 +547,7 @@ void main() {
 #endif
 		// In HYBRID mode, commit baked hits immediately and record misses into the inline miss index queue.
 		if (b_hit) {
-			vec3 radiance = sample_baked_aniso_radiance(hit_bid, hit_gpos, hit_bcell, local_dir);
+			vec3 radiance = sample_baked_aniso_radiance(hit_bid, hit_gpos, hit_bcell, local_dir, local_origin, trace_buf_coord);
 			radiance = ay_clamp_firefly(radiance, ay_frame.max_ray_intensity);
 			if (ay_frame.debug_mode == AY_DEBUG_TRACE_SOURCES) {
 				radiance = vec3(0.15, 0.90, 0.25); // Green = Tier 2 Baked Brick Hit!
@@ -611,7 +624,7 @@ void main() {
 	}
 #endif
 	if (b_hit) {
-		radiance = sample_baked_aniso_radiance(hit_bid, hit_gpos, hit_bcell, local_dir);
+		radiance = sample_baked_aniso_radiance(hit_bid, hit_gpos, hit_bcell, local_dir, local_origin, trace_buf_coord);
 		radiance = ay_clamp_firefly(radiance, ay_frame.max_ray_intensity);
 		if (ay_frame.sky_leaking > 0.001) {
 			radiance += sample_sky_fallback(ray_dir, sky_mip) * ay_frame.sky_leaking;

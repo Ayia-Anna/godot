@@ -87,6 +87,7 @@ void main() {
 	// Reproject via previous frame camera matrix:
 	// - prev_uv_jittered matches prev_z_buffer (which was rendered with prev_taa_jitter)
 	// - prev_uv_history removes curr/prev TAA jitter so static pixels stay locked at 0.000px shift
+	bool emitter_settling = (ay_frame.flags & AY_FLAG_EMITTER_SETTLING) != 0u;
 	bool dynamic_cleared = (ay_frame.flags & AY_FLAG_DYNAMIC_CLEARED) != 0u;
 	bool history_valid = (ay_frame.flags & AY_FLAG_RESET_HISTORY) == 0u;
 	bool is_static_uv = false;
@@ -286,6 +287,11 @@ void main() {
 			diff_accum_frames = min(diff_accum_frames, 2.0);
 		}
 		float blend_alpha = 1.0 / (1.0 + diff_accum_frames);
+		// Reduce lag only for pixels with a remaining color error. Preserve history age
+		// and leave camera movement, resets and already-responsive samples alone.
+		if (emitter_settling && is_static_uv) {
+			blend_alpha = max(blend_alpha, smoothstep(0.005, 0.025, length(curr_d_tm - hist_d_tm)) / 12.0);
+		}
 		resolved_diff = ay_reinhard_inverse(mix(hist_d_tm, curr_d_tm, blend_alpha));
 	}
 
@@ -393,6 +399,9 @@ void main() {
 			float isolated = (1.0 - smoothstep(0.03, 0.10, diffuse_delta)) * smoothstep(0.10, 0.30, spec_delta);
 			chosen_hist_tm = mix(chosen_hist_tm, hist_s_surf_tm, isolated);
 			s_alpha = mix(s_alpha, min(0.04, s_alpha), isolated);
+		}
+		if (emitter_settling && is_static_uv) {
+			s_alpha = max(s_alpha, smoothstep(0.005, 0.025, length(curr_s_tm - hist_s_surf_tm)) / 12.0);
 		}
 		resolved_spec = ay_reinhard_inverse(mix(chosen_hist_tm, curr_s_tm, s_alpha));
 	}

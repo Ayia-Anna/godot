@@ -40,7 +40,7 @@ layout(set = 0, binding = 0, std140) uniform AyionphosBakedLightUBO {
 	float bounce_feedback;
 	float exposure_normalization;
 	uint has_sky_radiance;
-	uint pad0;
+	uint relight_flags;
 
 	AyDirectionalLight dir_lights[AY_MAX_DIR_LIGHTS];
 }
@@ -102,6 +102,8 @@ layout(set = 0, binding = 17, std430) restrict buffer BakedBounceHistoryBuf {
 	uvec4 data[];
 }
 bounce_history;
+
+layout(rgba8, set = 0, binding = 18) uniform restrict writeonly image3D dst_bounce_material;
 
 float get_omni_attenuation(float p_dist, float p_inv_range, float p_decay) {
 	float nd = p_dist * p_inv_range;
@@ -309,6 +311,17 @@ void main() {
 	face_albedo[4] = ay_baked_unpack_rgb8(sv.albedo_45_em.x);
 	face_albedo[5] = ay_baked_unpack_rgb8(sv.albedo_45_em.y);
 
+	// Only on the initial full relight. Use a conservative common reflectance for two-sided texels.
+	if ((bdata.relight_flags & 2u) != 0u) {
+		vec3 reflectance = vec3(1.0);
+		for (uint k = 0u; k < 6u; k++) {
+			if ((valid_aniso & (1u << k)) != 0u) {
+				reflectance = min(reflectance, face_albedo[k]);
+			}
+		}
+		imageStore(dst_bounce_material, atlas_xyz, vec4(reflectance, 1.0));
+	}
+
 	const vec3 local_aniso_dir[6] = vec3[](
 			vec3(1.0, 0.0, 0.0),
 			vec3(0.0, 1.0, 0.0),
@@ -443,7 +456,7 @@ void main() {
 				vec3 cur_unexp = current / exposure;
 				float alpha = count == 0u ? 1.0 : confidence / float(min(count + 1u, 4u));
 				float delta = length(ay_reinhard_tonemap(cur_unexp) - ay_reinhard_tonemap(history));
-				if (bdata.pad0 != 0u) {
+				if ((bdata.relight_flags & 1u) != 0u) {
 					float dyn_shock = smoothstep(0.06, 0.22, delta);
 					alpha = max(alpha, confidence * mix(0.25, 0.85, dyn_shock));
 				}

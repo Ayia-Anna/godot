@@ -6,6 +6,12 @@
 #define AY_BAKED_BRICK_STRIDE 5u // 4 interior + 1 shared +X/+Y/+Z border for seamless hardware trilinear
 #define AY_BAKED_INVALID_BRICK 0xFFFFFFFFu
 
+#define AY_MAX_BOUNCE_EMITTERS 4
+struct AyBounceEmitter {
+	vec4 center_count;
+	uvec4 material_bounds;
+};
+
 // std140 UBO matching C++ AyionphosGIWorldBaked::BakedVolumeUBO
 struct AyBakedVolumeData {
 	mat4 world_to_volume; // world pos -> volume local pos (centered at 0, inside [-half_ext, +half_ext])
@@ -17,6 +23,7 @@ struct AyBakedVolumeData {
 	ivec4 atlas_bricks; // xyz = brick atlas count along X/Y/Z, w = total allocated bricks
 	vec4 inv_atlas_texels; // xyz = 1.0 / (atlas_bricks * 5), w = inv_coarse_max_dist
 	vec4 dyn_ambient_irradiance; // rgb = fallback diffuse irradiance for non-emissive dynamic hits, w = unused
+	AyBounceEmitter emitters[AY_MAX_BOUNCE_EMITTERS];
 };
 
 #define AY_BAKED_DYN_DIFFUSE_EXP 31u

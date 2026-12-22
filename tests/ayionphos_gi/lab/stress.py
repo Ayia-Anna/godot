@@ -7,7 +7,8 @@ from checks import load_run, write_report
 from guard import drift_curve, transition_error
 
 SEQUENCES = dict(motion=420, remove=96, toggle=192, scale=192, flags=240, churn=128,
-                 wall4=128, wall8=128, wall16=128, mirror=192, matte=192, boundary=128)
+                 wall4=128, wall8=128, wall16=128, mirror=192, matte=192, boundary=128,
+                 multi2=240, multi3=240, multi4=240)
 
 
 def origins(lines):
@@ -21,7 +22,7 @@ def origins(lines):
 
 
 def evaluate(folder, baseline=None, diag=False):
-    lines, _, result = load_run(folder, baseline, list(SEQUENCES))
+    lines, ref, result = load_run(folder, baseline, list(SEQUENCES))
     if [s for s in lines if s.startswith("SEQ ")] != [f"SEQ {k} {v}" for k,v in SEQUENCES.items()]:
         raise ValueError("Incomplete or reordered stress run")
     fail = result["failures"]
@@ -39,6 +40,20 @@ def evaluate(folder, baseline=None, diag=False):
                 row["trajectory_error"] = transition_error(a,old[name])
             if row["trajectory_error"] > (12 if name in ("boundary","scale","toggle") else 6):
                 fail.append(name+" local RGB trajectory changed")
+        if name.startswith("multi"):
+            # Exclude the stop transition from the travel and stationary pulse maxima.
+            def pulse(series):
+                d = np.diff(series, axis=0)
+                return float(np.where(d[1:] * d[:-1] < 0, np.minimum(np.abs(d[1:]), np.abs(d[:-1])), 0).max())
+
+            row.update(drift=drift_curve(a[-80:]), travel_pulse=pulse(a[:120]), stopped_pulse=pulse(a[120:]),
+                       stop_jump=np.abs(np.diff(a[120:137], axis=0)).max())
+            if row["drift"] > 4:
+                fail.append(name+" unstable after stopping")
+            if baseline:
+                for key in ("drift", "travel_pulse", "stopped_pulse", "stop_jump"):
+                    if row[key] > ref["cases"][name][key] + 0.5:
+                        fail.append(name+" "+key)
         if name.startswith("wall"):
             delta = a[-16:].mean(0)-a[32:48].mean(0)
             red = delta[...,0]-delta[...,1]

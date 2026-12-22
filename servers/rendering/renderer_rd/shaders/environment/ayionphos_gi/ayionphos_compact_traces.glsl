@@ -6,7 +6,7 @@
 
 #include "ayionphos_common_inc.glsl"
 
-// Compacted unhit ray entry (32 bytes, 16-byte aligned, coalesced sequential reads in World Trace).
+// Compacted unhit ray entry (48 bytes, 16-byte aligned, coalesced sequential reads in World Trace).
 struct AyCompactedRay {
 	vec4 origin_dist; // xyz = probe_world_pos, w = last_visible_dist
 	vec4 dir_packed; // xyz = ray_dir, w = uintBitsToFloat((trace_x & 0xFFFF) | ((trace_y & 0xFFFF) << 16))

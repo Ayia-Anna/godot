@@ -30,7 +30,9 @@
 
 #include "ayionphos_gi_world_baked.h"
 
+#include "core/config/project_settings.h"
 #include "core/io/marshalls.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
@@ -71,6 +73,7 @@ static _FORCE_INLINE_ void _wb_add_uniform(LocalVector<RD::Uniform> &r_uniforms,
 void AyionphosGIWorldBaked::BakedVolume::free_gpu_data() {
 	_wb_free_rid(volume_ubo);
 	_wb_free_rid(indirection_buf);
+	clear_emission();
 	_wb_free_rid(dynamic_voxels);
 	_wb_free_rid(surface_voxels_buf);
 	_wb_free_rid(bounce_history_buf);
@@ -109,6 +112,129 @@ void AyionphosGIWorldBaked::BakedVolume::refresh_dynamic_bounds() {
 
 void AyionphosGIWorldBaked::init(bool p_use_octmap_array) {
 	use_octmap_array = p_use_octmap_array;
+	dynamic_bounce = GLOBAL_GET("rendering/global_illumination/ayionphos_gi/dynamic_bounce");
+#ifdef DEBUG_ENABLED
+	// Allow paired GI Lab captures without editing project settings between runs.
+	dynamic_bounce = dynamic_bounce || OS::get_singleton()->get_environment("AY_GI_TEST_DYNAMIC_BOUNCE") == "1";
+#endif
+}
+
+static RID _create_bounce_material(Vector3i p_size) {
+	RD::TextureFormat tf;
+	tf.texture_type = RD::TEXTURE_TYPE_3D;
+	tf.width = p_size.x;
+	tf.height = p_size.y;
+	tf.depth = p_size.z;
+	tf.format = RD::DATA_FORMAT_R8G8B8A8_UNORM;
+	tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+	RID tex = RD::get_singleton()->texture_create(tf, RD::TextureView());
+	if (tex.is_valid()) {
+		RD::get_singleton()->texture_clear(tex, Color(0, 0, 0, 0), 0, 1, 0, 1);
+	}
+	return tex;
+}
+
+void AyionphosGIWorldBaked::BakedVolume::clear_emission() {
+	_wb_free_rid(bounce_material);
+	emissive_rows.clear();
+	emission_words.reset();
+	component.reset();
+	emission_dirty = false;
+	for (BounceEmitter &emitter : emitters) {
+		emitter = {};
+	}
+}
+
+void AyionphosGIWorldBaked::BakedVolume::update_emission(uint32_t p_offset, const uint32_t *p_cells, uint32_t p_count) {
+	for (uint32_t i = 0; i < p_count; i++) {
+		const uint32_t word = (p_cells[i] >> 27) == 31 ? 0 : p_cells[i];
+		if (emission_words.is_empty()) {
+			if (word == 0) {
+				continue;
+			}
+			emission_words.resize_initialized(48 * 48 * 48);
+			emissive_rows.resize_initialized(48 * 48);
+		}
+		const uint32_t index = p_offset + i;
+		if (word != emission_words[index]) {
+			emission_dirty = true;
+			if (!word || !emission_words[index]) {
+				emissive_rows[index / 48] ^= uint64_t(1) << (index % 48);
+			}
+			emission_words[index] = word;
+		}
+	}
+}
+
+// Rebuild once after all patch ranges. Use the merged grid so overlaps, removals and
+// reversed submission order see the same cells as the shader's first-hit DDA.
+void AyionphosGIWorldBaked::BakedVolume::rebuild_emitters() {
+	if (!emission_dirty) {
+		return;
+	}
+	emission_dirty = false;
+	for (BounceEmitter &emitter : emitters) {
+		emitter = {};
+	}
+	uint64_t remaining[48 * 48];
+	memcpy(remaining, emissive_rows.ptr(), sizeof(remaining));
+	for (uint32_t row = 0; row < 48 * 48; row++) {
+		while (remaining[row]) {
+			uint32_t x = 0;
+			while ((remaining[row] & (uint64_t(1) << x)) == 0) {
+				x++;
+			}
+			const uint32_t first = row * 48 + x;
+			const uint32_t word = emission_words[first];
+			component.clear();
+			auto visit = [&](uint32_t p_cell) {
+				const uint64_t bit = uint64_t(1) << (p_cell % 48);
+				uint64_t &bits = remaining[p_cell / 48];
+				if ((bits & bit) && emission_words[p_cell] == word) {
+					bits &= ~bit;
+					component.push_back(p_cell);
+				}
+			};
+			visit(first);
+			Vector3i sum;
+			Vector3i low(48, 48, 48);
+			Vector3i high;
+			for (uint32_t j = 0; j < component.size(); j++) {
+				const uint32_t cell = component[j];
+				const Vector3i pos(cell % 48, (cell / 48) % 48, cell / (48 * 48));
+				sum += pos;
+				low = low.min(pos);
+				high = high.max(pos);
+				for (uint32_t axis = 0, stride = 1; axis < 3; axis++, stride *= 48) {
+					if (pos[axis] > 0) {
+						visit(cell - stride);
+					}
+					if (pos[axis] < 47) {
+						visit(cell + stride);
+					}
+				}
+			}
+			// Bounded, deterministic selection. Equal areas retain grid order.
+			uint32_t slot = 0;
+			while (slot < MAX_BOUNCE_EMITTERS && emitters[slot].center_count[3] >= float(component.size())) {
+				slot++;
+			}
+			if (slot == MAX_BOUNCE_EMITTERS) {
+				continue;
+			}
+			for (uint32_t j = MAX_BOUNCE_EMITTERS - 1; j > slot; j--) {
+				emitters[j] = emitters[j - 1];
+			}
+			BounceEmitter &out = emitters[slot];
+			for (int axis = 0; axis < 3; axis++) {
+				out.center_count[axis] = float(sum[axis]) / float(component.size()) + 0.5f;
+			}
+			out.center_count[3] = float(component.size());
+			out.material_bounds[0] = word;
+			out.material_bounds[1] = low.x | (low.y << 10) | (low.z << 20);
+			out.material_bounds[2] = high.x | (high.y << 10) | (high.z << 20);
+		}
+	}
 }
 
 void AyionphosGIWorldBaked::_ensure_initialized() {
@@ -124,6 +250,7 @@ void AyionphosGIWorldBaked::_ensure_initialized() {
 	direct_light_version = direct_light_shader.version_create();
 	direct_light_pipeline = RD::get_singleton()->compute_pipeline_create(direct_light_shader.version_get_shader(direct_light_version, 0));
 
+	dummy_material = _create_bounce_material(Vector3i(1, 1, 1));
 	baked_light_ubo = RD::get_singleton()->uniform_buffer_create(sizeof(BakedLightUBO));
 	pos_lights_ssbo = RD::get_singleton()->storage_buffer_create(MAX_POS_LIGHTS * sizeof(AyionphosGIWorldLive::PositionalLightGPU));
 }
@@ -143,6 +270,7 @@ void AyionphosGIWorldBaked::free() {
 	}
 	initialized = false;
 
+	_wb_free_rid(dummy_material);
 	_wb_free_rid(baked_light_ubo);
 	_wb_free_rid(pos_lights_ssbo);
 	direct_light_shader.version_free(direct_light_version);
@@ -355,6 +483,7 @@ void AyionphosGIWorldBaked::volume_set_dynamic_voxels(RID p_volume, const Packed
 #ifdef DEBUG_ENABLED
 		dynamic_upload_stats.last_upload_bytes = 0;
 #endif
+		vol->clear_emission();
 		_wb_free_rid(vol->dynamic_voxels);
 		return;
 	}
@@ -365,6 +494,9 @@ void AyionphosGIWorldBaked::volume_set_dynamic_voxels(RID p_volume, const Packed
 	RD *rd = RD::get_singleton();
 	if (uint32_t(p_voxels.size()) == FULL_BYTES) {
 		const uint32_t *words = reinterpret_cast<const uint32_t *>(p_voxels.ptr());
+		if (dynamic_bounce) {
+			vol->update_emission(0, words + 2, DYN_TOTAL_CELLS);
+		}
 		if (vol->dynamic_voxels.is_null()) {
 			vol->dynamic_voxels = rd->storage_buffer_create(FULL_BYTES, p_voxels);
 		} else {
@@ -400,7 +532,10 @@ void AyionphosGIWorldBaked::volume_set_dynamic_voxels(RID p_volume, const Packed
 		ERR_FAIL_COND(cursor + 2u > total_words);
 		uint32_t cell_offset = words[cursor++];
 		uint32_t cell_count = words[cursor++];
-		ERR_FAIL_COND(cell_count == 0u || cell_offset + cell_count > DYN_TOTAL_CELLS || cursor + cell_count > total_words);
+		ERR_FAIL_COND(cell_count == 0u || cell_offset >= DYN_TOTAL_CELLS || cell_count > DYN_TOTAL_CELLS - cell_offset || cell_count > total_words - cursor);
+		if (dynamic_bounce) {
+			vol->update_emission(cell_offset, words + cursor, cell_count);
+		}
 		uint32_t byte_offset = (2u + cell_offset) * sizeof(uint32_t);
 		uint32_t byte_size = cell_count * sizeof(uint32_t);
 		rd->buffer_update(vol->dynamic_voxels, byte_offset, byte_size, &words[cursor]);
@@ -495,6 +630,9 @@ void AyionphosGIWorldBaked::_fill_volume_ubo(const BakedVolume &p_vol, BakedVolu
 	r_ubo.dyn_ambient_irradiance[1] = 0.0f;
 	r_ubo.dyn_ambient_irradiance[2] = 0.0f;
 	r_ubo.dyn_ambient_irradiance[3] = 0.0f;
+	if (p_vol.bounce_material.is_valid()) {
+		memcpy(r_ubo.emitters, p_vol.emitters, sizeof(r_ubo.emitters));
+	}
 }
 
 void AyionphosGIWorldBaked::update_direct_light(
@@ -525,6 +663,13 @@ void AyionphosGIWorldBaked::update_direct_light(
 	bool physical_units = RendererSceneRenderRD::get_singleton()->is_using_physical_light_units();
 
 	BakedLightUBO ubo = {};
+	// Allocate only for emitters. Material is immutable until the next bake.
+	p_vol->rebuild_emitters();
+	const bool init_material = p_vol->emitters[0].center_count[3] > 0.0f && p_vol->bounce_material.is_null() && p_bounce_feedback > 0.001f;
+	if (init_material) {
+		p_vol->bounce_material = _create_bounce_material(p_vol->atlas_bricks * int(BRICK_STRIDE));
+		p_vol->lights_dirty = true;
+	}
 	_fill_volume_ubo(*p_vol, ubo.vol);
 
 	ubo.sky_color_energy[0] = p_fallback_sky_color.r;
@@ -679,7 +824,7 @@ void AyionphosGIWorldBaked::update_direct_light(
 	}
 
 	const bool dyn_changed = p_vol->dyn_dirty_frames_left > 0u;
-	ubo.pad0 = dyn_changed ? 1u : 0u;
+	ubo.relight_flags = (dyn_changed ? 1u : 0u) | (init_material && p_vol->bounce_material.is_valid() ? 2u : 0u);
 
 	if (p_vol->lights_dirty || p_frame_index < 8u || p_vol->steady_frames < 4u || p_vol->dyn_full_relight_left > 0u) {
 		ubo.process_offset = 0;
@@ -723,6 +868,7 @@ void AyionphosGIWorldBaked::update_direct_light(
 		_wb_add_uniform(u, RD::UNIFORM_TYPE_IMAGE, 15, p_vol->aniso0_atlas_tex);
 		_wb_add_uniform(u, RD::UNIFORM_TYPE_IMAGE, 16, p_vol->aniso1_atlas_tex);
 		_wb_add_uniform(u, RD::UNIFORM_TYPE_STORAGE_BUFFER, 17, p_vol->bounce_history_buf);
+		_wb_add_uniform(u, RD::UNIFORM_TYPE_IMAGE, 18, p_vol->bounce_material.is_valid() ? p_vol->bounce_material : dummy_material);
 
 		RD::ComputeListID cl = RD::get_singleton()->compute_list_begin();
 		RD::get_singleton()->compute_list_bind_compute_pipeline(cl, direct_light_pipeline);

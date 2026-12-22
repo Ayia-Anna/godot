@@ -3757,6 +3757,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/global_illumination/voxel_gi/quality", PROPERTY_HINT_ENUM, "Low (4 Cones - Fast),High (6 Cones - Slow)"), 0);
 
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/global_illumination/ayionphos_gi/quality", PROPERTY_HINT_ENUM, "Web Low (Fastest),Web Medium (Balanced),High (Desktop),Epic (Ultra)"), 1);
+	GLOBAL_DEF_RST("rendering/global_illumination/ayionphos_gi/dynamic_bounce", false);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/global_illumination/ayionphos_gi/debug_mode", PROPERTY_HINT_ENUM, "None,Diffuse Indirect,Specular Indirect,Short-Range Bent Normal,Screen Probes,Trace Sources"), 0);
 
 	GLOBAL_DEF_RST("rendering/shading/overrides/force_vertex_shading", false);

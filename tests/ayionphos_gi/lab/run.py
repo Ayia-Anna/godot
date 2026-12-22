@@ -1,5 +1,6 @@
 from pathlib import Path
 import argparse
+import os
 import html
 import json
 import subprocess
@@ -327,7 +328,7 @@ def main():
     binary=a.engine.resolve()
     if binary.name.endswith(".console.exe"):
         binary=binary.with_name(binary.name.replace(".console.exe",".exe"))
-    manifest=dict(size=a.size,engine=str(binary),binary_sha256=fingerprint(binary),files=files,diag=a.diag,
+    manifest=dict(test_dynamic_bounce=os.environ.get("AY_GI_TEST_DYNAMIC_BOUNCE", "0"), size=a.size,engine=str(binary),binary_sha256=fingerprint(binary),files=files,diag=a.diag,
                   baseline=str(a.baseline or ""),anchor=str(a.anchor or ""))
     (a.out/"manifest.json").write_text(json.dumps(manifest,indent=2),encoding="utf8")
     groups=selected_groups(a.suite)

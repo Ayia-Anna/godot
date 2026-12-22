@@ -26,6 +26,8 @@ func run():
 	b.position.x += 0.32
 	var start = a.transform
 	for name in args.slice(1):
+		b.position.x = start.origin.x + 0.32
+		b.material_override.emission = Color.BLUE
 		a.transform = start
 		a.visible = true
 		a.material_override.emission = Color.RED
@@ -45,6 +47,19 @@ func run():
 			"blue", "remaining": meshes.append(b)
 			"ab": meshes.assign([a,b])
 			"ba": meshes.assign([b,a])
+			"right", "split", "reversed", "same", "right_after", "swapped":
+				b.position.x = -start.origin.x
+				if name == "same":
+					b.material_override.emission = Color.RED
+				if name == "swapped":
+					a.material_override.emission = Color.BLUE
+					b.material_override.emission = Color.RED
+				if name in ["right", "right_after"]:
+					meshes.append(b)
+				elif name == "reversed":
+					meshes.assign([b,a])
+				else:
+					meshes.assign([a,b])
 		volume.inject_dynamic_meshes(meshes)
 		for i in 112:
 			await RenderingServer.frame_post_draw

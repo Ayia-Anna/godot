@@ -202,7 +202,7 @@ def history(folder, baseline=None, keep=False):
             (folder/(name+".rgb")).unlink()
     return errors
 
-STATES = "empty red green blue ab ba remaining scaled outside red2 hidden cleared".split()
+STATES = "empty red green blue ab ba remaining scaled outside red2 hidden cleared right split reversed same swapped right_after empty_after".split()
 DYNAMIC = "wall_empty_rc behind_wall_rc after_handoff_before_wall_rc before_handoff_rc wall_empty_norc behind_wall_norc before_wall_norc nowall_empty_rc nowall_far_rc nowall_near_rc nowall_empty_norc nowall_far_norc multi_a_clean multi_b_clean multi_a_injected multi_b_isolated multi_a_after_b_free multi_a_after_churn".split()
 
 
@@ -223,11 +223,17 @@ def lifecycle(folder, baseline=None):
                    both_red=gain("ab",0), both_blue=gain("ab",2), scale=gain("scaled",0),
                    order=diff("ab","ba"), remaining=diff("remaining","blue"),
                    outside=diff("empty","outside"), hidden=diff("empty","hidden"),
-                   cleared=diff("empty","cleared"), repeat=diff("red","red2"))
+                   cleared=diff("empty","cleared"), repeat=diff("red","red2"),
+                   split_order=diff("split", "reversed"), split_remaining=diff("right", "right_after"),
+                   split_clear=diff("empty", "empty_after"))
     errors=report["failures"]
     report["cases"]["transitions"]=metrics
+    for name, channels in (("split", (0, 2)), ("swapped", (2, 0)), ("same", (0, 0))):
+        for side, region in enumerate(np.array_split(image(name) - image("empty"), 2, axis=1)):
+            signal = float((region[..., channels[side]] - region[..., 1]).mean())
+            metrics[f"{name}_{side}"] = signal
     for key,v in metrics.items():
-        if key in ("red","green","blue","both_red","both_blue","scale"):
+        if key in ("red","green","blue","both_red","both_blue","scale") or key.endswith(("_0", "_1")):
             if v<.12:
                 errors.append(key+" missing color")
         elif v>1:
