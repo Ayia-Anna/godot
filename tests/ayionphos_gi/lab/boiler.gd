@@ -66,6 +66,11 @@ void fragment() {
 			if not vol.data:
 				quit(2)
 				return
+			# Export only the unmodified rebake for review, never overwrite the fixture here.
+			if state == "original" and OS.get_environment("AY_GI_EXPORT_BOILER") == "1":
+				if ResourceSaver.save(vol.data, out.path_join("rebaked.res"), ResourceSaver.FLAG_COMPRESS) != OK:
+					quit(2)
+					return
 			if state == "dielectric":
 				reference = vol.data._get_data()
 			if state == "metal":
@@ -74,6 +79,14 @@ void fragment() {
 			await RenderingServer.frame_post_draw
 		root.get_texture().get_image().save_png(out.path_join(state + ".png"))
 		print("METAL ", state)
+		if state == "dielectric":
+			# Same baked volume and visible materials, only the cache is disabled.
+			env.ayionphos_gi_use_radiance_cache = false
+			for i in 120:
+				await RenderingServer.frame_post_draw
+			root.get_texture().get_image().save_png(out.path_join("dielectric_norc.png"))
+			print("CONTROL dielectric_norc")
+			env.ayionphos_gi_use_radiance_cache = rc
 		if state == "original":
 			for angle in [1, -1]:
 				cam.transform = home

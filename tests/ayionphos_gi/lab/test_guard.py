@@ -7,12 +7,41 @@ from unittest.mock import patch
 
 import numpy as np
 
+import boiler
 import run
 from guard import hotspots, injected_checks, largest_blob, window_peak, repeat_failures
 from stress import origins
 
 
 class GuardTests(unittest.TestCase):
+    def test_boiler_cache_controls(self):
+        shots = "base roll reverse repeat black nogloss nogloss_roll norc norc_roll repeat_end"
+        states = "saved original black_bake dielectric metal"
+        lines = (["SHOT " + k for k in shots.split()] + ["METAL " + k for k in states.split()]
+                 + ["CONTROL dielectric_norc", "IDENTICAL_METAL false"])
+
+        def check(**changes):
+            values = dict(norc=17, dielectric=74, dielectric_norc=17)
+            values.update(changes)
+
+            def sample(folder, name, angle):
+                return np.full((175, 36), values.get(name, 19), dtype=float)
+
+            report = dict(cases={}, failures=[])
+            with patch.object(boiler, "load_run", return_value=(lines, {}, report)), \
+                    patch.object(boiler, "patch", sample), patch.object(boiler, "write_report"):
+                boiler.evaluate(None, None)
+            return report["failures"]
+
+        self.assertEqual(check(), [])  # A dark metal wall can have a small RC gain.
+        self.assertEqual(check(dielectric_norc=74), ["lost cached illumination on dielectric"])
+        self.assertEqual(check(metal=74), ["metal reflects like a diffuse surface"])
+        self.assertEqual(check(saved=56), ["saved wall differs from fresh bake"])
+        self.assertIn("missing diffuse control", check(dielectric=19))
+        lines.remove("CONTROL dielectric_norc")
+        with self.assertRaisesRegex(ValueError, "Incomplete dielectric"):
+            check()
+
     def test_faults(self):
         sample = np.random.default_rng(7).integers(32,200,(108,192,3),dtype=np.uint8)
         checks = injected_checks(sample)

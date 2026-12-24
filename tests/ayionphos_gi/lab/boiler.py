@@ -35,13 +35,26 @@ def evaluate(folder, baseline):
                 report["failures"].append(name + " wall patch shifted")
             if ref and peak > ref["cases"]["transitions"][name]["peak"] + 1:
                 report["failures"].append(name + " drift increased")
-    if rows["base"]["mean"] - rows["norc"]["mean"] < 5:
-        report["failures"].append("lost cached illumination")
+    rows["base"]["cache_gain"] = rows["base"]["mean"] - rows["norc"]["mean"]
     states = ["saved", "original", "black_bake", "dielectric", "metal"]
     if [s[6:] for s in lines if s.startswith("METAL ")] != states:
         raise ValueError("Incomplete boiler rebakes")
     for name in states:
         rows[name] = dict(mean=float(patch(folder, name, 0).mean()))
+    if lines.count("CONTROL dielectric_norc") != 1:
+        raise ValueError("Incomplete dielectric cache control")
+    rows["dielectric_norc"] = dict(mean=float(patch(folder, "dielectric_norc", 0).mean()))
+    # The metal shell has little diffuse return. Require the original cache
+    # contrast on a known diffuse reflector instead, with identical visible geometry.
+    cache_gain = rows["dielectric"]["mean"] - rows["dielectric_norc"]["mean"]
+    rows["dielectric"]["cache_gain"] = cache_gain
+    if cache_gain < 5:
+        report["failures"].append("lost cached illumination on dielectric")
+    # Independently catch stale or missing illumination in the shipped fixture.
+    change = patch(folder, "saved", 0) - patch(folder, "original", 0)
+    rows["saved"]["rebake_peak"] = float(np.abs(change.reshape(7, 25, 36).mean((1, 2))).max())
+    if rows["saved"]["rebake_peak"] > 4:
+        report["failures"].append("saved wall differs from fresh bake")
     for angle in (1, -1):
         name = f"fresh{angle}"
         change = patch(folder, name, angle) - patch(folder, "original", 0)
