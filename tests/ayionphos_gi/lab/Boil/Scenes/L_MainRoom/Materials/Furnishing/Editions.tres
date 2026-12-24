@@ -1,0 +1,11 @@
+[gd_resource type="StandardMaterial3D" format=3]
+
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Furnishing/Editions.png" id="1"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Furnishing/Tooling.png" id="2"]
+
+[resource]
+albedo_texture = ExtResource("1")
+metallic = 0.62
+metallic_texture = ExtResource("2")
+roughness = 0.54
+texture_filter = 5

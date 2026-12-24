@@ -1,0 +1,6 @@
+[gd_resource type="StandardMaterial3D" format=3]
+
+[resource]
+resource_name = "M_WB_CityNear"
+albedo_color = Color(0.3, 0.29, 0.28, 1)
+roughness = 0.9

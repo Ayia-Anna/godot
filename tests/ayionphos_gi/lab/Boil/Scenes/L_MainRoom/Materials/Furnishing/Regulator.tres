@@ -1,0 +1,45 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://Boil/Shaders/Scene/scene.gdshader" id="1"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Finishes/ShellacBase.png" id="2"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Finishes/ShellacSurface.png" id="3"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Architecture/WornOak.png" id="detail_main_tex"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Furnishing/JoinFinish.png" id="patina_tex"]
+
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Furnishing/MillworkTrim.png" id="mill"]
+
+[resource]
+render_priority = 0
+shader = ExtResource("1")
+shader_feature_values = {
+"CULL_MODE": "ALL",
+"DETAIL_ENABLE": "ON",
+"DETAIL_MASK_TYPE": "VERTEX_A",
+"DETAIL_UV_CHANNEL": "UV1",
+"PATINA_ENABLE": "ON"
+}
+shader_parameter/flip_back_normal = true
+shader_parameter/tiling_offset = Vector4(1, 1, 0, 0)
+shader_parameter/main_tex = ExtResource("2")
+shader_parameter/color = Color(0.385, 0.239, 0.177, 1)
+shader_parameter/alpha_intensity = 1.0
+shader_parameter/geometry_finish = 1.12
+shader_parameter/vertex_tint = 1.0
+shader_parameter/material_tex = ExtResource("3")
+shader_parameter/normal_intensity = 0.27
+shader_parameter/roughness_intensity = 1.21
+shader_parameter/metallic_intensity = 0.0
+shader_parameter/patina_tex = ExtResource("patina_tex")
+shader_parameter/patina_strength = 1.0
+shader_parameter/curvature_intensity = 1.0
+shader_parameter/ao_intensity = 1.0
+shader_parameter/emission_color = Color(0, 0, 0, 1)
+shader_parameter/emission_intensity = 1.0
+shader_parameter/detail_tiling_offset = Vector4(1, 1, 0, 0)
+shader_parameter/detail_main_tex = ExtResource("detail_main_tex")
+shader_parameter/detail_material_tex = ExtResource("3")
+shader_parameter/detail_normal_intensity = 0.15
+shader_parameter/detail_roughness_intensity = 1.2
+shader_parameter/detail_metallic_intensity = 1.0
+shader_parameter/ageing_mode = 3
+shader_parameter/millwork_trim = ExtResource("mill")

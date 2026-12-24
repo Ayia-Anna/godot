@@ -1,0 +1,23 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://Boil/Shaders/Scene/scene.gdshader" id="1"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Finishes/CopperBase.png" id="2"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Finishes/CopperSurface.png" id="3"]
+
+[resource]
+render_priority = 0
+shader = ExtResource("1")
+shader_parameter/tiling_offset = Vector4(1, 1, 0, 0)
+shader_parameter/main_tex = ExtResource("2")
+shader_parameter/color = Color(1.07738, 0.70238, 0.54762, 1)
+shader_parameter/alpha_intensity = 1.0
+shader_parameter/geometry_finish = 0.0
+shader_parameter/vertex_tint = 1.0
+shader_parameter/material_tex = ExtResource("3")
+shader_parameter/normal_intensity = 0.4
+shader_parameter/roughness_intensity = 1.1
+shader_parameter/metallic_intensity = 1.0
+shader_parameter/curvature_intensity = 1.0
+shader_parameter/ao_intensity = 1.0
+shader_parameter/emission_color = Color(0, 0, 0, 1)
+shader_parameter/emission_intensity = 1.0

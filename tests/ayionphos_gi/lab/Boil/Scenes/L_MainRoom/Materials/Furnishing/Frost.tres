@@ -1,0 +1,12 @@
+[gd_resource type="ShaderMaterial" format=3]
+[ext_resource type="Shader" path="res://Boil/Shaders/Scene/lab_optics.gdshader" id="s"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/WindowLight.png" id="w"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/LabMatcap.res" id="cap"]
+[resource]
+render_priority = 1
+shader = ExtResource("s")
+shader_parameter/window_mask = ExtResource("w")
+shader_parameter/dye = Vector3(0.87, 0.81, 0.68)
+shader_parameter/density = 1.1
+shader_parameter/frost = 0.28
+shader_parameter/frost_cap = ExtResource("cap")

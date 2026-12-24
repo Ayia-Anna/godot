@@ -469,7 +469,7 @@ struct BakedMatSample {
 	}
 };
 
-static Vector<Color> _extract_mat_tex(const Ref<Texture2D> &p_tex) {
+static Vector<Color> _extract_mat_tex(const Ref<Texture2D> &p_tex, bool p_srgb = true) {
 	Vector<Color> out;
 	if (p_tex.is_null()) {
 		return out;
@@ -487,7 +487,8 @@ static Vector<Color> _extract_mat_tex(const Ref<Texture2D> &p_tex) {
 	out.resize(BakedMatSample::TEX_DIM * BakedMatSample::TEX_DIM);
 	for (int y = 0; y < BakedMatSample::TEX_DIM; y++) {
 		for (int x = 0; x < BakedMatSample::TEX_DIM; x++) {
-			out.write[y * BakedMatSample::TEX_DIM + x] = copy->get_pixel(x, y).srgb_to_linear();
+			const Color pixel = copy->get_pixel(x, y);
+			out.write[y * BakedMatSample::TEX_DIM + x] = p_srgb ? pixel.srgb_to_linear() : pixel;
 		}
 	}
 	return out;
@@ -502,6 +503,28 @@ static BakedMatSample _extract_material(const Ref<Material> &p_mat) {
 		Ref<Texture2D> atex = bm->get_texture(BaseMaterial3D::TEXTURE_ALBEDO);
 		if (atex.is_valid()) {
 			s.albedo_tex = _extract_mat_tex(atex);
+		}
+		// The six baked faces store diffuse reflectance. Metallic maps are
+		// linear data. ORM uses blue directly, Standard scales its chosen channel.
+		const bool orm = Object::cast_to<ORMMaterial3D>(bm.ptr()) != nullptr;
+		const float metallic = orm ? 1.0f : bm->get_metallic();
+		if (metallic > 0.0f) {
+			const Ref<Texture2D> texture = bm->get_texture(orm ? BaseMaterial3D::TEXTURE_ORM : BaseMaterial3D::TEXTURE_METALLIC);
+			const Vector<Color> map = _extract_mat_tex(texture, false);
+			if (!map.is_empty()) {
+				const BaseMaterial3D::TextureChannel channel = orm ? BaseMaterial3D::TEXTURE_CHANNEL_BLUE : bm->get_metallic_texture_channel();
+				if (s.albedo_tex.is_empty()) {
+					s.albedo_tex.resize(map.size());
+					s.albedo_tex.fill(Color(1, 1, 1));
+				}
+				for (int i = 0; i < map.size(); i++) {
+					const Color &pixel = map[i];
+					const float mask = channel == BaseMaterial3D::TEXTURE_CHANNEL_GRAYSCALE ? (pixel.r + pixel.g + pixel.b) / 3.0f : pixel[channel];
+					s.albedo_tex.write[i] *= 1.0f - metallic * mask;
+				}
+			} else if (!orm) {
+				s.albedo_color *= 1.0f - metallic;
+			}
 		}
 		if (bm->get_feature(BaseMaterial3D::FEATURE_EMISSION)) {
 			float e_energy = bm->get_emission_energy_multiplier();
@@ -539,6 +562,7 @@ struct ShaderBakeAtlas {
 	Ref<ArrayMesh> mesh;
 	Size2i size;
 	Ref<Image> albedo;
+	Ref<Image> orm;
 	Ref<Image> emission;
 	int first = 0;
 	int end = 0;
@@ -610,8 +634,9 @@ struct ShaderBakeAtlas {
 			return false;
 		}
 		albedo = images[0];
+		orm = images[2];
 		emission = images[3];
-		return albedo.is_valid() && emission.is_valid() && albedo->get_size() == size && emission->get_size() == size;
+		return orm.is_valid() && orm->get_size() == size && albedo.is_valid() && emission.is_valid() && albedo->get_size() == size && emission->get_size() == size;
 #else
 		return false;
 #endif
@@ -626,6 +651,14 @@ struct ShaderBakeAtlas {
 		r_albedo = albedo->get_pixelv(pixel);
 		if (r_albedo.a < 0.5f) {
 			return false;
+		}
+		// Only synchronous static captures include ORM. Test coverage before
+		// weighting RGB, so opaque metals still occlude and can emit.
+		if (orm.is_valid()) {
+			const float diffuse = 1.0f - orm->get_pixelv(pixel).b;
+			r_albedo.r *= diffuse;
+			r_albedo.g *= diffuse;
+			r_albedo.b *= diffuse;
 		}
 		r_emission = emission->get_pixelv(pixel);
 		return true;

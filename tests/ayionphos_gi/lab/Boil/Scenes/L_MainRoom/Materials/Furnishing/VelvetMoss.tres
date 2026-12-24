@@ -1,0 +1,31 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Furnishing/MossTips.png" id="f"]
+[ext_resource type="Shader" path="res://Boil/Shaders/Scene/bryophyte.gdshader" id="s"]
+
+[sub_resource type="ShaderMaterial" id="m3"]
+render_priority = 0
+shader = ExtResource("s")
+shader_parameter/shell = 3.0
+shader_parameter/fibres = ExtResource("f")
+
+[sub_resource type="ShaderMaterial" id="m2"]
+render_priority = 0
+next_pass = SubResource("m3")
+shader = ExtResource("s")
+shader_parameter/shell = 2.0
+shader_parameter/fibres = ExtResource("f")
+
+[sub_resource type="ShaderMaterial" id="m1"]
+render_priority = 0
+next_pass = SubResource("m2")
+shader = ExtResource("s")
+shader_parameter/shell = 1.0
+shader_parameter/fibres = ExtResource("f")
+
+[resource]
+render_priority = 0
+next_pass = SubResource("m1")
+shader = ExtResource("s")
+shader_parameter/shell = 0.0
+shader_parameter/fibres = ExtResource("f")

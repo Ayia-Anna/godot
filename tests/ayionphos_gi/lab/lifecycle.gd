@@ -55,8 +55,10 @@ func check_shader_bake() -> bool:
 	custom.shader.code = """
 shader_type spatial;
 uniform float power;
+uniform float metal;
 void fragment() {
 	ALBEDO = vec3(1.0, 0.0, 0.0);
+	METALLIC = metal;
 	EMISSION = vec3(0.0, 0.0, power);
 }
 """
@@ -66,6 +68,39 @@ void fragment() {
 	probe.bake(fixture)
 	var matches = probe.data != null and probe.data._get_data() == expected
 	print("Shader bake matches red StandardMaterial3D with blue HDR emission: ", matches)
+	# Pure metal must still occlude and emit exactly like the same black emitter.
+	var black := standard.duplicate() as StandardMaterial3D
+	black.albedo_color = Color.BLACK
+	mesh.material_override = black
+	probe.bake(fixture)
+	var black_data = probe.data._get_data()
+	var metal_ok = black_data != expected
+	var mask := Image.create(2, 2, false, Image.FORMAT_RGBA8)
+	mask.fill(Color.BLUE)
+	var tex := ImageTexture.create_from_image(mask)
+	var mapped := standard.duplicate() as StandardMaterial3D
+	mapped.metallic = 1.0
+	mapped.metallic_texture = tex
+	mapped.metallic_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_BLUE
+	var orm := ORMMaterial3D.new()
+	orm.orm_texture = tex
+	orm.albedo_color = Color.RED
+	orm.emission_enabled = true
+	orm.emission = Color.BLUE
+	orm.emission_energy_multiplier = 4.0
+	standard.metallic = 1.0
+	custom.set_shader_parameter("metal", 1.0)
+	for material in [standard, mapped, orm, custom]:
+		mesh.material_override = material
+		probe.data = null
+		probe.bake(fixture)
+		if not probe.data or probe.data._get_data() != black_data:
+			print("Metal diffuse or emission mismatch: ", material.get_class())
+			metal_ok = false
+	print("Metal bake preserves geometry and HDR emission: ", metal_ok)
+	standard.metallic = 0.0
+	custom.set_shader_parameter("metal", 0.0)
+	mesh.material_override = custom
 	# No frame boundary or material replacement between parameter writes and bake.
 	custom.set_shader_parameter("power", 0.0)
 	probe.bake(fixture)
@@ -156,7 +191,7 @@ void fragment() { ALBEDO = COLOR.rgb; }
 	print("Mixed VisualShader surfaces: ", surfaces_ok)
 	var cost_ok = await BakeTests.benchmark(self, probe, fixture, mesh)
 	fixture.free()
-	return matches and pattern_ok and cleared and uniforms_ok and mixed_ok and batches_ok and layers_ok and surfaces_ok and cost_ok
+	return matches and metal_ok and pattern_ok and cleared and uniforms_ok and mixed_ok and batches_ok and layers_ok and surfaces_ok and cost_ok
 
 
 func check_pattern(payload: Dictionary) -> bool:

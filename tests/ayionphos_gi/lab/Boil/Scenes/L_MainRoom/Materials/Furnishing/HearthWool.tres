@@ -1,0 +1,89 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://Boil/Shaders/Scene/scene.gdshader" id="1_8y401"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Wool/Hearth.png" id="2_i4r8g"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Wool/HearthFiber.png" id="3_cfdnu"]
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_8y401"]
+render_priority = 0
+shader = ExtResource("1_8y401")
+shader_feature_values = {
+"ALPHA_CLIP_ENABLE": "ON",
+"SHADING_MODEL": "FABRIC"
+}
+shader_parameter/alpha_cutoff = 0.73
+shader_parameter/alpha_dither = false
+shader_parameter/tiling_offset = Vector4(1, 1, 0, 0)
+shader_parameter/main_tex = ExtResource("2_i4r8g")
+shader_parameter/color = Color(1, 1, 1, 1)
+shader_parameter/alpha_intensity = 1.0
+shader_parameter/geometry_finish = 0.0
+shader_parameter/vertex_tint = 0.0
+shader_parameter/material_tex = ExtResource("3_cfdnu")
+shader_parameter/normal_intensity = 0.67
+shader_parameter/roughness_intensity = 1.0
+shader_parameter/metallic_intensity = 0.0
+shader_parameter/curvature_intensity = 1.0
+shader_parameter/ao_intensity = 1.0
+shader_parameter/emission_color = Color(0, 0, 0, 1)
+shader_parameter/emission_intensity = 1.0
+shader_parameter/pile_height_mm = 2.5
+shader_parameter/sheen_color = Color(1, 0.9, 0.8, 1)
+shader_parameter/sheen_strength = 0.37
+shader_parameter/sheen_roughness = 0.55
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_i4r8g"]
+render_priority = 0
+next_pass = SubResource("ShaderMaterial_8y401")
+shader = ExtResource("1_8y401")
+shader_feature_values = {
+"ALPHA_CLIP_ENABLE": "ON",
+"SHADING_MODEL": "FABRIC"
+}
+shader_parameter/alpha_cutoff = 0.47
+shader_parameter/alpha_dither = false
+shader_parameter/tiling_offset = Vector4(1, 1, 0, 0)
+shader_parameter/main_tex = ExtResource("2_i4r8g")
+shader_parameter/color = Color(1, 1, 1, 1)
+shader_parameter/alpha_intensity = 1.0
+shader_parameter/geometry_finish = 0.0
+shader_parameter/vertex_tint = 0.0
+shader_parameter/material_tex = ExtResource("3_cfdnu")
+shader_parameter/normal_intensity = 0.67
+shader_parameter/roughness_intensity = 1.0
+shader_parameter/metallic_intensity = 0.0
+shader_parameter/curvature_intensity = 1.0
+shader_parameter/ao_intensity = 1.0
+shader_parameter/emission_color = Color(0, 0, 0, 1)
+shader_parameter/emission_intensity = 1.0
+shader_parameter/pile_height_mm = 1.25
+shader_parameter/sheen_color = Color(1, 0.9, 0.8, 1)
+shader_parameter/sheen_strength = 0.29
+shader_parameter/sheen_roughness = 0.55
+
+[resource]
+render_priority = 0
+next_pass = SubResource("ShaderMaterial_i4r8g")
+shader = ExtResource("1_8y401")
+shader_feature_values = {
+"ALPHA_CLIP_ENABLE": "OFF",
+"SHADING_MODEL": "FABRIC"
+}
+shader_parameter/tiling_offset = Vector4(1, 1, 0, 0)
+shader_parameter/main_tex = ExtResource("2_i4r8g")
+shader_parameter/color = Color(1, 1, 1, 1)
+shader_parameter/alpha_intensity = 1.0
+shader_parameter/geometry_finish = 0.0
+shader_parameter/vertex_tint = 0.0
+shader_parameter/material_tex = ExtResource("3_cfdnu")
+shader_parameter/normal_intensity = 0.67
+shader_parameter/roughness_intensity = 1.0
+shader_parameter/metallic_intensity = 0.0
+shader_parameter/curvature_intensity = 1.0
+shader_parameter/ao_intensity = 1.0
+shader_parameter/emission_color = Color(0, 0, 0, 1)
+shader_parameter/emission_intensity = 1.0
+shader_parameter/pile_height_mm = 0.0
+shader_parameter/sheen_color = Color(1, 0.9, 0.8, 1)
+shader_parameter/sheen_strength = 0.21
+shader_parameter/sheen_roughness = 0.55

@@ -1,0 +1,6 @@
+[gd_resource type="StandardMaterial3D" format=3]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Furnishing/Dispensary.png" id="1"]
+[resource]
+albedo_texture = ExtResource("1")
+roughness = 0.86
+texture_filter = 5

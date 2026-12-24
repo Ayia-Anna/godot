@@ -1,0 +1,24 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://Boil/Shaders/Scene/scene.gdshader" id="1"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Furnishing/Paper001Base.png" id="2"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Furnishing/Paper001Surface.png" id="3"]
+
+[resource]
+shader = ExtResource("1")
+shader_feature_values = {"SHADING_MODEL":"FOLIAGE"}
+shader_parameter/transmission_strength = 0.0
+shader_parameter/leaf_specular = 0.18
+
+shader_parameter/main_tex = ExtResource("2")
+shader_parameter/material_tex = ExtResource("3")
+shader_parameter/color = Color(0.41071, 0.59524, 0.23214, 1)
+shader_parameter/vertex_tint = 1.0
+shader_parameter/normal_intensity = 0.4
+shader_parameter/roughness_intensity = 1.15
+shader_parameter/metallic_intensity = 0.0
+shader_parameter/wind_data = 3
+shader_parameter/wind_direction = Vector2(-0.68, 0.74)
+shader_parameter/wind_strength = 0.0135
+shader_parameter/wind_speed = 1.82
+shader_parameter/flutter = 0.22

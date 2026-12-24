@@ -1,0 +1,7 @@
+[gd_resource type="ShaderMaterial" format=3]
+[ext_resource type="Shader" path="res://Boil/Shaders/Scene/ink_crystal.gdshader" id="s"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/GlassCapture.res" id="cap"]
+[resource]
+shader = ExtResource("s")
+shader_parameter/matcap = ExtResource("cap")
+shader_parameter/lining = true

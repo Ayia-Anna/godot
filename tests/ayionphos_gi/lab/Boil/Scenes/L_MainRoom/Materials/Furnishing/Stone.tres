@@ -1,0 +1,15 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://Boil/Shaders/Scene/scene.gdshader" id="1"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Architecture/PaintedPlaster011Base.png" id="2"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Architecture/PaintedPlaster011Surface.png" id="3"]
+
+[resource]
+shader = ExtResource("1")
+shader_parameter/main_tex = ExtResource("2")
+shader_parameter/material_tex = ExtResource("3")
+shader_parameter/color = Color(0.80952, 0.71429, 0.6131, 1)
+shader_parameter/vertex_tint = 1.0
+shader_parameter/normal_intensity = 0.4
+shader_parameter/roughness_intensity = 1.05
+shader_parameter/metallic_intensity = 0.0

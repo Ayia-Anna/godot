@@ -1,0 +1,5 @@
+[gd_resource type="ShaderMaterial" format=3]
+[ext_resource type="Shader" path="res://Boil/Shaders/Scene/raven_vane.gdshader" id="v"]
+
+[resource]
+shader = ExtResource("v")

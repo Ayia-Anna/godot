@@ -1,0 +1,9 @@
+[gd_resource type="ShaderMaterial" format=3]
+[ext_resource type="Shader" path="res://Boil/Shaders/Scene/lab_vessel.gdshader" id="s"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/GlassCapture.res" id="cap"]
+[resource]
+render_priority = 2
+shader = ExtResource("s")
+shader_parameter/dye = Color(0.14, 0.49, 0.3, 1)
+shader_parameter/density = 0.23
+shader_parameter/matcap = ExtResource("cap")

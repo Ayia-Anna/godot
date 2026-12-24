@@ -1,0 +1,29 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://Boil/Shaders/Scene/scene.gdshader" id="1"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Finishes/HideBase.png" id="2"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Finishes/HideSurface.png" id="3"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Furnishing/JoinFinish.png" id="patina_tex"]
+
+[resource]
+render_priority = 0
+shader = ExtResource("1")
+shader_feature_values = {
+"PATINA_ENABLE": "ON"
+}
+shader_parameter/tiling_offset = Vector4(1.43, 1.43, 0, 0)
+shader_parameter/main_tex = ExtResource("2")
+shader_parameter/color = Color(0.618, 0.373, 0.274, 1)
+shader_parameter/alpha_intensity = 1.0
+shader_parameter/geometry_finish = 0.72
+shader_parameter/vertex_tint = 1.0
+shader_parameter/material_tex = ExtResource("3")
+shader_parameter/normal_intensity = 0.78
+shader_parameter/roughness_intensity = 0.97
+shader_parameter/metallic_intensity = 0.0
+shader_parameter/patina_tex = ExtResource("patina_tex")
+shader_parameter/patina_strength = 1.0
+shader_parameter/curvature_intensity = 1.0
+shader_parameter/ao_intensity = 1.0
+shader_parameter/emission_color = Color(0, 0, 0, 1)
+shader_parameter/emission_intensity = 1.0

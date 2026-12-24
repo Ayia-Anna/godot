@@ -1,0 +1,31 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://Boil/Shaders/Scene/scene.gdshader" id="1"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Finishes/CaseworkBase.png" id="2"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Finishes/CaseworkSurface.png" id="3"]
+
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Architecture/JoineryMasks.png" id="patina"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Architecture/WornOak.png" id="wear"]
+
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Architecture/TimberAge.png" id="timber"]
+
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/Furnishing/MillworkTrim.png" id="mill"]
+
+[resource]
+shader = ExtResource("1")
+shader_feature_values = {"PATINA_ENABLE": "ON", "DETAIL_ENABLE": "ON", "DETAIL_MASK_TYPE": "VERTEX_A"}
+shader_parameter/patina_tex = ExtResource("patina")
+shader_parameter/detail_main_tex = ExtResource("wear")
+shader_parameter/detail_material_tex = ExtResource("3")
+shader_parameter/detail_normal_intensity = 0.16
+shader_parameter/detail_roughness_intensity = 1.10
+shader_parameter/main_tex = ExtResource("2")
+shader_parameter/material_tex = ExtResource("3")
+shader_parameter/color = Color(0.5119, 0.32738, 0.25595, 1)
+shader_parameter/vertex_tint = 0.0
+shader_parameter/normal_intensity = 0.27
+shader_parameter/roughness_intensity = 1.07
+shader_parameter/metallic_intensity = 0.0
+shader_parameter/ageing_mode = 3
+shader_parameter/timber_sheet = ExtResource("timber")
+shader_parameter/millwork_trim = ExtResource("mill")

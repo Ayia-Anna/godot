@@ -1,0 +1,27 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://Boil/Shaders/Scene/scene.gdshader" id="1"]
+
+[sub_resource type="Gradient" id="white"]
+colors = PackedColorArray(1, 1, 1, 1, 1, 1, 1, 1)
+
+[sub_resource type="GradientTexture1D" id="flat"]
+gradient = SubResource("white")
+width = 8
+
+[resource]
+render_priority = 0
+shader = ExtResource("1")
+shader_parameter/tiling_offset = Vector4(1, 1, 0, 0)
+shader_parameter/color = Color(1, 0.90196, 0.75294, 1)
+shader_parameter/alpha_intensity = 1.0
+shader_parameter/geometry_finish = 0.0
+shader_parameter/vertex_tint = 1.0
+shader_parameter/normal_intensity = 0.4
+shader_parameter/roughness_intensity = 0.22
+shader_parameter/metallic_intensity = 0.0
+shader_parameter/curvature_intensity = 1.0
+shader_parameter/ao_intensity = 1.0
+shader_parameter/emission_tex = SubResource("flat")
+shader_parameter/emission_color = Color(1, 0.72, 0.35, 1)
+shader_parameter/emission_intensity = 6200.0

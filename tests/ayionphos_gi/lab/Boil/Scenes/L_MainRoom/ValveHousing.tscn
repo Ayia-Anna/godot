@@ -1,0 +1,10 @@
+[gd_scene format=3]
+
+[ext_resource type="ArrayMesh" path="res://Boil/Scenes/L_MainRoom/Models/Furnishing/Pipes_Distribution_ValveHousing_0_1.res" id="Fit_112"]
+
+[node name="ValveHousing" type="Node3D" unique_id=1655739697]
+
+[node name="Craft_0_1" type="MeshInstance3D" parent="."]
+gi_mode = 0
+cast_shadow = 1
+mesh = ExtResource("Fit_112")

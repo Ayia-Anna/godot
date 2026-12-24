@@ -1,0 +1,144 @@
+[gd_scene format=3]
+
+[ext_resource type="ArrayMesh" path="res://Boil/Scenes/L_MainRoom/Models/Furnishing/Props_ObservatoryClock_0_0.res" id="Crystal"]
+
+[ext_resource type="ArrayMesh" path="res://Boil/Scenes/L_MainRoom/Models/Furnishing/Props_ObservatoryClock_0_1.res" id="Fit_156"]
+[ext_resource type="ArrayMesh" path="res://Boil/Scenes/L_MainRoom/Models/Furnishing/Props_ObservatoryClock_Hour_0_1.res" id="Fit_159"]
+[ext_resource type="ArrayMesh" path="res://Boil/Scenes/L_MainRoom/Models/Furnishing/Props_ObservatoryClock_Hour2_0_1.res" id="Fit_163"]
+[ext_resource type="ArrayMesh" path="res://Boil/Scenes/L_MainRoom/Models/Furnishing/Props_ObservatoryClock_Hour3_0_1.res" id="Fit_164"]
+[ext_resource type="ArrayMesh" path="res://Boil/Scenes/L_MainRoom/Models/Furnishing/Props_ObservatoryClock_Hour4_0_1.res" id="Fit_165"]
+[ext_resource type="ArrayMesh" path="res://Boil/Scenes/L_MainRoom/Models/Furnishing/Props_ObservatoryClock_Hour5_0_1.res" id="Fit_166"]
+[ext_resource type="ArrayMesh" path="res://Boil/Scenes/L_MainRoom/Models/Furnishing/Props_ObservatoryClock_Hour6_0_1.res" id="Fit_167"]
+[ext_resource type="ArrayMesh" path="res://Boil/Scenes/L_MainRoom/Models/Furnishing/Props_ObservatoryClock_Hour7_0_1.res" id="Fit_168"]
+[ext_resource type="ArrayMesh" path="res://Boil/Scenes/L_MainRoom/Models/Furnishing/Props_ObservatoryClock_Hour8_0_1.res" id="Fit_169"]
+[ext_resource type="ArrayMesh" path="res://Boil/Scenes/L_MainRoom/Models/Furnishing/Props_ObservatoryClock_Hour9_0_1.res" id="Fit_170"]
+[ext_resource type="ArrayMesh" path="res://Boil/Scenes/L_MainRoom/Models/Furnishing/Props_ObservatoryClock_Hour10_0_1.res" id="Fit_160"]
+[ext_resource type="ArrayMesh" path="res://Boil/Scenes/L_MainRoom/Models/Furnishing/Props_ObservatoryClock_Hour11_0_1.res" id="Fit_161"]
+[ext_resource type="ArrayMesh" path="res://Boil/Scenes/L_MainRoom/Models/Furnishing/Props_ObservatoryClock_Hour12_0_1.res" id="Fit_162"]
+[ext_resource type="ArrayMesh" path="res://Boil/Scenes/L_MainRoom/Models/Furnishing/Props_ObservatoryClock_Hand_0_1.res" id="Fit_157"]
+[ext_resource type="ArrayMesh" path="res://Boil/Scenes/L_MainRoom/Models/Furnishing/Props_ObservatoryClock_Hand2_0_1.res" id="Fit_158"]
+
+[node name="ObservatoryClock" type="Node3D" unique_id=1990216848]
+
+[node name="Craft_0_1" type="MeshInstance3D" parent="."]
+gi_mode = 0
+cast_shadow = 1
+mesh = ExtResource("Fit_156")
+
+[node name="Craft_0_0" type="MeshInstance3D" parent="."]
+layers = 524288
+gi_mode = 0
+cast_shadow = 0
+mesh = ExtResource("Crystal")
+
+[node name="Hour" type="Node3D" parent="." unique_id=1082218691]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.132, 0.092)
+
+[node name="Craft_0_1" type="MeshInstance3D" parent="Hour"]
+gi_mode = 0
+cast_shadow = 1
+mesh = ExtResource("Fit_159")
+
+[node name="Hour2" type="Node3D" parent="." unique_id=804476984]
+transform = Transform3D(0.8660254, 0.5, 0, -0.5, 0.8660254, 0, 0, 0, 1, 0.066, 0.11431535, 0.092)
+
+[node name="Craft_0_1" type="MeshInstance3D" parent="Hour2"]
+gi_mode = 0
+cast_shadow = 1
+mesh = ExtResource("Fit_163")
+
+[node name="Hour3" type="Node3D" parent="." unique_id=1351051239]
+transform = Transform3D(0.49999997, 0.86602545, 0, -0.86602545, 0.49999997, 0, 0, 0, 1, 0.11431536, 0.06599999, 0.092)
+
+[node name="Craft_0_1" type="MeshInstance3D" parent="Hour3"]
+gi_mode = 0
+cast_shadow = 1
+mesh = ExtResource("Fit_164")
+
+[node name="Hour4" type="Node3D" parent="." unique_id=1104658148]
+transform = Transform3D(-4.371139e-08, 1, 0, -1, -4.371139e-08, 0, 0, 0, 1, 0.132, -5.769903e-09, 0.092)
+
+[node name="Craft_0_1" type="MeshInstance3D" parent="Hour4"]
+gi_mode = 0
+cast_shadow = 1
+mesh = ExtResource("Fit_165")
+
+[node name="Hour5" type="Node3D" parent="." unique_id=1181408763]
+transform = Transform3D(-0.50000006, 0.8660254, 0, -0.8660254, -0.50000006, 0, 0, 0, 1, 0.11431535, -0.06600001, 0.092)
+
+[node name="Craft_0_1" type="MeshInstance3D" parent="Hour5"]
+gi_mode = 0
+cast_shadow = 1
+mesh = ExtResource("Fit_166")
+
+[node name="Hour6" type="Node3D" parent="." unique_id=455857157]
+transform = Transform3D(-0.8660254, 0.50000006, 0, -0.50000006, -0.8660254, 0, 0, 0, 1, 0.06600001, -0.11431535, 0.092)
+
+[node name="Craft_0_1" type="MeshInstance3D" parent="Hour6"]
+gi_mode = 0
+cast_shadow = 1
+mesh = ExtResource("Fit_167")
+
+[node name="Hour7" type="Node3D" parent="." unique_id=1727308769]
+transform = Transform3D(-1, -8.742278e-08, 0, 8.742278e-08, -1, 0, 0, 0, 1, -1.1539806e-08, -0.132, 0.092)
+
+[node name="Craft_0_1" type="MeshInstance3D" parent="Hour7"]
+gi_mode = 0
+cast_shadow = 1
+mesh = ExtResource("Fit_168")
+
+[node name="Hour8" type="Node3D" parent="." unique_id=544094577]
+transform = Transform3D(-0.8660254, -0.5, 0, 0.5, -0.8660254, 0, 0, 0, 1, -0.066, -0.11431535, 0.092)
+
+[node name="Craft_0_1" type="MeshInstance3D" parent="Hour8"]
+gi_mode = 0
+cast_shadow = 1
+mesh = ExtResource("Fit_169")
+
+[node name="Hour9" type="Node3D" parent="." unique_id=93594685]
+transform = Transform3D(-0.4999999, -0.86602545, 0, 0.86602545, -0.4999999, 0, 0, 0, 1, -0.11431536, -0.065999985, 0.092)
+
+[node name="Craft_0_1" type="MeshInstance3D" parent="Hour9"]
+gi_mode = 0
+cast_shadow = 1
+mesh = ExtResource("Fit_170")
+
+[node name="Hour10" type="Node3D" parent="." unique_id=463265764]
+transform = Transform3D(1.1924881e-08, -1, 0, 1, 1.1924881e-08, 0, 0, 0, 1, -0.132, 1.5740842e-09, 0.092)
+
+[node name="Craft_0_1" type="MeshInstance3D" parent="Hour10"]
+gi_mode = 0
+cast_shadow = 1
+mesh = ExtResource("Fit_160")
+
+[node name="Hour11" type="Node3D" parent="." unique_id=1106738453]
+transform = Transform3D(0.4999999, -0.86602545, 0, 0.86602545, 0.4999999, 0, 0, 0, 1, -0.11431536, 0.065999985, 0.092)
+
+[node name="Craft_0_1" type="MeshInstance3D" parent="Hour11"]
+gi_mode = 0
+cast_shadow = 1
+mesh = ExtResource("Fit_161")
+
+[node name="Hour12" type="Node3D" parent="." unique_id=539191198]
+transform = Transform3D(0.8660253, -0.5000002, 0, 0.5000002, 0.8660253, 0, 0, 0, 1, -0.06600002, 0.114315346, 0.092)
+
+[node name="Craft_0_1" type="MeshInstance3D" parent="Hour12"]
+gi_mode = 0
+cast_shadow = 1
+mesh = ExtResource("Fit_162")
+
+[node name="Hand" type="Node3D" parent="." unique_id=216655884]
+transform = Transform3D(0.57357645, -0.81915206, 0, 0.81915206, 0.57357645, 0, 0, 0, 1, 0, 0, 0.095)
+
+[node name="Craft_0_1" type="MeshInstance3D" parent="Hand"]
+gi_mode = 0
+cast_shadow = 1
+mesh = ExtResource("Fit_157")
+
+[node name="Hand2" type="Node3D" parent="." unique_id=1942171326]
+transform = Transform3D(0.49999997, 0.86602545, 0, -0.86602545, 0.49999997, 0, 0, 0, 1, 0, 0, 0.099)
+
+[node name="Craft_0_1" type="MeshInstance3D" parent="Hand2"]
+gi_mode = 0
+cast_shadow = 1
+mesh = ExtResource("Fit_158")

@@ -1,0 +1,43 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://Boil/Shaders/Scene/scene.gdshader" id="1"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/BellSurface.png" id="2"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/WindowLight.png" id="3"]
+[ext_resource type="Texture2D" path="res://Boil/Scenes/L_MainRoom/Textures/GlassCapture.res" id="capture"]
+
+[resource]
+render_priority = 0
+shader = ExtResource("1")
+shader_feature_values = {
+"GLASS_REFRACTION": "ON",
+"SHADING_MODEL": "GLASS",
+"SURFACE_TYPE": "TRANSPARENT"
+}
+shader_parameter/glass_ior = 1.5
+shader_parameter/glass_thickness_mm = 2.1
+shader_parameter/glass_transmittance = Color(0.96, 0.985, 0.98, 1)
+shader_parameter/glass_reflection = 0.445
+shader_parameter/glass_capture = ExtResource("capture")
+shader_parameter/glass_capture_strength = 0.29
+shader_parameter/glass_capture_scale = 1.77
+shader_parameter/glass_capture_softness = 5.0
+shader_parameter/glass_extra_mm_vertex_a = 0.0
+shader_parameter/glass_source_mask = ExtResource("3")
+shader_parameter/glass_source_center = Vector3(0, 1.855, -2.21)
+shader_parameter/glass_source_right = Vector3(1.44, 0, 0)
+shader_parameter/glass_source_up = Vector3(0, 1.2, 0)
+shader_parameter/glass_source_radiance = Vector3(84000, 82500, 81000)
+shader_parameter/glass_distortion = 1.0
+shader_parameter/tiling_offset = Vector4(1, 1, 0, 0)
+shader_parameter/color = Color(1, 1, 1, 1)
+shader_parameter/alpha_intensity = 1.0
+shader_parameter/geometry_finish = 0.0
+shader_parameter/vertex_tint = 0.0
+shader_parameter/material_tex = ExtResource("2")
+shader_parameter/normal_intensity = 0.08
+shader_parameter/roughness_intensity = 1.0
+shader_parameter/metallic_intensity = 0.0
+shader_parameter/curvature_intensity = 1.0
+shader_parameter/ao_intensity = 1.0
+shader_parameter/emission_color = Color(0, 0, 0, 1)
+shader_parameter/emission_intensity = 1.0

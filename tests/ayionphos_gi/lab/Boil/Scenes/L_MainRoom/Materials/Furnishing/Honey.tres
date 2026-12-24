@@ -1,0 +1,8 @@
+[gd_resource type="ShaderMaterial" format=3]
+[ext_resource type="Shader" path="res://Boil/Shaders/Scene/desk_liquid.gdshader" id="s"]
+
+[resource]
+render_priority = 1
+shader = ExtResource("s")
+shader_parameter/dye = Color(1, 0.55, 0.105, 1)
+shader_parameter/concentration = 0.245
