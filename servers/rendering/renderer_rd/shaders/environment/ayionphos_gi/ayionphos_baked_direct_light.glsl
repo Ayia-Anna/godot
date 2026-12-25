@@ -97,7 +97,7 @@ layout(rg8, set = 0, binding = 16) uniform restrict writeonly image3D dst_aniso1
 
 // Persistent per-voxel 6-face indirect (bounce) history, analogous to UE 5.9's Lumen Radiosity atlas which
 // lives in the surface cache across camera motion. 2 x uvec4 per voxel:
-// [0] = faces 0..3 RGB9E5, [1].xy = faces 4..5 RGB9E5, [1].z = six 3-bit accumulation counts.
+// [0] = faces 0..3 RGB9E5, [1].xy = faces 4..5 RGB9E5, [1].z = six 3-bit accumulation counts, [1].w = static cavity state.
 layout(set = 0, binding = 17, std430) restrict buffer BakedBounceHistoryBuf {
 	uvec4 data[];
 }
@@ -225,13 +225,57 @@ vec3 sample_rc_hemisphere_bounce(uint p_pool_idx, vec3 p_normal) {
 	return ay_clamp_firefly(irr, 16.0);
 }
 
+// Trace the receiver-to-probe segment, not the light ray. Do not apply the soft
+// shadow penumbra to probe weights: a near miss should still retain its energy.
+bool bounce_probe_visible(vec3 p_query_pos, vec3 p_probe_pos) {
+	vec3 origin = (bdata.vol.world_to_volume * vec4(p_query_pos, 1.0)).xyz;
+	vec3 delta = mat3(bdata.vol.world_to_volume) * (p_probe_pos - p_query_pos);
+	float distance = length(delta);
+	float bias = bdata.vol.local_min_voxel.w;
+	if (distance <= bias) {
+		return true;
+	}
+	vec3 dir = delta / distance;
+	return trace_baked_sdf_shadow(origin + dir * bias, dir, distance - bias) > 0.0;
+}
+
+// Fine probes undersample enclosed pockets. Identify them once from the
+// static field, independently of camera-driven probe relocation. Open surfaces
+// retain the broad diffuse interpolation instead of shadowing every tap.
+bool bounce_in_cavity(vec3 p_local_pos) {
+	// Radius from the centre of a fine probe cell to its corners.
+	float range = 0.5 * sqrt(3.0) * rc.clipmap_spacing[0].x;
+	float bias = 1.5 * bdata.vol.local_min_voxel.w;
+	for (uint i = 0u; i < 8u; i++) {
+		vec3 dir = normalize(vec3(ay_rc_corner_offset(i)) * 2.0 - 1.0);
+		if (trace_baked_sdf_shadow(p_local_pos + dir * bias, dir, range - bias) > 0.0) {
+			return false;
+		}
+	}
+	// A clear line along one axis may only be a narrow slot. Test for
+	// a wider opening when all eight diagonal directions hit geometry.
+	int clear_axes = 0;
+	for (int axis = 0; axis < 3; axis++) {
+		vec3 step_dir = vec3(0.0);
+		step_dir[axis] = 1.0;
+		float length_left = 2.0 * range - bias;
+		if (trace_baked_sdf_shadow(p_local_pos + step_dir * bias, step_dir, length_left) > 0.0 ||
+				trace_baked_sdf_shadow(p_local_pos - step_dir * bias, -step_dir, length_left) > 0.0) {
+			clear_axes++;
+		}
+	}
+	return clear_axes < 2;
+}
+
 // Prefer well-covered fine clipmaps, keeping partial front-side coverage as a low-confidence fallback.
-float sample_rc_trilinear_bounce(vec3 p_world_pos, vec3 p_face_normal, float p_query_offset, out vec3 o_irradiance) {
+float sample_rc_trilinear_bounce(vec3 p_world_pos, vec3 p_face_normal, float p_query_offset, bool p_check_visibility, out vec3 o_irradiance) {
 	o_irradiance = vec3(0.0);
 	const float full_coverage = 0.15;
 	float best_coverage = 0.015;
 	vec3 query_pos = p_world_pos + p_face_normal * p_query_offset;
-	for (uint c = 0u; c < AY_RC_CLIPMAPS; c++) {
+	// A coarser grid cannot resolve a pocket smaller than the finest cell.
+	uint levels = p_check_visibility ? 1u : AY_RC_CLIPMAPS;
+	for (uint c = 0u; c < levels; c++) {
 		vec3 fcell = query_pos * rc.clipmap_spacing[c].y - vec3(rc.clipmap_origin_cell[c].xyz) - vec3(0.5);
 		if (any(lessThan(fcell, vec3(0.0))) || any(greaterThanEqual(fcell, vec3(float(AY_RC_GRID_DIM) - 1.0)))) {
 			continue;
@@ -265,7 +309,7 @@ float sample_rc_trilinear_bounce(vec3 p_world_pos, vec3 p_face_normal, float p_q
 					vec3 probe_pos = ay_rc_cell_world_pos(rc, c, wc) + probe.world_offset.xyz;
 					vec3 d = probe_pos - p_world_pos;
 					float side_w = smoothstep(-0.02, sp * 0.20, dot(d, p_face_normal));
-					if (side_w > 1e-3) {
+					if (side_w > 1e-3 && (!p_check_visibility || bounce_probe_visible(query_pos, probe_pos))) {
 						irr_sum += sample_rc_hemisphere_bounce(raw, p_face_normal) * (tw * side_w);
 						w_sum += tw * side_w;
 					}
@@ -443,6 +487,10 @@ void main() {
 		uvec4 h1 = bounce_history.data[vidx * 2u + 1u];
 		uint packed[6] = uint[](h0.x, h0.y, h0.z, h0.w, h1.x, h1.y);
 		uint face_counts = h1.z;
+		uint cavity = h1.w;
+		if (cavity == 0u) {
+			cavity = bounce_in_cavity(local_pos) ? 2u : 1u;
+		}
 		for (uint k = 0u; k < 6u; k++) {
 			if ((valid_aniso & (1u << k)) == 0u) {
 				continue;
@@ -451,7 +499,7 @@ void main() {
 			uint count = (face_counts >> shift) & 7u;
 			vec3 history = ay_baked_decode_rgbe9995(packed[k]);
 			vec3 current;
-			float confidence = sample_rc_trilinear_bounce(world_pos, world_aniso_dir[k], vox_size * 0.85, current);
+			float confidence = sample_rc_trilinear_bounce(world_pos, world_aniso_dir[k], vox_size * 0.85, cavity == 2u, current);
 			if (confidence > 0.0) {
 				vec3 cur_unexp = current / exposure;
 				float alpha = count == 0u ? 1.0 : confidence / float(min(count + 1u, 4u));
@@ -467,9 +515,9 @@ void main() {
 			}
 			light_accum[k] += face_albedo[k] * (bdata.bounce_feedback * exposure) * history;
 		}
-		if (face_counts != 0u) {
+		if (face_counts != 0u || h1.w == 0u) {
 			bounce_history.data[vidx * 2u] = uvec4(packed[0], packed[1], packed[2], packed[3]);
-			bounce_history.data[vidx * 2u + 1u] = uvec4(packed[4], packed[5], face_counts, 0u);
+			bounce_history.data[vidx * 2u + 1u] = uvec4(packed[4], packed[5], face_counts, cavity);
 		}
 	}
 

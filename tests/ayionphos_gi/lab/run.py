@@ -5,6 +5,7 @@ import html
 import json
 import subprocess
 import sys
+import uuid
 
 import numpy as np
 from PIL import Image
@@ -168,7 +169,7 @@ def save(folder, report):
 
 
 
-GROUPS = ["lab", "room", "wide", "history", "lifecycle", "dynamic", "stress", "perf"]
+GROUPS = ["lab", "room", "wide", "history", "lifecycle", "dynamic", "stress", "spots", "perf"]
 
 
 def capture_group(args, group, dest):
@@ -187,7 +188,7 @@ def capture_group(args, group, dest):
         return
     dest.mkdir()
     cases = {"history":checks.HISTORY,"lifecycle":checks.STATES,"dynamic":checks.DYNAMIC,
-             "perf":checks.PERF,"boiler":[],"material_perf":[],"stress":[]}[group]
+             "perf":checks.PERF,"spots":[],"desk":[],"boiler":[],"material_perf":[],"stress":[]}[group]
     extra = ["--ay-gi-profile","--ay-ray-stats"] if args.diag else []
     if group == "lifecycle":
         extra.append("--ay-bake-stats")
@@ -211,6 +212,12 @@ def measure(group,dest,ref,diag):
     if group=="stress":
         from stress import evaluate
         return evaluate(dest,ref,diag)
+    if group=="spots":
+        from spots import evaluate
+        return evaluate(dest, ref)
+    if group=="desk":
+        from desk import evaluate
+        return evaluate(dest, ref)
     if group=="boiler":
         from boiler import evaluate
         return evaluate(dest, ref)
@@ -267,10 +274,10 @@ def summary(args,results,complete=False):
         links.append(f'<li><a href="{group}/{target}">{group}</a>{extra} · {status}</li>')
     (args.out/"summary.json").write_text(json.dumps(results,indent=2),encoding="utf8")
     (args.out/"verdict.json").write_text(json.dumps(dict(state=state,complete=complete,
-        suite=args.suite,release=state=="PASS" and args.suite=="all",groups=results),indent=2),encoding="utf8")
+        suite=args.suite,release=state=="PASS" and args.suite=="all" and getattr(args, "reviewed_pair", False),groups=results),indent=2),encoding="utf8")
     (args.out/"index.html").write_text('<meta charset="utf-8"><style>body{margin:5%;font:18px/2 system-ui}</style>'
         f'<h1>Ayionphos GI Lab · {args.suite} · {state}</h1><p>只有 all 双基线 PASS 可用于完整回归验收。</p><ul>'
-        +"".join(links)+"</ul>",encoding="utf8")
+        +(" <a href='review.html'>画质复核</a>" if complete else "")+"".join(links)+"</ul>",encoding="utf8")
     return state
 
 
@@ -289,7 +296,7 @@ def main():
     p=argparse.ArgumentParser(description="Run only the self-contained GI Lab project.")
     p.add_argument("engine",type=Path)
     p.add_argument("out",type=Path)
-    p.add_argument("--suite",choices=["all","visual","material_perf","boiler",*GROUPS],default="all")
+    p.add_argument("--suite",choices=["all","visual","material_perf","boiler","desk",*GROUPS],default="all")
     p.add_argument("--size",default="960x540")
     p.add_argument("--baseline",type=Path)
     p.add_argument("--anchor",type=Path,help="Reviewed long-term reference")
@@ -302,6 +309,8 @@ def main():
     w,h=map(int,a.size.split("x"))
     if h<270 or abs(w/h-16/9)>.005:
         p.error("Calibrated views require 16:9, at least 480x270")
+    if a.suite=="desk" and a.size!="1152x648":
+        p.error("Use --size 1152x648 for the calibrated desk view")
     if a.suite=="boiler" and a.size!="2048x1152":
         p.error("Use --size 2048x1152 for the calibrated boiler wall ROI")
     if a.suite=="material_perf" and (a.ci or a.baseline or a.anchor):
@@ -312,6 +321,14 @@ def main():
         p.error("Use separate previous and long-term references")
     if a.diag and a.suite not in ("history","stress","dynamic","lifecycle"):
         p.error("Use --diag with history, stress, dynamic or lifecycle")
+    a.reviewed_pair = False
+    if a.anchor and a.suite == "all":
+        from baselines import check_pair
+        try:
+            check_pair(a.baseline, a.anchor, GROUPS)
+        except (ValueError, KeyError, OSError) as exc:
+            p.error(f"Full comparisons require independent frozen reviews: {exc}")
+        a.reviewed_pair = True
     if a.out.resolve().is_relative_to(ROOT):
         p.error("Keep captures outside the test project")
     # Both import and shader caches are shared across binaries. Hold until exit.
@@ -340,14 +357,14 @@ def main():
     binary=a.engine.resolve()
     if binary.name.endswith(".console.exe"):
         binary=binary.with_name(binary.name.replace(".console.exe",".exe"))
-    manifest=dict(test_dynamic_bounce=os.environ.get("AY_GI_TEST_DYNAMIC_BOUNCE", "0"), size=a.size,engine=str(binary),binary_sha256=fingerprint(binary),files=files,diag=a.diag,
+    manifest=dict(capture_id=uuid.uuid4().hex, test_dynamic_bounce=os.environ.get("AY_GI_TEST_DYNAMIC_BOUNCE", "0"), size=a.size,engine=str(binary),binary_sha256=fingerprint(binary),files=files,diag=a.diag,
                   baseline=str(a.baseline or ""),anchor=str(a.anchor or ""))
     (a.out/"manifest.json").write_text(json.dumps(manifest,indent=2),encoding="utf8")
     groups=selected_groups(a.suite)
     for ref in (a.baseline,a.anchor):
         if ref:
             other=json.loads((ref/"manifest.json").read_text(encoding="utf8"))
-            if files!=other["files"] or a.size!=other["size"] or other.get("diag")!=a.diag:
+            if manifest["test_dynamic_bounce"] != other.get("test_dynamic_bounce") or files!=other["files"] or a.size!=other["size"] or other.get("diag")!=a.diag:
                 raise ValueError("Fixture, scripts, diagnostics or resolution changed. Recapture the reference engine.")
             status=json.loads((ref/"verdict.json").read_text())
             if not status["complete"] or any(status["groups"].get(g)!=[] for g in groups):
@@ -361,6 +378,9 @@ def main():
             results[group]=[repr(exc)]
         summary(a,results)
     state=summary(a,results,True)
+    from review import generate
+    generate(a.out, [(label, path) for label, path in
+                     [("上次验收", a.baseline), ("长期基线", a.anchor)] if path])
     print(state,flush=True)
     lock.close()
     return int(state=="FAILED")

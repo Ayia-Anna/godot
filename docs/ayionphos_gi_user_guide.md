@@ -66,6 +66,15 @@ AyionphosGI 提供实时漫反射间接光和间接反射。这份指南适用�
 
 旧版烘焙资源只有已合成的颜色，加载时无法还原金属度。用新版编辑器重新 Bake 并保存数据后才会生效。动态代理另走动态注入路径。
 
+### 透明材质的静态烘焙
+
+修改透明模式、Alpha 或透明贴图后请重新 Bake。已经保存的体素没有原始 Alpha，加载时无法补算。
+
+- StandardMaterial3D 和 ORMMaterial3D 关闭透明时忽略 Alpha。Alpha Scissor 按材质阈值裁剪，保留的部分按不透明处理。
+- 普通 Alpha 混合和透明深度预通过使用颜色 Alpha 与反照率贴图 Alpha 的乘积。自定义 Shader 使用材质捕获输出的 Alpha，显式裁剪在捕获时已经转成 0 或 1。
+- 静态距离场仍使用二值覆盖。Alpha 低于 0.5 时跳过样本，达到 0.5 后遮挡完整，漫反射和 HDR 自发光各乘一次 Alpha。例如 Alpha 为 0.75、蓝色自发光为 8 时，写入的蓝色自发光为 6。此规则不模拟连续透光，也不会识别用自发光模拟的反射。内置 Alpha Hash 使用相同的静态覆盖近似。
+- 动态注入使用独立路径，不应用这里的能量权重。透明材质的实时显示不变。
+
 ### 自定义 Shader 的静态烘焙
 
 在 Forward+ 中，把体积内可见的 MeshInstance3D 设为 **GI Mode → Static**，使用 spatial ShaderMaterial，再点击 **Bake**。烘焙器会在 GPU 上执行材质，读取线性 `ALBEDO`、HDR `EMISSION` 和 `ALPHA`。纹理和普通材质 uniform 可直接使用，不要求特定参数名。修改后需要重新烘焙。内置 StandardMaterial3D 和 ORMMaterial3D 沿用原有提取方式。

@@ -443,6 +443,8 @@ struct BakedMatSample {
 	Color albedo_color = Color(0.8f, 0.8f, 0.8f);
 	Color emission_color = Color(0.0f, 0.0f, 0.0f);
 	bool double_sided = false;
+	BaseMaterial3D::Transparency transparency = BaseMaterial3D::TRANSPARENCY_DISABLED;
+	float scissor_threshold = 0.5f;
 	Vector<Color> albedo_tex;
 	Vector<Color> emission_tex;
 
@@ -499,6 +501,8 @@ static BakedMatSample _extract_material(const Ref<Material> &p_mat) {
 	Ref<BaseMaterial3D> bm = p_mat;
 	if (bm.is_valid()) {
 		s.albedo_color = bm->get_albedo().srgb_to_linear();
+		s.transparency = bm->get_transparency();
+		s.scissor_threshold = bm->get_alpha_scissor_threshold();
 		s.double_sided = (bm->get_cull_mode() == BaseMaterial3D::CULL_DISABLED);
 		Ref<Texture2D> atex = bm->get_texture(BaseMaterial3D::TEXTURE_ALBEDO);
 		if (atex.is_valid()) {
@@ -520,10 +524,16 @@ static BakedMatSample _extract_material(const Ref<Material> &p_mat) {
 				for (int i = 0; i < map.size(); i++) {
 					const Color &pixel = map[i];
 					const float mask = channel == BaseMaterial3D::TEXTURE_CHANNEL_GRAYSCALE ? (pixel.r + pixel.g + pixel.b) / 3.0f : pixel[channel];
-					s.albedo_tex.write[i] *= 1.0f - metallic * mask;
+					Color &texel = s.albedo_tex.write[i];
+					const float diffuse = 1.0f - metallic * mask;
+					texel.r *= diffuse;
+					texel.g *= diffuse;
+					texel.b *= diffuse;
 				}
 			} else if (!orm) {
-				s.albedo_color *= 1.0f - metallic;
+				s.albedo_color.r *= 1.0f - metallic;
+				s.albedo_color.g *= 1.0f - metallic;
+				s.albedo_color.b *= 1.0f - metallic;
 			}
 		}
 		if (bm->get_feature(BaseMaterial3D::FEATURE_EMISSION)) {
@@ -721,7 +731,7 @@ void AyionphosGIVolume::bake(Node *p_from_node) {
 
 		// Sparse hash map from linear voxel index -> 6-face accumulated surface properties
 		HashMap<uint32_t, BakeVoxel6Face> surface_map;
-		bool clipped_shader_samples = false;
+		bool clipped_samples = false;
 		LocalVector<float> sdf_grid;
 		sdf_grid.resize(total_voxels);
 		for (uint32_t i = 0; i < total_voxels; i++) {
@@ -853,13 +863,29 @@ void AyionphosGIVolume::bake(Node *p_from_node) {
 								Color alb, em;
 								if (use_shader) {
 									if (!atlas.sample(t, bv, bw, alb, em)) {
-										clipped_shader_samples = true;
+										clipped_samples = true;
 										continue;
 									}
 								} else {
 									Vector2 uv = uv0 * bu + uv1 * bv + uv2 * bw;
 									alb = ms->sample_albedo(uv);
 									em = ms->sample_emission(uv);
+									if (ms->transparency == BaseMaterial3D::TRANSPARENCY_DISABLED) {
+										alb.a = 1.0f;
+									} else if (ms->transparency == BaseMaterial3D::TRANSPARENCY_ALPHA_SCISSOR) {
+										alb.a = alb.a >= ms->scissor_threshold ? 1.0f : 0.0f;
+									}
+									if (alb.a < 0.5f) {
+										clipped_samples = true;
+										continue;
+									}
+								}
+								// SDF occupancy is binary. Weight radiance before averaging,
+								// without scaling the denominator. Shader cutouts already
+								// resolve to 0 or 1 in the material capture pass.
+								if (alb.a < 1.0f) {
+									em *= alb.a;
+									alb *= alb.a;
 								}
 								bool has_em = (em.r > 1e-4f || em.g > 1e-4f || em.b > 1e-4f);
 
@@ -901,7 +927,7 @@ void AyionphosGIVolume::bake(Node *p_from_node) {
 		}
 
 		if (surface_map.is_empty()) {
-			if (clipped_shader_samples) {
+			if (clipped_samples) {
 				// A fully transparent rebake must not keep the old opaque volume.
 				set_data(Ref<AyionphosGIData>());
 			} else {

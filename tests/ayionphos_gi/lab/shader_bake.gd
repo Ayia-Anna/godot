@@ -111,6 +111,78 @@ static func sample_memory() -> Array:
 			rd.get_memory_usage(RenderingDevice.MEMORY_TEXTURES)]
 
 
+# Measure energy independently of occupancy. A red +Z quad has an
+# unambiguous red byte and a single blue RGB9E5 component.
+static func check_coverage(probe, fixture, mesh, mat, expected: float, diffuse := true) -> bool:
+	mesh.material_override = mat
+	probe.bake(fixture)
+	if expected == 0:
+		return probe.data == null
+	if not probe.data:
+		return false
+	var data: Dictionary = probe.data._get_data()
+	var raw: PackedByteArray = data.surface_voxels_zstd.decompress(
+			data.surface_voxels_size, FileAccess.COMPRESSION_ZSTD)
+	var checked := 0
+	for offset in range(0, raw.size(), 48):
+		if not (raw.decode_u32(offset + 8) & 4):
+			continue
+		var red := raw.decode_u32(offset + 24) & 255
+		var packed := raw.decode_u32(offset + 40)
+		var blue := float((packed >> 18) & 511) * pow(2.0, (packed >> 27) - 24)
+		if absf(red - (expected * 255 if diffuse else 0.0)) > 1.1 or absf(blue - expected * 4) > 0.03:
+			print("Coverage mismatch ", mat.get_class(), " expected ", expected, " red ", red, " blue ", blue)
+			return false
+		checked += 1
+	return checked > 0
+
+
+static func check_transparency(probe, fixture, mesh) -> bool:
+	mesh.mesh = QuadMesh.new()
+	var standard := StandardMaterial3D.new()
+	standard.albedo_color = Color(1, 0, 0, 0.25)
+	standard.emission_enabled = true
+	standard.emission = Color.BLUE
+	standard.emission_energy_multiplier = 4.0
+	var ok := check_coverage(probe, fixture, mesh, standard, 1.0)
+	var custom := ShaderMaterial.new()
+	custom.shader = Shader.new()
+	custom.shader.code = """
+shader_type spatial;
+uniform float opacity;
+void fragment() {
+	ALBEDO = vec3(1.0, 0.0, 0.0);
+	EMISSION = vec3(0.0, 0.0, 4.0);
+	ALPHA = opacity;
+}
+"""
+	standard.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	for a in [1.0, 0.75, 0.55, 0.49, 0.0, 1.0]:
+		var expected: float = a if a >= 0.5 else 0.0
+		standard.albedo_color.a = a
+		custom.set_shader_parameter("opacity", a)
+		for mat in [standard, custom]:
+			ok = check_coverage(probe, fixture, mesh, mat, expected) and ok
+	standard.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+	standard.alpha_scissor_threshold = 0.3
+	standard.albedo_color.a = 0.4
+	ok = check_coverage(probe, fixture, mesh, standard, 1.0) and ok
+	standard.alpha_scissor_threshold = 0.6
+	ok = check_coverage(probe, fixture, mesh, standard, 0.0) and ok
+	standard.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS
+	standard.albedo_color.a = 0.8
+	var mask := Image.create(2, 2, false, Image.FORMAT_RGBA8)
+	mask.fill(Color(1, 1, 1, 0.75))
+	standard.albedo_texture = ImageTexture.create_from_image(mask)
+	ok = check_coverage(probe, fixture, mesh, standard, 0.6) and ok
+	standard.metallic = 1.0
+	ok = check_coverage(probe, fixture, mesh, standard, 0.6, false) and ok
+	standard.metallic_texture = standard.albedo_texture
+	ok = check_coverage(probe, fixture, mesh, standard, 0.6, false) and ok
+	print("Static alpha diffuse, HDR, metal, cutout and clear: ", ok)
+	return ok
+
+
 static func benchmark(lab, probe, fixture, mesh):
 	var plane := QuadMesh.new()
 	plane.subdivide_width = 128
@@ -148,8 +220,28 @@ static func capture_receivers(lab):
 	panel.position = Vector3(-0.65, 1.5, -1.75)
 	panel.mesh.size = Vector3(0.65, 1.1, 0.3)
 	var mat := layered()
-	for state in ["dark", "custom", "standard", "clear"]:
-		if state == "standard":
+	for state in ["dark", "custom", "standard", "clear", "blend", "blend_standard"]:
+		if state == "blend":
+			var blend := ShaderMaterial.new()
+			blend.shader = Shader.new()
+			blend.shader.code = """
+shader_type spatial;
+void fragment() {
+	ALBEDO = vec3(0.0);
+	EMISSION = vec3(8.0, 0.0, 0.0);
+	ALPHA = 0.75;
+}
+"""
+			panel.material_override = blend
+		elif state == "blend_standard":
+			var blended := StandardMaterial3D.new()
+			blended.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			blended.albedo_color = Color(0, 0, 0, 0.75)
+			blended.emission_enabled = true
+			blended.emission = Color.RED
+			blended.emission_energy_multiplier = 8
+			panel.material_override = blended
+		elif state == "standard":
 			var standard := StandardMaterial3D.new()
 			standard.albedo_color = Color.BLACK
 			standard.emission_enabled = true

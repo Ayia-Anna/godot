@@ -189,9 +189,10 @@ void fragment() { ALBEDO = COLOR.rgb; }
 	print("Layered linear albedo: ", layers_ok)
 	var surfaces_ok := BakeTests.check_surfaces(probe, fixture, mesh)
 	print("Mixed VisualShader surfaces: ", surfaces_ok)
+	var alpha_ok := BakeTests.check_transparency(probe, fixture, mesh)
 	var cost_ok = await BakeTests.benchmark(self, probe, fixture, mesh)
 	fixture.free()
-	return matches and metal_ok and pattern_ok and cleared and uniforms_ok and mixed_ok and batches_ok and layers_ok and surfaces_ok and cost_ok
+	return matches and metal_ok and pattern_ok and cleared and uniforms_ok and mixed_ok and batches_ok and layers_ok and surfaces_ok and alpha_ok and cost_ok
 
 
 func check_pattern(payload: Dictionary) -> bool:

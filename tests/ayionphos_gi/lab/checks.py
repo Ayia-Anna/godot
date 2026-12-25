@@ -257,7 +257,7 @@ def bake_checks(folder, lines, report, ref):
     dark = receiver("dark")
     h, w = dark.shape[:2]
     rows = {}
-    for name in ("custom", "standard", "clear"):
+    for name in ("custom", "standard", "clear", "blend", "blend_standard"):
         delta = receiver(name) - dark
         signal = delta[..., 0] - delta[..., 1]
         # The emitter is excluded from the camera. Ignore the center divider
@@ -274,6 +274,9 @@ def bake_checks(folder, lines, report, ref):
             failures.append(name + " receiver drift")
     if any(abs(rows["custom"][k] - rows["standard"][k]) > .25 for k in ("lit", "leak")):
         failures.append("custom receiver disagrees with standard")
+    for name in ("blend", "blend_standard"):
+        if any(abs(rows[name][k] - rows["standard"][k]) > .25 for k in ("lit", "leak")):
+            failures.append(name + " alpha-scaled emission disagrees with opaque reference")
     report["receivers"] = rows
 
 
