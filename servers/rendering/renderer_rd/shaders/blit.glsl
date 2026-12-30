@@ -24,7 +24,7 @@ layout(push_constant, std140) uniform Pos {
 
 	float reference_multiplier;
 	float output_max_value;
-	uint pad1;
+	uint force_opaque_alpha;
 	uint pad2;
 }
 data;
@@ -70,7 +70,7 @@ layout(push_constant, std140) uniform Pos {
 
 	float reference_multiplier;
 	float output_max_value;
-	uint pad1;
+	uint force_opaque_alpha;
 	uint pad2;
 }
 data;
@@ -190,10 +190,13 @@ void main() {
 	}
 
 #ifndef USE_ALPHA_BLEND
-	// WebGPU: force opaque alpha — Chrome may ignore CompositeAlphaMode_Opaque
-	// and compositing with alpha<1 produces transparent canvas output.
+	// Force opaque alpha unless blitting a transparent render target to a transparent window.
+	// Keeps WebGPU (where composite alpha is unsupported) and opaque windows strictly opaque
+	// even if the compositor ignores CompositeAlphaMode_Opaque.
 	// Skipped when the pipeline blends, as the source alpha is the blend weight
 	// there (the boot splash is a mostly transparent image over a clear color).
-	color.a = 1.0;
+	if (data.force_opaque_alpha != 0u) {
+		color.a = 1.0;
+	}
 #endif
 }
