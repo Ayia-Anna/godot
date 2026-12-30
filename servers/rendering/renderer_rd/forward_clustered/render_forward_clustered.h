@@ -316,6 +316,7 @@ private:
 			float ssao_light_affect;
 			float ssao_ao_affect;
 			uint32_t pad1;
+			float ssao_bilateral[4];
 
 			float sdf_to_bounds[16];
 

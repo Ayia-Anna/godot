@@ -282,6 +282,10 @@ SSEffects::SSEffects() {
 
 		ERR_FAIL_COND(pipeline != SSAO_MAX);
 
+		ssao.bilateral_shader.initialize(Vector<String>({ "\n" }));
+		ssao.bilateral_version = ssao.bilateral_shader.version_create();
+		ssao.bilateral_pipeline.create_compute_pipeline(ssao.bilateral_shader.version_get_shader(ssao.bilateral_version, 0));
+
 		ss_effects.mirror_sampler = RD::get_singleton()->sampler_create(sampler);
 	}
 
@@ -520,6 +524,8 @@ SSEffects::~SSEffects() {
 			ssao.pipelines[i].free();
 		}
 
+		ssao.bilateral_pipeline.free();
+		ssao.bilateral_shader.version_free(ssao.bilateral_version);
 		ssao.blur_shader.version_free(ssao.blur_shader_version);
 		ssao.gather_shader.version_free(ssao.gather_shader_version);
 		ssao.interleave_shader.version_free(ssao.interleave_shader_version);
@@ -1136,11 +1142,21 @@ void SSEffects::gather_ssao(RD::ComputeListID p_compute_list, const RID *p_ao_sl
 }
 
 void SSEffects::ssao_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORenderBuffers &p_ssao_buffers, const SSAOSettings &p_settings) {
-	if (p_ssao_buffers.half_size != ssao_half_size) {
+	if (p_ssao_buffers.half_size != ssao_half_size || p_ssao_buffers.bilateral != p_settings.bilateral) {
 		p_render_buffers->clear_context(RB_SCOPE_SSAO);
 	}
 
 	p_ssao_buffers.half_size = ssao_half_size;
+	p_ssao_buffers.bilateral = p_settings.bilateral;
+	if (p_settings.bilateral) {
+		Size2i size = (p_settings.full_screen_size + Size2i(1, 1)) / 2;
+		for (const StringName &name : { SNAME("bilateral_raw"), SNAME("bilateral_x"), SNAME("bilateral_y") }) {
+			p_render_buffers->create_texture(RB_SCOPE_SSAO, name, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, size);
+		}
+		p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_FINAL, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1);
+		return;
+	}
+
 	if (ssao_half_size) {
 		p_ssao_buffers.buffer_width = (p_settings.full_screen_size.x + 3) / 4;
 		p_ssao_buffers.buffer_height = (p_settings.full_screen_size.y + 3) / 4;
@@ -1167,7 +1183,75 @@ void SSEffects::ssao_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers
 	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_FINAL, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1);
 }
 
+void SSEffects::generate_bilateral_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_view, RID p_normal_buffer, const Projection &p_projection, const SSAOSettings &p_settings) {
+	struct PushConstant {
+		float inv_projection[16];
+		float radius;
+		float intensity;
+		float power;
+		float detail;
+		float horizon;
+		float sharpness;
+		float fade_start;
+		float fade_end;
+		float projection_scale;
+		uint32_t orthogonal;
+		uint32_t stage;
+		uint32_t pad;
+	} params = {};
+	Projection correction;
+	correction.set_depth_correction(true);
+	store_camera((correction * p_projection).inverse(), params.inv_projection);
+	params.radius = MAX(0.001f, p_settings.radius);
+	params.intensity = MAX(0.0f, p_settings.intensity);
+	params.power = MAX(0.001f, p_settings.power);
+	params.detail = CLAMP(p_settings.detail, 0.0f, 1.0f);
+	params.horizon = CLAMP(p_settings.horizon, 0.0f, 1.0f);
+	params.sharpness = 16.0f * p_settings.sharpness / params.radius;
+	params.fade_start = ssao_fadeout_from;
+	params.fade_end = MAX(ssao_fadeout_to, ssao_fadeout_from + 0.001f);
+	params.projection_scale = Math::abs(p_projection.columns[1][1]) * p_settings.full_screen_size.y * 0.25f;
+	params.orthogonal = p_projection.is_orthogonal();
+
+	const RID textures[] = {
+		p_render_buffers->get_texture_slice(RB_SCOPE_SSAO, SNAME("bilateral_raw"), p_view, 0),
+		p_render_buffers->get_texture_slice(RB_SCOPE_SSAO, SNAME("bilateral_x"), p_view, 0),
+		p_render_buffers->get_texture_slice(RB_SCOPE_SSAO, SNAME("bilateral_y"), p_view, 0),
+		p_render_buffers->get_texture_slice(RB_SCOPE_SSAO, RB_FINAL, p_view, 0),
+	};
+	const RID sampler = MaterialStorage::get_singleton()->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	const RID shader = ssao.bilateral_shader.version_get_shader(ssao.bilateral_version, 0);
+	const RD::Uniform depth(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ sampler, p_render_buffers->get_depth_texture(p_view) }));
+	const RD::Uniform normal(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ sampler, p_normal_buffer }));
+	const Size2i half_size = (p_settings.full_screen_size + Size2i(1, 1)) / 2;
+	RD *rd = RD::get_singleton();
+	rd->draw_command_begin_label("Bilateral SSAO");
+	RD::ComputeListID list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(list, ssao.bilateral_pipeline.get_rid());
+	for (uint32_t stage = 0; stage < 4; stage++) {
+		if (stage > 0) {
+			rd->compute_list_add_barrier(list);
+		}
+		params.stage = stage;
+		// Bind harmless read-only inputs for the gather pass, never alias its output.
+		const RD::Uniform previous(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 2, Vector<RID>({ sampler, stage > 0 ? textures[stage - 1] : p_normal_buffer }));
+		const RD::Uniform raw(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 3, Vector<RID>({ sampler, stage == 3 ? textures[0] : p_normal_buffer }));
+		const RD::Uniform output(RD::UNIFORM_TYPE_IMAGE, 4, Vector<RID>({ textures[stage] }));
+		rd->compute_list_bind_uniform_set(list, UniformSetCacheRD::get_singleton()->get_cache(shader, 0, depth, normal, previous, raw, output), 0);
+		rd->compute_list_set_push_constant(list, &params, sizeof(params));
+		const Size2i size = stage == 3 ? p_settings.full_screen_size : half_size;
+		rd->compute_list_dispatch_threads(list, size.x, size.y, 1);
+	}
+	rd->compute_list_end();
+	rd->draw_command_end_label();
+}
+
 void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORenderBuffers &p_ssao_buffers, uint32_t p_view, RID p_normal_buffer, const Projection &p_projection, const SSAOSettings &p_settings) {
+	if (p_settings.bilateral) {
+		generate_bilateral_ssao(p_render_buffers, p_view, p_normal_buffer, p_projection, p_settings);
+		return;
+	}
+
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL(uniform_set_cache);
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();

@@ -345,6 +345,7 @@ struct ImplementationData {
 	float ssao_light_affect;
 	float ssao_ao_affect;
 	uint pad1;
+	vec4 ssao_bilateral; // Linear tint and bilateral mode flag.
 
 	mat4 sdf_to_bounds;
 

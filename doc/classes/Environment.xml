@@ -366,6 +366,13 @@
 		<member name="ssao_ao_channel_affect" type="float" setter="set_ssao_ao_channel_affect" getter="get_ssao_ao_channel_affect" default="0.0">
 			The screen-space ambient occlusion intensity on materials that have an AO texture defined. Values higher than [code]0[/code] will make the SSAO effect visible in areas darkened by AO textures.
 		</member>
+		<member name="ssao_bilateral_enabled" type="bool" setter="set_ssao_bilateral_enabled" getter="is_ssao_bilateral_enabled" default="false">
+			Replaces the standard SSAO filter in Forward+ when [member ssao_enabled] is enabled. Uses 12 samples at half resolution, two depth-aware five-tap filters and a depth-aware full-resolution resolve. Project-wide SSAO quality, half-size, blur count and adaptive target only affect the standard algorithm.
+			[member ssao_detail] blends back unfiltered visibility from 0 to 1. [member ssao_sharpness] controls depth rejection relative to [member ssao_radius]. [member ssao_light_affect] controls direct light independently of the material AO channel. This filter also attenuates indirect diffuse lighting from AyionphosGI, in addition to its own short-range occlusion.
+		</member>
+		<member name="ssao_bilateral_tint" type="Color" setter="set_ssao_bilateral_tint" getter="get_ssao_bilateral_tint" default="Color(0, 0, 0, 1)">
+			Color at full occlusion for [member ssao_bilateral_enabled]. Black produces neutral attenuation. White disables attenuation. The color is converted from sRGB to linear before blending. Alpha is ignored.
+		</member>
 		<member name="ssao_detail" type="float" setter="set_ssao_detail" getter="get_ssao_detail" default="0.5">
 			Sets the strength of the additional level of detail for the screen-space ambient occlusion effect. A high value makes the detail pass more prominent, but it may contribute to aliasing in your final image.
 		</member>

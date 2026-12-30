@@ -797,6 +797,7 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 		}
 	}
 
+	scene_state.ubo.ssao_bilateral[3] = 0.0f;
 	if (get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_UNSHADED) {
 		scene_state.ubo.ss_effects_flags = 0;
 	} else if (p_render_data->reflection_probe.is_null() && is_environment(p_render_data->environment)) {
@@ -805,6 +806,13 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 		uint32_t ss_flags = 0;
 		if (p_opaque_render_buffers) {
 			ss_flags |= environment_get_ssao_enabled(p_render_data->environment) ? SCREEN_SPACE_EFFECTS_FLAGS_USE_SSAO : 0;
+			if ((ss_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_SSAO) && environment_get_ssao_bilateral_enabled(p_render_data->environment)) {
+				const Color tint = environment_get_ssao_bilateral_tint(p_render_data->environment).srgb_to_linear().clamp();
+				scene_state.ubo.ssao_bilateral[0] = tint.r;
+				scene_state.ubo.ssao_bilateral[1] = tint.g;
+				scene_state.ubo.ssao_bilateral[2] = tint.b;
+				scene_state.ubo.ssao_bilateral[3] = 1.0f;
+			}
 			ss_flags |= (!compact_layout && environment_get_ssil_enabled(p_render_data->environment)) ? SCREEN_SPACE_EFFECTS_FLAGS_USE_SSIL : 0;
 			ss_flags |= environment_get_ssr_enabled(p_render_data->environment) ? SCREEN_SPACE_EFFECTS_FLAGS_USE_SSR : 0;
 			ss_flags |= (!compact_layout && bool(GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/contact_shadow/enabled"))) ? SCREEN_SPACE_EFFECTS_FLAGS_USE_SSCS : 0;
@@ -1497,6 +1505,7 @@ void RenderForwardClustered::_process_ssao(Ref<RenderSceneBuffersRD> p_render_bu
 	RENDER_TIMESTAMP("Process SSAO");
 
 	RendererRD::SSEffects::SSAOSettings settings;
+	settings.bilateral = environment_get_ssao_bilateral_enabled(p_environment);
 	settings.radius = environment_get_ssao_radius(p_environment);
 	settings.intensity = environment_get_ssao_intensity(p_environment);
 	settings.power = environment_get_ssao_power(p_environment);
@@ -1792,10 +1801,11 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 		// drawcalls per eye/view. It will all sync up at the barrier.
 
 		if (p_use_ssao || p_use_ssil) {
-			RENDER_TIMESTAMP("Prepare Depth for SSAO/SSIL");
-			// Convert our depth buffer data to linear data in
-			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
-				ss_effects->downsample_depth(rb, v, p_render_data->scene_data->view_projection[v]);
+			if (p_use_ssil || !environment_get_ssao_bilateral_enabled(p_render_data->environment)) {
+				RENDER_TIMESTAMP("Prepare Depth for SSAO/SSIL");
+				for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+					ss_effects->downsample_depth(rb, v, p_render_data->scene_data->view_projection[v]);
+				}
 			}
 
 			if (p_use_ssao) {

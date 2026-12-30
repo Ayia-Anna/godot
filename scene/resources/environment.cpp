@@ -345,6 +345,24 @@ float Environment::get_ssao_intensity() const {
 	return ssao_intensity;
 }
 
+void Environment::set_ssao_bilateral_enabled(bool p_enabled) {
+	ssao_bilateral_enabled = p_enabled;
+	_update_ssao();
+}
+
+bool Environment::is_ssao_bilateral_enabled() const {
+	return ssao_bilateral_enabled;
+}
+
+void Environment::set_ssao_bilateral_tint(const Color &p_tint) {
+	ssao_bilateral_tint = p_tint;
+	_update_ssao();
+}
+
+Color Environment::get_ssao_bilateral_tint() const {
+	return ssao_bilateral_tint;
+}
+
 void Environment::set_ssao_power(float p_power) {
 	ssao_power = p_power;
 	_update_ssao();
@@ -400,6 +418,7 @@ float Environment::get_ssao_ao_channel_affect() const {
 }
 
 void Environment::_update_ssao() {
+	RS::get_singleton()->environment_set_ssao_bilateral(environment, ssao_bilateral_enabled, ssao_bilateral_tint);
 	RS::get_singleton()->environment_set_ssao(
 			environment,
 			ssao_enabled,
@@ -1544,6 +1563,10 @@ void Environment::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_ssao_radius"), &Environment::get_ssao_radius);
 	ClassDB::bind_method(D_METHOD("set_ssao_intensity", "intensity"), &Environment::set_ssao_intensity);
 	ClassDB::bind_method(D_METHOD("get_ssao_intensity"), &Environment::get_ssao_intensity);
+	ClassDB::bind_method(D_METHOD("set_ssao_bilateral_enabled", "enabled"), &Environment::set_ssao_bilateral_enabled);
+	ClassDB::bind_method(D_METHOD("is_ssao_bilateral_enabled"), &Environment::is_ssao_bilateral_enabled);
+	ClassDB::bind_method(D_METHOD("set_ssao_bilateral_tint", "tint"), &Environment::set_ssao_bilateral_tint);
+	ClassDB::bind_method(D_METHOD("get_ssao_bilateral_tint"), &Environment::get_ssao_bilateral_tint);
 	ClassDB::bind_method(D_METHOD("set_ssao_power", "power"), &Environment::set_ssao_power);
 	ClassDB::bind_method(D_METHOD("get_ssao_power"), &Environment::get_ssao_power);
 	ClassDB::bind_method(D_METHOD("set_ssao_detail", "detail"), &Environment::set_ssao_detail);
@@ -1561,6 +1584,8 @@ void Environment::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ssao_enabled", PROPERTY_HINT_GROUP_ENABLE), "set_ssao_enabled", "is_ssao_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssao_radius", PROPERTY_HINT_RANGE, "0.01,16,0.01,or_greater"), "set_ssao_radius", "get_ssao_radius");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssao_intensity", PROPERTY_HINT_RANGE, "0,16,0.01,or_greater"), "set_ssao_intensity", "get_ssao_intensity");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ssao_bilateral_enabled"), "set_ssao_bilateral_enabled", "is_ssao_bilateral_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "ssao_bilateral_tint", PROPERTY_HINT_COLOR_NO_ALPHA), "set_ssao_bilateral_tint", "get_ssao_bilateral_tint");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssao_power", PROPERTY_HINT_EXP_EASING, "positive_only"), "set_ssao_power", "get_ssao_power");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssao_detail", PROPERTY_HINT_RANGE, "0,5,0.01"), "set_ssao_detail", "get_ssao_detail");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssao_horizon", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_ssao_horizon", "get_ssao_horizon");

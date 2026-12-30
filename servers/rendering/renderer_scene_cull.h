@@ -1324,6 +1324,7 @@ public:
 	PASS1(environment_set_ssr_roughness_quality, RSE::EnvironmentSSRRoughnessQuality)
 
 	// SSAO
+	PASS3(environment_set_ssao_bilateral, RID, bool, const Color &)
 	PASS10(environment_set_ssao, RID, bool, float, float, float, float, float, float, float, float)
 
 	PASS1RC(bool, environment_get_ssao_enabled, RID)

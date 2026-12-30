@@ -138,6 +138,8 @@ private:
 
 	// SSAO
 	bool ssao_enabled = false;
+	bool ssao_bilateral_enabled = false;
+	Color ssao_bilateral_tint;
 	float ssao_radius = 1.0;
 	float ssao_intensity = 2.0;
 	float ssao_power = 1.5;
@@ -353,6 +355,10 @@ public:
 	// SSAO
 	void set_ssao_enabled(bool p_enabled);
 	bool is_ssao_enabled() const;
+	void set_ssao_bilateral_enabled(bool p_enabled);
+	bool is_ssao_bilateral_enabled() const;
+	void set_ssao_bilateral_tint(const Color &p_tint);
+	Color get_ssao_bilateral_tint() const;
 	void set_ssao_radius(float p_radius);
 	float get_ssao_radius() const;
 	void set_ssao_intensity(float p_intensity);

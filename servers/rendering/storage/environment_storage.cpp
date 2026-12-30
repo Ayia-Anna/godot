@@ -694,6 +694,25 @@ float RendererEnvironmentStorage::environment_get_ssr_depth_tolerance(RID p_env)
 
 // SSAO
 
+void RendererEnvironmentStorage::environment_set_ssao_bilateral(RID p_env, bool p_enabled, const Color &p_tint) {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL(env);
+	env->ssao_bilateral_enabled = p_enabled;
+	env->ssao_bilateral_tint = p_tint;
+}
+
+bool RendererEnvironmentStorage::environment_get_ssao_bilateral_enabled(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, false);
+	return env->ssao_bilateral_enabled;
+}
+
+Color RendererEnvironmentStorage::environment_get_ssao_bilateral_tint(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, Color());
+	return env->ssao_bilateral_tint;
+}
+
 void RendererEnvironmentStorage::environment_set_ssao(RID p_env, bool p_enable, float p_radius, float p_intensity, float p_power, float p_detail, float p_horizon, float p_sharpness, float p_light_affect, float p_ao_channel_affect) {
 	Environment *env = environment_owner.get_or_null(p_env);
 	ERR_FAIL_NULL(env);

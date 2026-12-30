@@ -213,7 +213,10 @@ public:
 	virtual void environment_set_ssr_roughness_quality(RSE::EnvironmentSSRRoughnessQuality p_quality) = 0;
 
 	// SSAO
+	void environment_set_ssao_bilateral(RID p_env, bool p_enabled, const Color &p_tint);
 	void environment_set_ssao(RID p_env, bool p_enable, float p_radius, float p_intensity, float p_power, float p_detail, float p_horizon, float p_sharpness, float p_light_affect, float p_ao_channel_affect);
+	bool environment_get_ssao_bilateral_enabled(RID p_env) const { return environment_storage.environment_get_ssao_bilateral_enabled(p_env); }
+	Color environment_get_ssao_bilateral_tint(RID p_env) const { return environment_storage.environment_get_ssao_bilateral_tint(p_env); }
 	bool environment_get_ssao_enabled(RID p_env) const;
 	float environment_get_ssao_radius(RID p_env) const;
 	float environment_get_ssao_intensity(RID p_env) const;

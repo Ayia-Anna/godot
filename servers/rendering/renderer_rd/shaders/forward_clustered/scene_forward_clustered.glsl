@@ -1226,6 +1226,7 @@ void fragment_shader(in SceneData scene_data) {
 
 	float ao = 1.0;
 	float ao_light_affect = 0.0;
+	float bilateral_direct = 1.0;
 
 	float alpha_highp = float(instances.data[instance_index].flags >> INSTANCE_FLAGS_FADE_SHIFT) / float(255.0);
 
@@ -2141,13 +2142,20 @@ void fragment_shader(in SceneData scene_data) {
 	}
 #endif // !USE_LIGHTMAP
 
+	vec3 bilateral_ambient = vec3(1.0);
 	if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_SSAO)) {
 #ifdef USE_MULTIVIEW
 		float ssao = texture(sampler2DArray(ao_buffer, SAMPLER_LINEAR_CLAMP), vec3(screen_uv, ViewIndex)).r;
 #else
 		float ssao = texture(sampler2D(ao_buffer, SAMPLER_LINEAR_CLAMP), screen_uv).r;
 #endif
-		ao = min(ao, ssao);
+		if (implementation_data.ssao_bilateral.w > 0.0) {
+			// Keep material AO independent. Apply only the additional loss of visibility.
+			bilateral_ambient = min(vec3(1.0), mix(implementation_data.ssao_bilateral.rgb, vec3(1.0), ssao) / max(ao, 0.0001));
+			bilateral_direct = mix(1.0, ssao, implementation_data.ssao_light_affect);
+		} else {
+			ao = min(ao, ssao);
+		}
 		ao_light_affect = mix(ao_light_affect, max(ao_light_affect, implementation_data.ssao_light_affect), implementation_data.ssao_ao_affect);
 	}
 
@@ -2311,6 +2319,7 @@ void fragment_shader(in SceneData scene_data) {
 		indirect_specular_light *= specular_occlusion;
 #endif // BENT_NORMAL_MAP_USED
 #endif // SPECULAR_OCCLUSION_DISABLED
+		ambient_light *= bilateral_ambient;
 		ambient_light *= albedo.rgb;
 
 #ifndef WEBGPU_COMPACT_LAYOUT
@@ -3201,8 +3210,14 @@ void fragment_shader(in SceneData scene_data) {
 	diffuse_light *= albedo; // ambient must be multiplied by albedo at the end
 
 	// apply direct light AO
-	diffuse_light *= ao;
-	direct_specular_light *= ao;
+	if (bilateral_direct < 1.0) {
+		vec3 visibility = min(vec3(ao), mix(implementation_data.ssao_bilateral.rgb, vec3(1.0), bilateral_direct));
+		diffuse_light *= visibility;
+		direct_specular_light *= visibility;
+	} else {
+		diffuse_light *= ao;
+		direct_specular_light *= ao;
+	}
 
 	// apply metallic
 	diffuse_light *= 1.0 - metallic;

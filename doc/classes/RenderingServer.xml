@@ -1486,6 +1486,15 @@
 				Sets the variables to be used with the screen-space ambient occlusion (SSAO) post-process effect. See [Environment] for more details.
 			</description>
 		</method>
+		<method name="environment_set_ssao_bilateral">
+			<return type="void" />
+			<param index="0" name="env" type="RID" />
+			<param index="1" name="enabled" type="bool" />
+			<param index="2" name="tint" type="Color" />
+			<description>
+				Selects the bilateral SSAO algorithm and its tint for the specified environment. See [member Environment.ssao_bilateral_enabled] and [member Environment.ssao_bilateral_tint]. Enable SSAO separately with [method environment_set_ssao].
+			</description>
+		</method>
 		<method name="environment_set_ssao_quality">
 			<return type="void" />
 			<param index="0" name="quality" type="int" enum="RenderingServer.EnvironmentSSAOQuality" />

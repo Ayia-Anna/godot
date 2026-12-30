@@ -39,6 +39,7 @@
 #include "servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_resolve.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ss_effects_downsample.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ssao.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/effects/ssao_bilateral.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ssao_blur.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ssao_importance_map.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ssao_interleave.glsl.gen.h"
@@ -123,6 +124,7 @@ public:
 	void ssao_set_quality(RSE::EnvironmentSSAOQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to);
 
 	struct SSAORenderBuffers {
+		bool bilateral = false;
 		bool half_size = false;
 		int buffer_width;
 		int buffer_height;
@@ -131,6 +133,7 @@ public:
 	};
 
 	struct SSAOSettings {
+		bool bilateral = false;
 		float radius = 1.0;
 		float intensity = 2.0;
 		float power = 1.5;
@@ -411,6 +414,10 @@ private:
 	};
 
 	struct SSAO {
+		SsaoBilateralShaderRD bilateral_shader;
+		RID bilateral_version;
+		PipelineDeferredRD bilateral_pipeline;
+
 		SSAOGatherPushConstant gather_push_constant;
 		SsaoShaderRD gather_shader;
 		RID gather_shader_version;
@@ -432,6 +439,7 @@ private:
 		PipelineDeferredRD pipelines[SSAO_MAX];
 	} ssao;
 
+	void generate_bilateral_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_view, RID p_normal_buffer, const Projection &p_projection, const SSAOSettings &p_settings);
 	void gather_ssao(RD::ComputeListID p_compute_list, const RID *p_ao_slices, const SSAOSettings &p_settings, bool p_adaptive_base_pass, RID p_gather_uniform_set, RID p_importance_map_uniform_set);
 
 	/* Screen Space Reflection */
