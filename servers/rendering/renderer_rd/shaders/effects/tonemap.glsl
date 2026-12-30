@@ -244,6 +244,7 @@ vec3 srgb_to_linear(vec3 color) {
 #define TONEMAPPER_FILMIC 2
 #define TONEMAPPER_ACES 3
 #define TONEMAPPER_AGX 4
+#define TONEMAPPER_ACES_FILM 5
 
 layout(set = 3, binding = 1) uniform sampler2D grading_parameters;
 layout(set = 3, binding = 2) uniform sampler2D vignette_texture;
@@ -264,6 +265,11 @@ vec3 apply_tonemapping(vec3 color) { // inputs are LINEAR
 		return tonemap_filmic(color);
 	} else if (params.tonemapper == TONEMAPPER_ACES) {
 		return tonemap_aces(color);
+	} else if (params.tonemapper == TONEMAPPER_ACES_FILM) {
+		// Narkowicz ACES Film fit, per channel. The curve reaches 1 before 8.
+		// Bound HDR input to avoid overflow with half precision intermediates.
+		vec3 x = min(color, vec3(8.0));
+		return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 	} else { // TONEMAPPER_AGX
 		return tonemap_agx(color);
 	}

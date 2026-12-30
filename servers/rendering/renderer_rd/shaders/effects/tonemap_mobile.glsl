@@ -73,6 +73,7 @@ layout(constant_id = 9) const bool tonemapper_reinhard = false;
 layout(constant_id = 10) const bool tonemapper_filmic = false;
 layout(constant_id = 11) const bool tonemapper_aces = false;
 layout(constant_id = 12) const bool tonemapper_agx = false;
+layout(constant_id = 19) const bool tonemapper_aces_film = false;
 layout(constant_id = 13) const bool glow_mode_add = false;
 layout(constant_id = 14) const bool glow_mode_screen = false;
 layout(constant_id = 15) const bool glow_mode_softlight = false;
@@ -269,6 +270,11 @@ vec3 apply_tonemapping(vec3 color) { // inputs are LINEAR
 		return tonemap_filmic(color);
 	} else if (tonemapper_aces) {
 		return tonemap_aces(color);
+	} else if (tonemapper_aces_film) {
+		// Narkowicz ACES Film fit, per channel. The curve reaches 1 before 8.
+		// Bound HDR input to avoid overflow with half precision intermediates.
+		vec3 x = min(color, vec3(8.0));
+		return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 	} else { // tonemapper_agx
 		return tonemap_agx(color);
 	}
