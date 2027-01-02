@@ -77,7 +77,7 @@ func require(ok: bool, message: String) -> void:
 	if not ok and not failures.has(message):
 		failures.append(message)
 
-func _ready() -> void:
+func setup_network() -> void:
 	open.setup(self, 3)
 	loop.setup(self, 2)
 	add_child(cape)
@@ -90,6 +90,9 @@ func _ready() -> void:
 	camera.position = Vector3(0, -0.3, 3)
 	add_child(camera)
 	add_child(wind)
+
+func _ready() -> void:
+	setup_network()
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--images="):
 			checking = true
