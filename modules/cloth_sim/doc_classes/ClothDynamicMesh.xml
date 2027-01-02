@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ClothDynamicMesh" inherits="ArrayMesh" experimental="Only single-surface cloth output is supported." api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A dynamic mesh for uploading cloth vertex positions and tangent frames.
+	</brief_description>
+	<description>
+		Create one uncompressed 3D surface with [constant Mesh.ARRAY_FLAG_USE_DYNAMIC_UPDATE], normals and tangents, without skinning or blend shapes. Use a separate mesh for each instance.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="update_vertices">
+			<return type="int" enum="Error" />
+			<param index="0" name="positions" type="PackedVector3Array" />
+			<param index="1" name="normals" type="PackedVector3Array" />
+			<param index="2" name="tangents" type="PackedFloat32Array" />
+			<description>
+				Updates the existing vertices and custom bounding box. Provide one position, one unit normal and four tangent components (unit direction and a sign of 1 or -1) per vertex. Returns [constant OK] on success, [constant ERR_UNAVAILABLE] for unsupported surfaces, or [constant ERR_INVALID_PARAMETER] for invalid vertex data.
+			</description>
+		</method>
+	</methods>
+</class>

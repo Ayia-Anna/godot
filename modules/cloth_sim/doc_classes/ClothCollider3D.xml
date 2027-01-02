@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ClothCollider3D" inherits="Node3D" api_type="core" experimental="Cloth environment." xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Point and edge collider for bone or mesh cloth.
+	</brief_description>
+	<description>
+		Add as a direct child or share using [member ClothRigModifier3D.collider_paths]. The plane normal follows positive local Y. Use positive uniform scale.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="symmetry" type="int" setter="set_symmetry" getter="get_symmetry" default="0">
+			Adds a reflected shape about the parent or selected bone origin.
+		</member>
+		<member name="axis" type="int" setter="set_axis" getter="get_axis" default="1">
+			Local capsule axis X (0), Y (1) or Z (2).
+		</member>
+		<member name="centered" type="bool" setter="set_centered" getter="get_centered" default="false">
+			Place the midpoint between sphere centers at [member center]. When disabled, the first sphere starts at [member center].
+		</member>
+		<member name="reversed" type="bool" setter="set_reversed" getter="get_reversed" default="false">
+			Reverses the selected capsule axis.
+		</member>
+		<member name="bone_name" type="StringName" setter="set_bone_name" getter="get_bone_name" default="&amp;&quot;&quot;">
+			When set, interprets the local transform relative to this input bone. Otherwise uses the node's world transform.
+		</member>
+		<member name="enabled" type="bool" setter="set_enabled" getter="is_enabled" default="true">
+			Enables collision sampling independently of visibility. Disabling a shape preserves particle history.
+		</member>
+		<member name="end_radius" type="float" setter="set_end_radius" getter="get_end_radius" default="0.1">
+			Radius at the end of the capsule.
+		</member>
+		<member name="segment_length" type="float" setter="set_segment_length" getter="get_segment_length" default="0.3">
+			Distance between the two sphere centers, excluding both cap radii.
+		</member>
+		<member name="radius" type="float" setter="set_radius" getter="get_radius" default="0.1">
+			Sphere radius or radius at the start of the capsule.
+		</member>
+		<member name="shape" type="int" setter="set_shape" getter="get_shape" default="0">
+			Selects sphere (0), tapered capsule (1), or plane (2).
+		</member>
+		<member name="center" type="Vector3" setter="set_center" getter="get_center" default="Vector3(0, 0, 0)">
+			Local offset of the collider.
+		</member>
+	</members>
+</class>

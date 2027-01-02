@@ -1,0 +1,7 @@
+config_version=5
+[application]
+config/name="Cloth M6"
+run/main_scene="res://checks.tscn"
+[display]
+window/size/viewport_width=320
+window/size/viewport_height=200

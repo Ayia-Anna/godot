@@ -1,0 +1,432 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ClothRigModifier3D" inherits="SkeletonModifier3D" api_type="core" experimental="Bone cloth simulation." xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Simulates one or more bone chains after animation and IK.
+	</brief_description>
+	<description>
+		Add to a [Skeleton3D] after IK. Set [member mode] and [member bone_name]. Provide [member tip_bone_name] or enable [member include_descendants]. Each bone on the path is one particle. Add [ClothCollider3D] children for point contacts. Use a nonzero uniform scale for the skeleton and positive uniform bone scales. Leave [member SkeletonModifier3D.influence] at one and animate [member blend_weight]. Read the result during [signal Skeleton3D.skeleton_updated].
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_contact_lines" qualifiers="const">
+			<return type="PackedVector3Array" />
+			<description>
+				World-space segment pairs from the last substep. The vector records the deepest projection, independent of friction. Suitable for ImmediateMesh lines.
+			</description>
+		</method>
+		<method name="build">
+			<return type="bool" />
+			<description>
+				Validate and prepare the selected topology. The modifier initializes simulation on the next skeleton update.
+			</description>
+		</method>
+		<method name="capture_initial_pose">
+			<return type="bool" />
+			<description>
+				Store the current animation as a reusable prebuild pose.
+			</description>
+		</method>
+		<method name="replace_bones">
+			<return type="bool" />
+			<param index="0" name="mapping" type="Dictionary" />
+			<description>
+				Atomically remap configured bone names. Rejects missing names, duplicate destinations and invalid paths.
+			</description>
+		</method>
+		<method name="get_simulation_bones">
+			<return type="PackedStringArray" />
+			<description>
+				Returns selected bones in topology order.
+			</description>
+		</method>
+		<method name="get_bone_preview" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Builds the connection preview without advancing the solver. Returns skeleton-local positions, paired edge indices, normalized depth, particle radii in bind units and fixed and excluded flags in simulation order. Returns an empty dictionary for an invalid chain or mesh driver.
+			</description>
+		</method>
+		<method name="get_connection_lines" qualifiers="const">
+			<return type="PackedVector3Array" />
+			<description>
+				Returns endpoint pairs for the active constraints in skeleton space.
+			</description>
+		</method>
+		<method name="get_visibility_state" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns Active (0), Reset (1), Keep (2) or Distant (3).
+			</description>
+		</method>
+		<method name="add_force">
+			<return type="void" />
+			<param index="0" name="direction" type="Vector3" />
+			<param index="1" name="velocity" type="float" />
+			<param index="2" name="force_mode" type="int" enum="ClothRigModifier3D.ForceMode" default="0" />
+			<description>
+				Queues the last valid force until a simulation step runs. Velocity change modes first clear velocity. Modes without depth ignore particle mass.
+			</description>
+		</method>
+		<method name="clear_profile_overrides">
+			<return type="void" />
+			<description>
+				Restores the gravity direction and physical scalars to [member profile] values or native defaults. Timing and blend settings are independent.
+			</description>
+		</method>
+		<method name="get_collider_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of distinct active collision shapes sampled in the last update.
+			</description>
+		</method>
+		<method name="get_discarded_time" qualifiers="const">
+			<return type="float" />
+			<description>
+				Returns seconds discarded by the step cap since the last reset.
+			</description>
+		</method>
+		<method name="get_effective_weight" qualifiers="const">
+			<return type="float" />
+			<description>
+				Returns the combined stabilization, blend and distance weight.
+			</description>
+		</method>
+		<method name="get_last_steps" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of steps consumed in the last chain callback.
+			</description>
+		</method>
+		<method name="get_max_speed" qualifiers="const">
+			<return type="float" />
+			<description>
+				Returns the largest integrated particle speed in the last chain callback.
+			</description>
+		</method>
+		<method name="reset_to_pose">
+			<return type="void" />
+			<description>
+				Clears motion history and initializes from the next input pose.
+			</description>
+		</method>
+		<method name="set_frozen">
+			<return type="void" />
+			<param index="0" name="frozen" type="bool" />
+			<description>
+				While frozen, reapplies the previous local transforms without integrating. Resuming transports particles into the current parent frame and discards elapsed time. Use [method reset_to_pose] for a fresh start.
+			</description>
+		</method>
+		<method name="set_pause_mesh_updates">
+			<return type="void" />
+			<param index="0" name="skip" type="bool" />
+			<description>
+				When enabled, simulation continues without modifying the skeleton.
+			</description>
+		</method>
+		<method name="teleport">
+			<return type="void" />
+			<param index="0" name="delta" type="Transform3D" />
+			<description>
+				Moves all history by a rigid world transform. Call before the first update after moving the character. For scale changes, use [method reset_to_pose].
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="keep_on_disable" type="bool" setter="set_keep_on_disable" getter="get_keep_on_disable" default="false">
+			Keep the last simulation state while disabled. Mesh targets shared by separate drivers release ownership on disable.
+		</member>
+		<member name="use_project_clock" type="bool" setter="set_use_project_clock" getter="get_use_project_clock" default="false">
+			Use the project cloth frequency and step budget. The global time scale also multiplies the local scale when this is disabled.
+		</member>
+		<member name="discover_wind" type="bool" setter="set_discover_wind" getter="get_discover_wind" default="false">
+			Include zones registered in this World3D after explicit paths, ignoring duplicate zones.
+		</member>
+		<member name="initial_pose" type="Dictionary" setter="set_initial_pose" getter="get_initial_pose" default="{}">
+			Optional reusable skeleton-space pose by bone name. Use capture_initial_pose() to create it. Invalid or incomplete poses fall back to the live animation.
+		</member>
+		<member name="collision_partner" type="NodePath" setter="set_collision_partner" getter="get_collision_partner" default="NodePath(&quot;&quot;)">
+			One-way collision against the current output of a BoneCloth partner in this world.
+		</member>
+		<member name="self_collision" type="bool" setter="set_self_collision" getter="get_self_collision" default="false">
+			Resolve internal contacts for BoneCloth. BoneSpring ignores this option.
+		</member>
+		<member name="surface_twist" type="bool" setter="set_surface_twist" getter="get_surface_twist" default="false">
+			Use triangle frame rotation for bones on connected surfaces.
+		</member>
+		<member name="excluded_branches" type="PackedStringArray" setter="set_excluded_branches" getter="get_excluded_branches" default="PackedStringArray()">
+			Bone names whose entire subtrees are skipped.
+		</member>
+		<member name="include_descendants" type="bool" setter="set_include_descendants" getter="get_include_descendants" default="false">
+			Collect the entire subtree from bone_name instead of using the tip.
+		</member>
+		<member name="additional_wind_paths" type="NodePath[]" setter="set_additional_wind_paths" getter="get_additional_wind_paths" default="Array[NodePath]([])">
+			Additional wind zones. The smallest enclosing non-additive zone wins. Up to three distinct additive zones can also contribute.
+		</member>
+		<member name="connection_mode" type="int" setter="set_connection_mode" getter="get_connection_mode" default="0">
+			Selects Line (0), Automatic (1), Loop (2), or Open (3). The first registered child sets the main direction at a fork.
+		</member>
+		<member name="connection_groups" type="PackedInt32Array" setter="set_connection_groups" getter="get_connection_groups" default="PackedInt32Array()">
+			Optional layer ID per distinct root, in registration order. Separate layers never connect.
+		</member>
+		<member name="wind_path" type="NodePath" setter="set_wind_path" getter="get_wind_path" default="NodePath()">
+			Path to a [ClothWindZone3D] in the same world.
+		</member>
+		<member name="wind_influence" type="float" setter="set_wind_influence" getter="get_wind_influence" default="1.0">
+			Multiplier for the sampled wind acceleration.
+		</member>
+		<member name="wind_depth_falloff" type="float" setter="set_wind_depth_falloff" getter="get_wind_depth_falloff" default="0.0">
+			Blends uniform wind toward depth squared.
+		</member>
+		<member name="bending" type="float" setter="set_bending" getter="get_bending" default="1.0">
+			Bending and volume preservation strength at shared triangle edges.
+		</member>
+		<member name="edge_collision" type="bool" setter="set_edge_collision" getter="get_edge_collision" default="false">
+			Projects edge interiors against sphere and capsule colliders.
+		</member>
+		<member name="camera_culling" type="int" setter="set_camera_culling" getter="get_camera_culling" default="0">
+			Frustum policy. Off (0) always simulates, Reset (1) restores the input, Keep (2) preserves the last deformation.
+		</member>
+		<member name="cull_distance" type="float" setter="set_cull_distance" getter="get_cull_distance" default="0.0">
+			Stop simulation beyond this distance in world units. Zero disables distance culling.
+		</member>
+		<member name="fade_ratio" type="float" setter="set_fade_ratio" getter="get_fade_ratio" default="0.2">
+			Fraction of the distance range over which the simulated result fades out.
+		</member>
+		<member name="distance_reference" type="NodePath" setter="set_distance_reference" getter="get_distance_reference" default="NodePath()">
+			Node to measure distance from. Defaults to the viewport camera.
+		</member>
+		<member name="additional_chains" type="PackedStringArray" setter="set_additional_chains" getter="get_additional_chains" default="PackedStringArray()">
+			Additional root and tip names as consecutive pairs. Forks can share a common prefix when their roots match and neither path ends on the shared segment. Each root may have a different parent. They share one clock, profile and set of contacts.
+		</member>
+		<member name="anchor_inertia" type="float" setter="set_anchor_inertia" getter="get_anchor_inertia" default="0.0">
+			How much anchor motion contributes to inertia. Zero follows the anchor rigidly, one ignores the anchor. Translation and rotation are weighted about the previous component origin.
+		</member>
+		<member name="anchor_path" type="NodePath" setter="set_anchor_path" getter="get_anchor_path" default="NodePath(&quot;&quot;)">
+			Optional [Node3D] reference, such as a moving vehicle. Rigid motion carries particles and contact history. World geometry is sampled again each update, retaining its motion relative to the vehicle.
+		</member>
+		<member name="angle_limit" type="float" setter="set_angle_limit" getter="get_angle_limit" default="180.0">
+			Maximum angle in degrees relative to the simulated parent before motion and contact correction.
+		</member>
+		<member name="angle_recovery_stiffness" type="float" setter="set_angle_recovery_stiffness" getter="get_angle_recovery_stiffness" default="0.2">
+			Strength of angular recovery toward the input pose.
+		</member>
+		<member name="backstop_radius" type="float" setter="set_backstop_radius" getter="get_backstop_radius" default="0.0">
+			Radius of the exclusion sphere behind the animated local positive Z axis. Zero disables it.
+		</member>
+		<member name="blend_weight" type="float" setter="set_blend_weight" getter="get_blend_weight" default="1.0">
+			Blends the simulated positions with the current animation.
+		</member>
+		<member name="bone_name" type="StringName" setter="set_bone_name" getter="get_bone_name" default="&amp;&quot;&quot;">
+			Root of the chain.
+		</member>
+		<member name="collider_paths" type="NodePath[]" setter="set_collider_paths" getter="get_collider_paths" default="Array[NodePath]([])">
+			External [ClothCollider3D] paths relative to this modifier. Duplicates and missing nodes are ignored.
+		</member>
+		<member name="damping" type="float" setter="set_damping" getter="get_damping" default="0.05">
+			Serialized damping, scaled to 20 percent at 90 Hz.
+		</member>
+		<member name="distance_stiffness" type="float" setter="set_distance_stiffness" getter="get_distance_stiffness" default="1.0">
+			Segment length stiffness in BoneCloth mode.
+		</member>
+		<member name="distance_weight" type="float" setter="set_distance_weight" getter="get_distance_weight" default="1.0">
+			Additional fade weight supplied by the caller.
+		</member>
+		<member name="frequency" type="int" setter="set_frequency" getter="get_frequency" default="90">
+			Fixed simulation rate in Hz, between 30 and 150.
+		</member>
+		<member name="friction" type="float" setter="set_friction" getter="get_friction" default="0.0">
+			Contact friction from 0 to 1. Reduces tangential slip and increases the effective mass of contacting particles.
+		</member>
+		<member name="gravity" type="float" setter="set_gravity" getter="get_gravity" default="5.0">
+			Gravity magnitude in metres per second squared. BoneSpring ignores gravity.
+		</member>
+		<member name="gravity_direction" type="Vector3" setter="set_gravity_direction" getter="get_gravity_direction" default="Vector3(0, -1, 0)">
+			Normalized world direction of gravity. A zero vector disables gravity. Inherits [member ClothProfile.gravity_direction] unless overridden.
+		</member>
+		<member name="gravity_falloff" type="float" setter="set_gravity_falloff" getter="get_gravity_falloff" default="0.0">
+			Reduces gravity when the reference orientation matches its initial direction.
+		</member>
+		<member name="local_inertia" type="float" setter="set_local_inertia" getter="get_local_inertia" default="1.0">
+			Amount of inertia retained during animation relative to the skeleton.
+		</member>
+		<member name="max_steps" type="int" setter="set_max_steps" getter="get_max_steps" default="3">
+			Maximum number of steps per callback, between 1 and 5.
+		</member>
+		<member name="mode" type="int" setter="set_mode" getter="get_mode" enum="ClothRigModifier3D.Mode" default="0">
+			Selects the bone operation.
+		</member>
+		<member name="max_displacement" type="float" setter="set_max_displacement" getter="get_max_displacement" default="0.0">
+			Maximum excursion around each moving bone in metres. Zero disables the constraint.
+		</member>
+		<member name="spring_normal_ratio" type="float" setter="set_spring_normal_ratio" getter="get_spring_normal_ratio" default="1.0">
+			BoneSpring root excursion along the selected normal axis, as a fraction of the spherical limit.
+		</member>
+		<member name="prediction" type="bool" setter="set_prediction" getter="get_prediction" default="true">
+			Interpolates toward a predicted display position, including on frames with no integration step.
+		</member>
+		<member name="profile" type="ClothProfile" setter="set_profile" getter="get_profile">
+			Shared physical parameters. Scalar and gravity direction edits override individual values locally. Restoring a property to its profile value resumes inheritance. Depth curves still apply.
+		</member>
+		<member name="particle_radius" type="float" setter="set_particle_radius" getter="get_particle_radius" default="0.02">
+			Particle collision radius in metres.
+		</member>
+		<member name="root_rotation_weight" type="float" setter="set_root_rotation_weight" getter="get_root_rotation_weight" default="0.5">
+			Rotation contribution at the start of the chain.
+		</member>
+		<member name="world_angular_speed_limit" type="float" setter="set_world_angular_speed_limit" getter="get_world_angular_speed_limit" default="-1.0">
+			Maximum world angular speed contributing to inertia in degrees per second. Use -1 to disable.
+		</member>
+		<member name="joint_rotation_blend" type="float" setter="set_joint_rotation_blend" getter="get_joint_rotation_blend" default="0.5">
+			Relative contribution of the outgoing segment to interior bone rotation.
+		</member>
+		<member name="particle_speed_limit" type="float" setter="set_particle_speed_limit" getter="get_particle_speed_limit" default="10.0">
+			Maximum integrated particle speed in metres per second before centrifugal acceleration. Set to -1 to disable.
+		</member>
+		<member name="spring_max_offset" type="float" setter="set_spring_max_offset" getter="get_spring_max_offset" default="0.1">
+			Root excursion limit used during the BoneSpring prediction step, in metres.
+		</member>
+		<member name="spring_stiffness" type="float" setter="set_spring_stiffness" getter="get_spring_stiffness" default="0.04">
+			Restoring strength of the BoneSpring root.
+		</member>
+		<member name="stabilization_time" type="float" setter="set_stabilization_time" getter="get_stabilization_time" default="0.1">
+			Seconds to ramp velocity and blend after a reset.
+		</member>
+		<member name="tether_compression" type="float" setter="set_tether_compression" getter="get_tether_compression" default="0.4">
+			Fraction of root distance allowed to compress in BoneCloth mode.
+		</member>
+		<member name="time_scale" type="float" setter="set_time_scale" getter="get_time_scale" default="1.0">
+			Local simulation time multiplier.
+		</member>
+		<member name="tip_bone_name" type="StringName" setter="set_tip_bone_name" getter="get_tip_bone_name" default="&amp;&quot;&quot;">
+			Last bone in the chain. Must be a descendant of the root.
+		</member>
+		<member name="world_inertia" type="float" setter="set_world_inertia" getter="get_world_inertia" default="1.0">
+			Amount of inertia retained during skeleton translation and rotation relative to [member anchor_path].
+		</member>
+		<member name="wind_frequency" type="float" setter="set_wind_frequency" getter="get_wind_frequency" default="1.0">
+			Rate of the wind phase clock.
+		</member>
+		<member name="wind_turbulence" type="float" setter="set_wind_turbulence" getter="get_wind_turbulence" default="1.0">
+			Scales turbulence sampled from the wind zones.
+		</member>
+		<member name="wind_blend" type="float" setter="set_wind_blend" getter="get_wind_blend" default="0.7">
+			Blends sinusoidal wind with gradient noise.
+		</member>
+		<member name="wind_synchronization" type="float" setter="set_wind_synchronization" getter="get_wind_synchronization" default="0.7">
+			Synchronizes phases across root paths. One gives all paths the same phase.
+		</member>
+		<member name="motion_wind_strength" type="float" setter="set_motion_wind_strength" getter="get_motion_wind_strength" default="0.0">
+			Adds wind opposite to the motion of the carrier.
+		</member>
+		<member name="visibility_notifier" type="NodePath" setter="set_visibility_notifier" getter="get_visibility_notifier" default="NodePath(&quot;&quot;)">
+			Optional visibility source for frustum culling. Enlarge its bounds to include off-screen shadow casters. Distance culling takes precedence.
+		</member>
+		<member name="collision_enabled" type="bool" setter="set_collision_enabled" getter="get_collision_enabled" default="true">
+			Override collider contacts for this instance without changing the shared profile.
+		</member>
+		<member name="angle_limit_stiffness" type="float" setter="_set_scalar" getter="_get_scalar" default="1.0">
+			Strength of each angular limit projection.
+		</member>
+		<member name="angle_gravity_falloff" type="float" setter="_set_scalar" getter="_get_scalar" default="0.0">
+			Weakens angle restoration as the animated fixed frame turns away from its initial gravity alignment.
+		</member>
+		<member name="restoration_attenuation" type="float" setter="_set_scalar" getter="_get_scalar" default="0.8">
+			Fraction of angle restoration excluded from the velocity update.
+		</member>
+		<member name="motion_stiffness" type="float" setter="_set_scalar" getter="_get_scalar" default="1.0">
+			Strength of the final motion and backstop projection.
+		</member>
+		<member name="backstop_distance" type="float" setter="_set_scalar" getter="_get_scalar" default="0.0">
+			Allowed inward travel in meters before the backstop sphere.
+		</member>
+		<member name="animation_pose_ratio" type="float" setter="_set_scalar" getter="_get_scalar" default="0.0">
+			Mixes bind and animated lengths for tether and distance constraints.
+		</member>
+		<member name="depth_inertia" type="float" setter="_set_scalar" getter="_get_scalar" default="0.0">
+			Increases the amount of animated movement inherited near the fixed roots.
+		</member>
+		<member name="movement_smoothing" type="float" setter="_set_scalar" getter="_get_scalar" default="0.0">
+			Smooths the velocity contributing to world inertia. Zero disables filtering.
+		</member>
+		<member name="world_linear_speed_limit" type="float" setter="_set_scalar" getter="_get_scalar" default="-1.0">
+			Maximum world translation speed contributing to inertia, or -1 for no limit.
+		</member>
+		<member name="local_linear_speed_limit" type="float" setter="_set_scalar" getter="_get_scalar" default="-1.0">
+			Maximum animated translation speed contributing to local inertia, or -1 for no limit.
+		</member>
+		<member name="local_angular_speed_limit" type="float" setter="_set_scalar" getter="_get_scalar" default="-1.0">
+			Maximum local angular speed in degrees per second, or -1 for no limit.
+		</member>
+		<member name="centrifugal_acceleration" type="float" setter="_set_scalar" getter="_get_scalar" default="0.0">
+			Radial velocity gain from fixed-point rotation after subtracting the world rotation already inherited by the particles.
+		</member>
+		<member name="teleport_mode" type="int" setter="_set_option" getter="_get_option" default="0">
+			Automatic teleport policy. Zero disables detection, one resets, two transports history.
+		</member>
+		<member name="teleport_distance" type="float" setter="_set_scalar" getter="_get_scalar" default="0.5">
+			Translation in meters that triggers automatic teleport handling.
+		</member>
+		<member name="teleport_rotation" type="float" setter="_set_scalar" getter="_get_scalar" default="90.0">
+			Angle in degrees that triggers automatic teleport handling.
+		</member>
+		<member name="spring_noise" type="float" setter="_set_scalar" getter="_get_scalar" default="0.0">
+			Deterministic time-dependent variation of spring strength.
+		</member>
+		<member name="normal_axis" type="int" setter="_set_option" getter="_get_option" default="1">
+			Local axis for spring limits and backstop. X, Y, Z are 0, 1, 2 and their inverses are 3, 4, 5.
+		</member>
+		<member name="spring_contact_limit" type="float" setter="_set_scalar" getter="_get_scalar" default="0.0">
+			Limit of sphere displacement from the animated pose for BoneSpring. Zero preserves free projection. With either setting, the sphere friction range outside contact is one third of the particle radius.
+		</member>
+		<member name="surface_thickness" type="float" setter="set_surface_thickness" getter="get_surface_thickness" default="0.02">
+			Surface contact thickness in meters before scale and the profile depth multiplier. Independent of external particle radius.
+		</member>
+		<member name="fixed_bones" type="PackedStringArray" setter="set_fixed_bones" getter="get_fixed_bones" default="PackedStringArray()">
+			Bones held at their animated positions and rotations while descendants continue to simulate.
+		</member>
+		<member name="collision_exclusions" type="PackedStringArray" setter="set_collision_exclusions" getter="get_collision_exclusions" default="PackedStringArray()">
+			Skips contacts on these bones and incident edges and triangles. Structural constraints remain enabled.
+		</member>
+	</members>
+	<signals>
+		<signal name="pre_simulation">
+			<description>
+				Queued immediately before solving. Delivered on the main thread after the update.
+			</description>
+		</signal>
+		<signal name="post_simulation">
+			<description>
+				Queued after the solver returns. Delivered on the main thread after the update.
+			</description>
+		</signal>
+		<signal name="build_completed">
+			<param index="0" name="success" type="bool" />
+			<description>
+				Queued when a new topology is initialized or a build fails. Delivered on the main thread after the update.
+			</description>
+		</signal>
+	</signals>
+	<constants>
+		<constant name="BONE_CLOTH" value="0" enum="Mode">
+			Simulates a line with a fixed root.
+		</constant>
+		<constant name="BONE_SPRING" value="1" enum="Mode">
+			Allows root translation and disables gravity.
+		</constant>
+		<constant name="VELOCITY_ADD" value="0" enum="ForceMode">
+			Adds a mass-weighted force.
+		</constant>
+		<constant name="VELOCITY_CHANGE" value="1" enum="ForceMode">
+			Resets velocity before applying a mass-weighted force.
+		</constant>
+		<constant name="VELOCITY_ADD_WITHOUT_DEPTH" value="10" enum="ForceMode">
+			Adds a force independent of depth.
+		</constant>
+		<constant name="VELOCITY_CHANGE_WITHOUT_DEPTH" value="11" enum="ForceMode">
+			Resets velocity before applying a depth-independent force.
+		</constant>
+		<constant name="MESH_DRIVER" value="2" enum="Mode">
+			Supplies the modifier clock and current skeleton pose to dependent [ClothMesh3D] nodes without modifying bones.
+		</constant>
+	</constants>
+</class>

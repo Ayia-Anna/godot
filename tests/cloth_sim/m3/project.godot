@@ -1,0 +1,16 @@
+config_version=5
+
+[application]
+config/name="Cloth M3"
+run/main_scene="res://wardrobe.tscn"
+config/features=PackedStringArray("4.8", "Forward Plus")
+
+[display]
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/vsync/vsync_mode=0
+
+[rendering]
+renderer/rendering_method="forward_plus"
+rendering_device/driver.windows="vulkan"
+environment/defaults/default_clear_color=Color(0.04, 0.06, 0.1, 1)

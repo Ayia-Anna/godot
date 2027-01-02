@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ClothBakeData" inherits="Resource" api_type="core" experimental="Cloth proxy cache." xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Versioned cloth topology and render mapping.
+	</brief_description>
+	<description>
+		Created by [method ClothMesh3D.bake]. The cache stores no scene objects, rendering handles or particle history. The loader verifies its input fingerprint and reconstructs constraints from the rest pose.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="data" type="PackedByteArray" setter="set_data" getter="get_data" default="PackedByteArray()">
+			Serialized proxy data. Treat as opaque.
+		</member>
+	</members>
+</class>

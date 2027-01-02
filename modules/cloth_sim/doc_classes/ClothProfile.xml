@@ -1,0 +1,213 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ClothProfile" inherits="Resource" api_type="core" experimental="Shared bone simulation parameters." xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Shared physical parameters for [ClothRigModifier3D].
+	</brief_description>
+	<description>
+		Use named properties to edit the profile. Optional [Curve] resources multiply the corresponding scalar along normalized chain depth. Each curve is sampled at 16 equally spaced points, clamped to [code]0..1[/code] and interpolated between samples. An empty curve gives a constant factor of one. Modifiers keep separate simulation histories.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_depth_curve" qualifiers="const">
+			<return type="Curve" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Reads a depth curve by internal property index. Prefer the named properties in scripts.
+			</description>
+		</method>
+		<method name="set_depth_curve">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="curve" type="Curve" />
+			<description>
+				Updates a depth curve by internal property index. Prefer the named properties in scripts.
+			</description>
+		</method>
+		<method name="get_parameter" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Reads a scalar by internal property index. Prefer the named properties in scripts.
+			</description>
+		</method>
+		<method name="set_parameter">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="value" type="float" />
+			<description>
+				Updates a scalar by internal property index. Prefer the named properties in scripts.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="angle_recovery_curve" type="Curve" setter="set_depth_curve" getter="get_depth_curve">
+			Depth multiplier for [member angle_recovery_stiffness].
+		</member>
+		<member name="angle_limit" type="float" setter="set_parameter" getter="get_parameter" default="180.0">
+			Maximum angle in degrees relative to the simulated parent before motion and contact correction.
+		</member>
+		<member name="angle_recovery_stiffness" type="float" setter="set_parameter" getter="get_parameter" default="0.2">
+			Strength of angular recovery toward the input pose.
+		</member>
+		<member name="backstop_radius" type="float" setter="set_parameter" getter="get_parameter" default="0.0">
+			Radius of the exclusion sphere behind the animated local positive Z axis. Zero disables it.
+		</member>
+		<member name="damping" type="float" setter="set_parameter" getter="get_parameter" default="0.05">
+			Serialized damping, scaled to 20 percent at 90 Hz.
+		</member>
+		<member name="damping_curve" type="Curve" setter="set_depth_curve" getter="get_depth_curve">
+			Depth multiplier for [member damping].
+		</member>
+		<member name="distance_stiffness_curve" type="Curve" setter="set_depth_curve" getter="get_depth_curve">
+			Depth multiplier for [member distance_stiffness].
+		</member>
+		<member name="distance_stiffness" type="float" setter="set_parameter" getter="get_parameter" default="1.0">
+			Segment length stiffness in BoneCloth mode.
+		</member>
+		<member name="friction" type="float" setter="set_parameter" getter="get_parameter" default="0.0">
+			Contact friction from 0 to 1. Reduces tangential slip and increases the effective mass of contacting particles.
+		</member>
+		<member name="gravity" type="float" setter="set_parameter" getter="get_parameter" default="5.0">
+			Gravity magnitude in metres per second squared. BoneSpring ignores gravity.
+		</member>
+		<member name="gravity_direction" type="Vector3" setter="set_gravity_direction" getter="get_gravity_direction" default="Vector3(0, -1, 0)">
+			World direction for gravity, normalized on assignment. Use [constant Vector3.ZERO] to disable gravity.
+		</member>
+		<member name="gravity_falloff" type="float" setter="set_parameter" getter="get_parameter" default="0.0">
+			Reduces gravity when the reference orientation matches its initial direction.
+		</member>
+		<member name="angle_limit_curve" type="Curve" setter="set_depth_curve" getter="get_depth_curve">
+			Depth multiplier for [member angle_limit].
+		</member>
+		<member name="local_inertia" type="float" setter="set_parameter" getter="get_parameter" default="1.0">
+			Amount of inertia retained during animation relative to the skeleton.
+		</member>
+		<member name="max_displacement_curve" type="Curve" setter="set_depth_curve" getter="get_depth_curve">
+			Depth multiplier for [member max_displacement].
+		</member>
+		<member name="max_displacement" type="float" setter="set_parameter" getter="get_parameter" default="0.0">
+			Maximum excursion around each moving bone in metres. Zero disables the constraint.
+		</member>
+		<member name="spring_normal_ratio" type="float" setter="set_parameter" getter="get_parameter" default="1.0">
+			BoneSpring root excursion along the selected normal axis, as a fraction of the spherical limit.
+		</member>
+		<member name="particle_radius" type="float" setter="set_parameter" getter="get_parameter" default="0.02">
+			Particle collision radius in metres.
+		</member>
+		<member name="particle_radius_curve" type="Curve" setter="set_depth_curve" getter="get_depth_curve">
+			Depth multiplier for [member particle_radius].
+		</member>
+		<member name="world_angular_speed_limit" type="float" setter="set_parameter" getter="get_parameter" default="-1.0">
+			Maximum world angular speed contributing to inertia in degrees per second. Use -1 to disable.
+		</member>
+		<member name="particle_speed_limit" type="float" setter="set_parameter" getter="get_parameter" default="10.0">
+			Maximum integrated particle speed in metres per second before centrifugal acceleration. Set to -1 to disable.
+		</member>
+		<member name="spring_max_offset" type="float" setter="set_parameter" getter="get_parameter" default="0.1">
+			Root excursion limit used during the BoneSpring prediction step, in metres.
+		</member>
+		<member name="spring_stiffness" type="float" setter="set_parameter" getter="get_parameter" default="0.04">
+			Restoring strength of the BoneSpring root.
+		</member>
+		<member name="tether_compression" type="float" setter="set_parameter" getter="get_parameter" default="0.4">
+			Fraction of root distance allowed to compress in BoneCloth mode.
+		</member>
+		<member name="world_inertia" type="float" setter="set_parameter" getter="get_parameter" default="1.0">
+			Amount of inertia retained during skeleton translation and rotation relative to [member anchor_path].
+		</member>
+		<member name="wind_frequency" type="float" setter="set_parameter" getter="get_parameter" default="1.0">
+			Rate of the wind phase clock.
+		</member>
+		<member name="wind_turbulence" type="float" setter="set_parameter" getter="get_parameter" default="1.0">
+			Scales turbulence sampled from the wind zones.
+		</member>
+		<member name="wind_blend" type="float" setter="set_parameter" getter="get_parameter" default="0.7">
+			Blends sinusoidal wind with gradient noise.
+		</member>
+		<member name="wind_synchronization" type="float" setter="set_parameter" getter="get_parameter" default="0.7">
+			Synchronizes phases across root paths. One gives all paths the same phase.
+		</member>
+		<member name="motion_wind_strength" type="float" setter="set_parameter" getter="get_parameter" default="0.0">
+			Adds wind opposite to the motion of the carrier.
+		</member>
+		<member name="edge_collision" type="bool" setter="set_edge_collision" getter="get_edge_collision" default="false">
+			Also project edge interiors against spheres and capsules.
+		</member>
+		<member name="bending" type="float" setter="set_parameter" getter="get_parameter" default="1.0">
+			Stiffness for bending and folded volume constraints.
+		</member>
+		<member name="wind_influence" type="float" setter="set_parameter" getter="get_parameter" default="1.0">
+			Strength of wind response.
+		</member>
+		<member name="wind_depth_falloff" type="float" setter="set_parameter" getter="get_parameter" default="0.0">
+			Blends uniform response toward depth squared.
+		</member>
+		<member name="collision_enabled" type="bool" setter="set_collision_enabled" getter="get_collision_enabled" default="true">
+			Enable collider contacts for bone and mesh cloth. Disable to retain collider paths while suppressing both point and edge contacts.
+		</member>
+		<member name="angle_limit_stiffness" type="float" setter="set_parameter" getter="get_parameter" default="1.0">
+			Strength of each angular limit projection.
+		</member>
+		<member name="angle_gravity_falloff" type="float" setter="set_parameter" getter="get_parameter" default="0.0">
+			Weakens angle restoration as the animated fixed frame turns away from its initial gravity alignment.
+		</member>
+		<member name="restoration_attenuation" type="float" setter="set_parameter" getter="get_parameter" default="0.8">
+			Fraction of angle restoration excluded from the velocity update.
+		</member>
+		<member name="motion_stiffness" type="float" setter="set_parameter" getter="get_parameter" default="1.0">
+			Strength of the final motion and backstop projection.
+		</member>
+		<member name="backstop_distance" type="float" setter="set_parameter" getter="get_parameter" default="0.0">
+			Allowed inward travel in meters before the backstop sphere.
+		</member>
+		<member name="animation_pose_ratio" type="float" setter="set_parameter" getter="get_parameter" default="0.0">
+			Mixes bind and animated lengths for tether and distance constraints.
+		</member>
+		<member name="depth_inertia" type="float" setter="set_parameter" getter="get_parameter" default="0.0">
+			Increases the amount of animated movement inherited near the fixed roots.
+		</member>
+		<member name="spring_contact_limit_curve" type="Curve" setter="set_depth_curve" getter="get_depth_curve">
+			Depth multiplier for the BoneSpring sphere displacement limit.
+		</member>
+		<member name="backstop_curve" type="Curve" setter="set_depth_curve" getter="get_depth_curve">
+			Depth multiplier for [member backstop_distance].
+		</member>
+		<member name="movement_smoothing" type="float" setter="set_parameter" getter="get_parameter" default="0.0">
+			Smooths the velocity contributing to world inertia. Zero disables filtering.
+		</member>
+		<member name="world_linear_speed_limit" type="float" setter="set_parameter" getter="get_parameter" default="-1.0">
+			Maximum world translation speed contributing to inertia, or -1 for no limit.
+		</member>
+		<member name="local_linear_speed_limit" type="float" setter="set_parameter" getter="get_parameter" default="-1.0">
+			Maximum animated translation speed contributing to local inertia, or -1 for no limit.
+		</member>
+		<member name="local_angular_speed_limit" type="float" setter="set_parameter" getter="get_parameter" default="-1.0">
+			Maximum local angular speed in degrees per second, or -1 for no limit.
+		</member>
+		<member name="centrifugal_acceleration" type="float" setter="set_parameter" getter="get_parameter" default="0.0">
+			Radial velocity gain from fixed-point rotation after subtracting the world rotation already inherited by the particles.
+		</member>
+		<member name="teleport_mode" type="int" setter="_set_option" getter="_get_option" default="0">
+			Automatic teleport policy. Zero disables detection, one resets, two transports history.
+		</member>
+		<member name="teleport_distance" type="float" setter="set_parameter" getter="get_parameter" default="0.5">
+			Translation in meters that triggers automatic teleport handling.
+		</member>
+		<member name="teleport_rotation" type="float" setter="set_parameter" getter="get_parameter" default="90.0">
+			Angle in degrees that triggers automatic teleport handling.
+		</member>
+		<member name="spring_noise" type="float" setter="set_parameter" getter="get_parameter" default="0.0">
+			Deterministic time-dependent variation of spring strength.
+		</member>
+		<member name="normal_axis" type="int" setter="_set_option" getter="_get_option" default="1">
+			Local axis for spring limits and backstop. X, Y, Z are 0, 1, 2 and their inverses are 3, 4, 5.
+		</member>
+		<member name="spring_contact_limit" type="float" setter="set_parameter" getter="get_parameter" default="0.0">
+			Limit of sphere displacement from the animated pose for BoneSpring. Zero preserves free projection. With either setting, the sphere friction range outside contact is one third of the particle radius.
+		</member>
+		<member name="surface_thickness_curve" type="Curve" setter="set_depth_curve" getter="get_depth_curve">
+			Optional multiplier by normalized depth for cloth surface contacts. Values are clamped to 0 through 16. An empty curve uses one.
+		</member>
+	</members>
+</class>

@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ClothWindZone3D" inherits="Node3D" api_type="core" experimental="Cloth environment." xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Directional or radial cloth wind.
+	</brief_description>
+	<description>
+		Assign this node to the wind path on a cloth simulation. Each cloth samples wind at its center.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="additive" type="bool" setter="set_additive" getter="get_additive" default="false">
+			Adds this wind to the primary zone.
+		</member>
+		<member name="box_size" type="Vector3" setter="set_box_size" getter="get_box_size" default="Vector3(2, 2, 2)">
+			Local dimensions of the directional box. A zero dimension disables the box.
+		</member>
+		<member name="turbulence_seed" type="int" setter="set_turbulence_seed" getter="get_turbulence_seed" default="0">
+			Repeatable phase offset for turbulence.
+		</member>
+		<member name="strength" type="float" setter="set_strength" getter="get_strength" default="5.0">
+			Wind acceleration in world units per second squared.
+		</member>
+		<member name="turbulence" type="float" setter="set_turbulence" getter="get_turbulence" default="1.0">
+			Zone turbulence, clamped to 0–1. Cloth influence is applied separately.
+		</member>
+		<member name="radius" type="float" setter="set_radius" getter="get_radius" default="1.0">
+			Local sphere radius. Radial wind fades linearly to the boundary. Zero disables the sphere.
+		</member>
+		<member name="enabled" type="bool" setter="set_enabled" getter="get_enabled" default="true">
+			Enables wind sampling.
+		</member>
+		<member name="mode" type="int" setter="set_mode" getter="get_mode" enum="ClothWindZone3D.Mode" default="0">
+			Selects global directional wind, a directional sphere or box, or a radial sphere.
+		</member>
+		<member name="attenuation" type="Curve" setter="set_attenuation" getter="get_attenuation">
+			Optional radial gain at normalized distance. Defaults to linear falloff.
+		</member>
+	</members>
+	<constants>
+		<constant name="GLOBAL_DIRECTION" value="0" enum="Mode">
+			Unlimited directional wind.
+		</constant>
+		<constant name="SPHERE_DIRECTION" value="1" enum="Mode">
+			Directional wind inside a sphere.
+		</constant>
+		<constant name="BOX_DIRECTION" value="2" enum="Mode">
+			Directional wind inside an oriented box.
+		</constant>
+		<constant name="SPHERE_RADIAL" value="3" enum="Mode">
+			Wind directed away from the center of a sphere.
+		</constant>
+	</constants>
+</class>

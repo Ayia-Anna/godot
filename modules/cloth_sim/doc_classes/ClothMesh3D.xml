@@ -1,0 +1,540 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ClothMesh3D" inherits="Node3D" api_type="core" experimental="Cloth environment." xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Simulates selected regions of an animated triangle mesh.
+	</brief_description>
+	<description>
+		Add as a child of a [MeshInstance3D] with triangle surfaces and a nonzero uniform scale. A change of handedness resets the simulation. Each disconnected island needs a pin. Four and eight influences are supported using mesh-local skin bind transforms. Colliders bound by bone name follow the skeleton transform even when the mesh is offset. Normalized and relative blend shapes are supported. Position deltas are applied to the simulated base once. Use [member gpu_skinning] to keep native weights outside simulated regions, or [member additional_targets] to share one proxy across several targets. Multiple pieces on the same target need disjoint masks and a common clock. External mesh replacement suspends control until [method reset_to_pose] is called.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_contact_lines" qualifiers="const">
+			<return type="PackedVector3Array" />
+			<description>
+				World-space segment pairs from the last substep. The vector records the deepest projection, independent of friction. Suitable for ImmediateMesh lines.
+			</description>
+		</method>
+		<method name="get_weld_map" qualifiers="const">
+			<return type="PackedInt32Array" />
+			<param index="0" name="points" type="PackedVector3Array" />
+			<param index="1" name="scale" type="float" />
+			<description>
+				Returns the representative vertex index for every bind position after applying the target scale and [member weld_distance]. Zero weld distance keeps every index distinct.
+			</description>
+		</method>
+		<method name="get_proxy_preview" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Builds a bind-pose preview with local positions, normalized depth and edge index pairs. Returns an empty dictionary for invalid inputs.
+			</description>
+		</method>
+		<method name="advance">
+			<return type="int" />
+			<param index="0" name="delta" type="float" />
+			<description>
+				Advance the shared target by delta seconds. In manual mode register each piece once with zero delta, then advance the first registered member. Positive deltas from other members are ignored. The next member takes over when the first leaves. Returns [constant OK] on success.
+			</description>
+		</method>
+		<method name="reset_to_pose">
+			<return type="void" />
+			<description>
+				Reset particle history on the next step. A valid binding and proxy are reused. Rebuild if the target has changed.
+			</description>
+		</method>
+		<method name="get_positions" qualifiers="const">
+			<return type="PackedVector3Array" />
+			<description>
+				Returns the last submitted vertices in local source order.
+			</description>
+		</method>
+		<method name="get_visibility_state" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns Active (0), Reset (1), Keep (2) or Distant (3).
+			</description>
+		</method>
+		<method name="get_effective_weight" qualifiers="const">
+			<return type="float" />
+			<description>
+				Returns the current simulation blend weight.
+			</description>
+		</method>
+		<method name="get_last_steps" qualifiers="const">
+			<return type="int" />
+			<description>
+				Number of fixed substeps completed in the last callback.
+			</description>
+		</method>
+		<method name="get_edge_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of distance links.
+			</description>
+		</method>
+		<method name="clear_profile_overrides">
+			<return type="void" />
+			<description>
+				Resume inheriting all physical parameters from [member profile].
+			</description>
+		</method>
+		<method name="get_particle_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of solver particles after welding render duplicates.
+			</description>
+		</method>
+		<method name="bake">
+			<return type="int" />
+			<description>
+				Build a new [ClothBakeData] for the current input. Returns an error code.
+			</description>
+		</method>
+		<method name="request_build">
+			<return type="int" />
+			<description>
+				Release simulation and request an asynchronous proxy build on a cache miss. A live matching proxy may be ready immediately. Concurrent builds recheck for a matching proxy at attachment. Older requests are invalidated. The result is consumed directly without changing [member bake_data].
+			</description>
+		</method>
+		<method name="is_building">
+			<return type="bool" />
+			<description>
+				Polls completed builds, including while paused, and returns whether the latest request is still outstanding.
+			</description>
+		</method>
+		<method name="get_discarded_builds" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of retired stale or failed builds, including ready results superseded before attachment.
+			</description>
+		</method>
+		<method name="is_cache_hit" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns whether the current simulation used validated baked data. A newly built runtime proxy does not count as a bake hit.
+			</description>
+		</method>
+		<method name="get_diagnostic" qualifiers="const">
+			<return type="String" />
+			<description>
+				Returns the last binding or cache diagnostic including the vertex index for overlapping masks.
+			</description>
+		</method>
+		<method name="get_submission_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of successful uploads for this shared target.
+			</description>
+		</method>
+		<method name="is_group_leader" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns whether this member owns the simulation clock for its attached target and synchronized partners.
+			</description>
+		</method>
+		<method name="flush_pending_mesh_cloths" qualifiers="static">
+			<return type="void" />
+			<description>
+				Consumes pending mesh inputs in order and uploads the final state once per target. Safe to repeat without stepping. Useful for manual simulations without drawing.
+			</description>
+		</method>
+		<method name="get_particle_velocities" qualifiers="const">
+			<return type="PackedVector3Array" />
+			<description>
+				Last solved world velocities in meters per second, in simulation proxy order.
+			</description>
+		</method>
+		<method name="get_simulation_stats" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Reports the last scheduling choice in [code]resolved_mode[/code] (see [enum SolveMode]). Returns input sequence numbers [code]accepted[/code] and [code]solved[/code], cumulative substeps [code]steps[/code], queue depth [code]queued[/code] and last batch width [code]batch_width[/code]. The latest solve counts broad phase builds, generated candidates, narrow phase visits, contacts, intersections, overflow chunks and parallel ranges on the initiating piece. [code]grid_cell_m[/code] reports the forward query's indexed surface width in meters. [code]source_grid_cell_m[/code] is the initiating surface width used for reverse face queries. Both are zero if unused. [code]shared_source_hit[/code] and [code]shared_proxy_hit[/code] describe reuse of a live ArrayMesh snapshot and a validated proxy at attachment. [code]prediction_ranges[/code] counts only prediction chunks included in [code]parallel_ranges[/code]. [code]peak_m[/code] and [code]residual_m[/code] measure contact error before and after corrections, in meters. Check [code]residual_measured[/code] before interpreting [code]residual_m[/code].
+			</description>
+		</method>
+		<method name="set_profiling_enabled" qualifiers="static">
+			<return type="void" />
+			<param index="0" name="enabled" type="bool" />
+			<description>
+				Enables optional timing across all mesh cloths and resets the counters. Call on the main thread. Disabled by default.
+			</description>
+		</method>
+		<method name="take_performance_stats" qualifiers="static">
+			<return type="Dictionary" />
+			<description>
+				Reads and resets mesh counters on the main thread. Times are in microseconds. [code]sample_us[/code] and [code]solve_us[/code] measure input and solve phases. Worker waits ([code]wait_us[/code]) overlap the solve. Cumulative [code]task_us[/code] and [code]contacts_us[/code] may overlap across jobs.
+				[code]display_us[/code] measures output processing including commits. Immediate outputs use [code]map_us[/code] and [code]pack_us[/code]. Batches use [code]display_prepare_us[/code] and [code]display_fused_us[/code] for gathering targets and running mapping and packing together. [code]batch_map_task_us[/code] and [code]batch_pack_task_us[/code] sum individual target times, which may overlap. [code]commit_us[/code] covers all main-thread commits. [code]pack_upload_us[/code] is [code]pack_us[/code] plus [code]commit_us[/code] and excludes fused work.
+				[code]display_dispatches[/code], [code]display_wait_us[/code] and cumulative [code]display_task_us[/code] describe display workers only. Also includes solver [code]dispatches[/code], [code]uploads[/code] and [code]upload_bytes[/code].
+			</description>
+		</method>
+		<method name="add_force">
+			<return type="void" />
+			<param index="0" name="direction" type="Vector3" />
+			<param index="1" name="velocity" type="float" />
+			<param index="2" name="force_mode" type="int" enum="ClothMesh3D.ForceMode" default="0" />
+			<description>
+				Queues the last valid force until a simulation step runs. Velocity change modes first clear velocity. Modes without depth ignore particle mass.
+			</description>
+		</method>
+		<method name="get_discarded_time" qualifiers="const">
+			<return type="float" />
+			<description>
+				Returns seconds discarded by the step cap since the last reset.
+			</description>
+		</method>
+		<method name="get_max_speed" qualifiers="const">
+			<return type="float" />
+			<description>
+				Returns the largest integrated particle speed in the last chain callback.
+			</description>
+		</method>
+		<method name="teleport">
+			<return type="void" />
+			<param index="0" name="delta" type="Transform3D" />
+			<description>
+				Moves all history by a rigid world transform. Call before the first update after moving the character. For scale changes, use [method reset_to_pose].
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="use_partial_upload" type="bool" setter="set_use_partial_upload" getter="get_use_partial_upload" default="false">
+			Compare the encoded output and upload changed contiguous ranges only. Full vertex uploads are the default. Skin weights always use changed ranges.
+		</member>
+		<member name="custom_skinning_bones" type="PackedStringArray" setter="set_custom_skinning_bones" getter="get_custom_skinning_bones" default="PackedStringArray()">
+			Bone names for custom movable proxy skinning. Uses up to four closest rest joints from the resolved skeleton. Fixed and render vertices keep their original binding.
+		</member>
+		<member name="update_clock" type="int" setter="set_update_clock" getter="get_update_clock" enum="ClothMesh3D.UpdateClock" default="0">
+			Only the selected source advances this cloth. Positive explicit steps require one of the manual modes.
+		</member>
+		<member name="keep_on_disable" type="bool" setter="set_keep_on_disable" getter="get_keep_on_disable" default="false">
+			Keep the last simulation state while disabled. Mesh targets shared by separate drivers release ownership on disable.
+		</member>
+		<member name="use_project_clock" type="bool" setter="set_use_project_clock" getter="get_use_project_clock" default="false">
+			Use the project cloth frequency and step budget. The global time scale also multiplies the local scale when this is disabled.
+		</member>
+		<member name="discover_wind" type="bool" setter="set_discover_wind" getter="get_discover_wind" default="false">
+			Include zones registered in this World3D after explicit paths, ignoring duplicate zones.
+		</member>
+		<member name="normal_center" type="NodePath" setter="set_normal_center" getter="get_normal_center" default="NodePath(&quot;&quot;)">
+			Reference origin for Transform normal alignment.
+		</member>
+		<member name="normal_alignment" type="int" setter="set_normal_alignment" getter="get_normal_alignment" default="0">
+			Reference for radial normals used by the motion and backstop constraints.
+		</member>
+		<member name="reduction_mode" type="int" setter="set_reduction_mode" getter="get_reduction_mode" default="0">
+			Lateral preserves chains. Staged merges short connected edges in increasing distance order with a final shape pass.
+		</member>
+		<member name="additional_targets" type="PackedStringArray" setter="set_additional_targets" getter="get_additional_targets" default="PackedStringArray()">
+			Paths relative to this node. Source indices concatenate the main target then each listed target. A shared proxy owns every listed target exclusively.
+		</member>
+		<member name="gpu_skinning" type="bool" setter="set_gpu_skinning" getter="get_gpu_skinning" default="false">
+			Keep native GPU weights on unmapped vertices. Uses a private skin and a rigid slot for simulated vertices. All pieces sharing the target must agree.
+		</member>
+		<member name="motion_mask" type="PackedByteArray" setter="set_motion_mask" getter="get_motion_mask" default="PackedByteArray()">
+			One byte per source vertex. Zero skips Motion and Backstop. An empty array enables both everywhere. A single zero disables Motion for a merged point.
+		</member>
+		<member name="additional_wind_paths" type="NodePath[]" setter="set_additional_wind_paths" getter="get_additional_wind_paths" default="Array[NodePath]([])">
+			Additional wind zones. The smallest enclosing non-additive zone wins. Up to three distinct additive zones can also contribute.
+		</member>
+		<member name="target_path" type="NodePath" setter="set_target_path" getter="get_target_path" default="NodePath(&quot;..&quot;)">
+			Path to the [MeshInstance3D] to deform.
+		</member>
+		<member name="enabled" type="bool" setter="set_enabled" getter="get_enabled" default="true">
+			Disabling restores the original mesh if the node still owns the output.
+		</member>
+		<member name="pause_mesh_updates" type="bool" setter="set_pause_mesh_updates" getter="get_pause_mesh_updates" default="false">
+			Continue simulation while holding the last published mesh.
+		</member>
+		<member name="fixed_indices" type="PackedInt32Array" setter="set_fixed_indices" getter="get_fixed_indices" default="PackedInt32Array()">
+			Pinned vertex indices in flattened surface order. An empty list pins the highest local Y row.
+		</member>
+		<member name="weld_distance" type="float" setter="set_weld_distance" getter="get_weld_distance" default="0.00001">
+			Maximum world separation for stitching copies of a seam vertex. Set to zero for independent islands.
+		</member>
+		<member name="profile" type="ClothProfile" setter="set_profile" getter="get_profile">
+			Shared cloth material parameters.
+		</member>
+		<member name="collider_paths" type="NodePath[]" setter="set_collider_paths" getter="get_collider_paths" default="NodePath[]()">
+			Additional [ClothCollider3D] paths. Direct children are also sampled.
+		</member>
+		<member name="prediction" type="bool" setter="set_prediction" getter="get_prediction" default="true">
+			Smooth the displayed pose using measured particle motion.
+		</member>
+		<member name="wind_path" type="NodePath" setter="set_wind_path" getter="get_wind_path" default="NodePath()">
+			Path to a [ClothWindZone3D] in the same world.
+		</member>
+		<member name="wind_influence" type="float" setter="set_wind_influence" getter="get_wind_influence" default="1.0">
+			Multiplier for the sampled wind acceleration.
+		</member>
+		<member name="wind_depth_falloff" type="float" setter="set_wind_depth_falloff" getter="get_wind_depth_falloff" default="0.0">
+			Blends uniform wind toward depth squared.
+		</member>
+		<member name="bending" type="float" setter="set_bending" getter="get_bending" default="1.0">
+			Bending and volume preservation strength at shared triangle edges.
+		</member>
+		<member name="edge_collision" type="bool" setter="set_edge_collision" getter="get_edge_collision" default="false">
+			Projects edge interiors against sphere and capsule colliders.
+		</member>
+		<member name="camera_culling" type="int" setter="set_camera_culling" getter="get_camera_culling" default="0">
+			Frustum policy. Off (0) always simulates, Reset (1) restores the input, Keep (2) preserves the last deformation.
+		</member>
+		<member name="cull_distance" type="float" setter="set_cull_distance" getter="get_cull_distance" default="0.0">
+			Stop simulation beyond this distance in world units. Zero disables distance culling.
+		</member>
+		<member name="fade_ratio" type="float" setter="set_fade_ratio" getter="get_fade_ratio" default="0.2">
+			Fraction of the distance range over which the simulated result fades out.
+		</member>
+		<member name="distance_reference" type="NodePath" setter="set_distance_reference" getter="get_distance_reference" default="NodePath()">
+			Node to measure distance from. Defaults to the viewport camera.
+		</member>
+		<member name="wind_frequency" type="float" setter="set_wind_frequency" getter="get_wind_frequency" default="1.0">
+			Rate of the wind phase clock.
+		</member>
+		<member name="wind_turbulence" type="float" setter="set_wind_turbulence" getter="get_wind_turbulence" default="1.0">
+			Scales turbulence sampled from the wind zones.
+		</member>
+		<member name="wind_blend" type="float" setter="set_wind_blend" getter="get_wind_blend" default="0.7">
+			Blends sinusoidal wind with gradient noise.
+		</member>
+		<member name="wind_synchronization" type="float" setter="set_wind_synchronization" getter="get_wind_synchronization" default="0.7">
+			Synchronizes phases across root paths. One gives all paths the same phase.
+		</member>
+		<member name="motion_wind_strength" type="float" setter="set_motion_wind_strength" getter="get_motion_wind_strength" default="0.0">
+			Adds wind opposite to the motion of the carrier.
+		</member>
+		<member name="visibility_notifier" type="NodePath" setter="set_visibility_notifier" getter="get_visibility_notifier" default="NodePath(&quot;&quot;)">
+			Optional visibility source for frustum culling. Enlarge its bounds to include off-screen shadow casters. Distance culling takes precedence.
+		</member>
+		<member name="driver_path" type="NodePath" setter="set_driver_path" getter="get_driver_path" default="NodePath(&quot;&quot;)">
+			Use the modification callback of a [ClothRigModifier3D] as the clock and skeleton source. Place a Mesh Driver last in the modifier stack to sample the final pose.
+		</member>
+		<member name="frequency" type="int" setter="set_frequency" getter="get_frequency" default="90">
+			Fixed simulation frequency in Hz.
+		</member>
+		<member name="angle_limit" type="float" setter="_set_scalar" getter="_get_scalar" default="180.0">
+			Maximum angle in degrees relative to the simulated parent before motion and contact correction.
+		</member>
+		<member name="angle_recovery_stiffness" type="float" setter="_set_scalar" getter="_get_scalar" default="0.2">
+			Strength of angular recovery toward the input pose.
+		</member>
+		<member name="backstop_radius" type="float" setter="_set_scalar" getter="_get_scalar" default="0.0">
+			Radius of the exclusion sphere behind the animated local positive Z axis. Zero disables it.
+		</member>
+		<member name="damping" type="float" setter="_set_scalar" getter="_get_scalar" default="0.05">
+			Serialized damping, scaled to 20 percent at 90 Hz.
+		</member>
+		<member name="distance_stiffness" type="float" setter="_set_scalar" getter="_get_scalar" default="1.0">
+			Segment length stiffness in BoneCloth mode.
+		</member>
+		<member name="friction" type="float" setter="_set_scalar" getter="_get_scalar" default="0.0">
+			Contact friction from 0 to 1. Reduces tangential slip and increases the effective mass of contacting particles.
+		</member>
+		<member name="gravity" type="float" setter="_set_scalar" getter="_get_scalar" default="5.0">
+			Gravity magnitude in metres per second squared. BoneSpring ignores gravity.
+		</member>
+		<member name="gravity_direction" type="Vector3" setter="set_gravity_direction" getter="get_gravity_direction" default="Vector3(0, -1, 0)">
+			World direction for gravity, normalized on assignment. Use [constant Vector3.ZERO] to disable gravity.
+		</member>
+		<member name="gravity_falloff" type="float" setter="_set_scalar" getter="_get_scalar" default="0.0">
+			Reduces gravity when the reference orientation matches its initial direction.
+		</member>
+		<member name="local_inertia" type="float" setter="_set_scalar" getter="_get_scalar" default="1.0">
+			Amount of inertia retained during animation relative to the skeleton.
+		</member>
+		<member name="max_displacement" type="float" setter="_set_scalar" getter="_get_scalar" default="0.0">
+			Maximum excursion around each moving bone in metres. Zero disables the constraint.
+		</member>
+		<member name="particle_radius" type="float" setter="_set_scalar" getter="_get_scalar" default="0.02">
+			Particle collision radius in metres.
+		</member>
+		<member name="world_angular_speed_limit" type="float" setter="_set_scalar" getter="_get_scalar" default="-1.0">
+			Maximum world angular speed contributing to inertia in degrees per second. Use -1 to disable.
+		</member>
+		<member name="particle_speed_limit" type="float" setter="_set_scalar" getter="_get_scalar" default="10.0">
+			Maximum integrated particle speed in metres per second before centrifugal acceleration. Set to -1 to disable.
+		</member>
+		<member name="tether_compression" type="float" setter="_set_scalar" getter="_get_scalar" default="0.4">
+			Fraction of root distance allowed to compress in BoneCloth mode.
+		</member>
+		<member name="world_inertia" type="float" setter="_set_scalar" getter="_get_scalar" default="1.0">
+			Amount of inertia retained during skeleton translation and rotation relative to [member anchor_path].
+		</member>
+		<member name="weights" type="PackedFloat32Array" setter="set_weights" getter="get_weights" default="PackedFloat32Array()">
+			Per-render-vertex simulation mask in surface order. Empty selects all vertices. Zero leaves a vertex animated and excludes it from the proxy.
+		</member>
+		<member name="reduction_distance" type="float" setter="set_reduction_distance" getter="get_reduction_distance" default="0.0">
+			Maximum proxy merge distance in meters. Zero keeps full density after seam welding.
+		</member>
+		<member name="blend_weight" type="float" setter="set_blend_weight" getter="get_blend_weight" default="1.0">
+			Display blend between the animated pose and the simulation.
+		</member>
+		<member name="bake_data" type="ClothBakeData" setter="set_bake_data" getter="get_bake_data">
+			Optional versioned proxy cache. Stale or invalid data is ignored.
+		</member>
+		<member name="collision_enabled" type="bool" setter="set_collision_enabled" getter="get_collision_enabled" default="true">
+			Override collider contacts for this instance without changing the shared profile.
+		</member>
+		<member name="self_collision" type="bool" setter="set_self_collision" getter="get_self_collision" default="false">
+			Enable point-triangle, edge-edge and intersection constraints on the simulation proxy. This is independent of external colliders.
+		</member>
+		<member name="collision_partner" type="NodePath" setter="set_collision_partner" getter="get_collision_partner" default="NodePath()">
+			Path to a second [ClothMesh3D] in the same world, on the same skeleton and clock. Missing or disabled partners do not participate. Frozen partners remain read-only collision surfaces.
+		</member>
+		<member name="sync_mode" type="int" setter="set_sync_mode" getter="get_sync_mode" default="0">
+			Use 0 for no interaction, 1 to move only this piece against its partner or 2 to move both. Two reciprocal links act in both directions. In manual mode, attach each piece with [method advance] at zero delta, then advance the group leader.
+		</member>
+		<member name="cloth_mass" type="float" setter="set_cloth_mass" getter="get_cloth_mass" default="0.0">
+			Resistance to cloth contact corrections, from 0 to 1. Pins always have zero inverse mass.
+		</member>
+		<member name="surface_thickness" type="float" setter="set_surface_thickness" getter="get_surface_thickness" default="0.005">
+			Thickness at the binding scale, between 0.001 and 0.05 meters. It tracks uniform scale changes. Contacts use the sum of both thicknesses.
+		</member>
+		<member name="solve_mode" type="int" setter="set_solve_mode" getter="get_solve_mode" default="3">
+			Group leader scheduling policy (see [enum SolveMode]). For automatic updates, read batched results after drawing or [method flush_pending_mesh_cloths].
+		</member>
+		<member name="auto_split_threshold" type="int" setter="set_auto_split_threshold" getter="get_auto_split_threshold" default="4096">
+			Particle threshold for splitting single-piece prediction in [constant SOLVE_AUTO], including pieces with self-collision. Contact detection and independent groups use separate criteria.
+		</member>
+		<member name="measure_residual" type="bool" setter="set_measure_residual" getter="get_measure_residual" default="false">
+			Measure residual contact error after solving. Disabled by default to avoid an additional contact pass. Enable on the piece initiating contact.
+		</member>
+		<member name="candidate_capacity" type="int" setter="set_candidate_capacity" getter="get_candidate_capacity" default="65536">
+			Maximum contact candidates processed together per pair. Additional chunks are processed in order and reported in [method get_simulation_stats].
+		</member>
+		<member name="frozen" type="bool" setter="set_frozen" getter="get_frozen" default="false">
+			Keep this piece's deformation on the animated mesh and allow active partners to collide with it without integrating it. Resuming rebases its state before integrating again. Distance and camera culling still apply. When all synchronized pieces are frozen, each unchanged target skips skinning and uploading.
+		</member>
+		<member name="angle_limit_stiffness" type="float" setter="_set_scalar" getter="_get_scalar" default="1.0">
+			Strength of each angular limit projection.
+		</member>
+		<member name="angle_gravity_falloff" type="float" setter="_set_scalar" getter="_get_scalar" default="0.0">
+			Weakens angle restoration as the animated fixed frame turns away from its initial gravity alignment.
+		</member>
+		<member name="restoration_attenuation" type="float" setter="_set_scalar" getter="_get_scalar" default="0.8">
+			Fraction of angle restoration excluded from the velocity update.
+		</member>
+		<member name="motion_stiffness" type="float" setter="_set_scalar" getter="_get_scalar" default="1.0">
+			Strength of the final motion and backstop projection.
+		</member>
+		<member name="backstop_distance" type="float" setter="_set_scalar" getter="_get_scalar" default="0.0">
+			Allowed inward travel in meters before the backstop sphere.
+		</member>
+		<member name="animation_pose_ratio" type="float" setter="_set_scalar" getter="_get_scalar" default="0.0">
+			Mixes bind and animated lengths for tether and distance constraints.
+		</member>
+		<member name="depth_inertia" type="float" setter="_set_scalar" getter="_get_scalar" default="0.0">
+			Increases the amount of animated movement inherited near the fixed roots.
+		</member>
+		<member name="anchor_inertia" type="float" setter="set_anchor_inertia" getter="get_anchor_inertia" default="0.0">
+			How much anchor motion contributes to inertia. Zero follows the anchor rigidly, one ignores the anchor. Translation and rotation are weighted about the previous component origin.
+		</member>
+		<member name="anchor_path" type="NodePath" setter="set_anchor_path" getter="get_anchor_path" default="NodePath(&quot;&quot;)">
+			Optional [Node3D] reference, such as a moving vehicle. Rigid motion carries particles and contact history. World geometry is sampled again each update, retaining its motion relative to the vehicle.
+		</member>
+		<member name="max_steps" type="int" setter="set_max_steps" getter="get_max_steps" default="3">
+			Maximum number of steps per callback, between 1 and 5.
+		</member>
+		<member name="stabilization_time" type="float" setter="set_stabilization_time" getter="get_stabilization_time" default="0.1">
+			Seconds to ramp velocity and blend after a reset.
+		</member>
+		<member name="time_scale" type="float" setter="set_time_scale" getter="get_time_scale" default="1.0">
+			Local simulation time multiplier.
+		</member>
+		<member name="preserve_authored_frames" type="bool" setter="set_preserve_authored_frames" getter="get_preserve_authored_frames" default="true">
+			Rotate imported normals and tangents with the proxy, preserving seams and hard edges. Disable to recompute the simulated region from deformed triangles.
+		</member>
+		<member name="movement_smoothing" type="float" setter="_set_scalar" getter="_get_scalar" default="0.0">
+			Smooths the velocity contributing to world inertia. Zero disables filtering.
+		</member>
+		<member name="world_linear_speed_limit" type="float" setter="_set_scalar" getter="_get_scalar" default="-1.0">
+			Maximum world translation speed contributing to inertia, or -1 for no limit.
+		</member>
+		<member name="local_linear_speed_limit" type="float" setter="_set_scalar" getter="_get_scalar" default="-1.0">
+			Maximum animated translation speed contributing to local inertia, or -1 for no limit.
+		</member>
+		<member name="local_angular_speed_limit" type="float" setter="_set_scalar" getter="_get_scalar" default="-1.0">
+			Maximum local angular speed in degrees per second, or -1 for no limit.
+		</member>
+		<member name="centrifugal_acceleration" type="float" setter="_set_scalar" getter="_get_scalar" default="0.0">
+			Radial velocity gain from fixed-point rotation after subtracting the world rotation already inherited by the particles.
+		</member>
+		<member name="normal_axis" type="int" setter="_set_option" getter="_get_option" default="1">
+			Backstop direction in the mesh frame. Positive Y follows the aligned normal. The other axes follow the tangent frame.
+		</member>
+		<member name="teleport_mode" type="int" setter="_set_option" getter="_get_option" default="0">
+			Automatic teleport policy. Zero disables detection, one resets, two transports history.
+		</member>
+		<member name="teleport_distance" type="float" setter="_set_scalar" getter="_get_scalar" default="0.5">
+			Translation in meters that triggers automatic teleport handling.
+		</member>
+		<member name="teleport_rotation" type="float" setter="_set_scalar" getter="_get_scalar" default="90.0">
+			Angle in degrees that triggers automatic teleport handling.
+		</member>
+	</members>
+	<signals>
+		<signal name="pre_simulation">
+			<description>
+				Queued immediately before solving. Delivered on the main thread after the update.
+			</description>
+		</signal>
+		<signal name="post_simulation">
+			<description>
+				Queued after the solver returns. Delivered on the main thread after the update.
+			</description>
+		</signal>
+		<signal name="build_completed">
+			<param index="0" name="success" type="bool" />
+			<description>
+				Queued when a new topology is initialized or a build fails. Delivered on the main thread after the update.
+			</description>
+		</signal>
+		<signal name="mesh_changed">
+			<param index="0" name="attached" type="bool" />
+			<description>
+				Queued when this member joins or leaves its render target. Delivered on the main thread after the update.
+			</description>
+		</signal>
+	</signals>
+	<constants>
+		<constant name="SOLVE_SERIAL" value="0" enum="SolveMode">
+			Advance immediately on the calling thread.
+		</constant>
+		<constant name="SOLVE_PARALLEL" value="1" enum="SolveMode">
+			Advance immediately and distribute independent ranges when possible.
+		</constant>
+		<constant name="SOLVE_BATCH" value="2" enum="SolveMode">
+			Queue positive steps for pre-draw. Automatic updates run synchronously when drawing is unavailable. Call [method flush_pending_mesh_cloths] when driving manually without drawing.
+		</constant>
+		<constant name="SOLVE_AUTO" value="3" enum="SolveMode">
+			Choose serial or parallel solving based on workload. Automatic scene updates can batch independent groups before drawing. Explicit [method advance] calls return synchronously.
+		</constant>
+		<constant name="VELOCITY_ADD" value="0" enum="ForceMode">
+			Adds a mass-weighted force.
+		</constant>
+		<constant name="VELOCITY_CHANGE" value="1" enum="ForceMode">
+			Resets velocity before applying a mass-weighted force.
+		</constant>
+		<constant name="VELOCITY_ADD_WITHOUT_DEPTH" value="10" enum="ForceMode">
+			Adds a force independent of depth.
+		</constant>
+		<constant name="VELOCITY_CHANGE_WITHOUT_DEPTH" value="11" enum="ForceMode">
+			Resets velocity before applying a depth-independent force.
+		</constant>
+		<constant name="CLOCK_PROCESS" value="0" enum="UpdateClock">
+			Use the process callback.
+		</constant>
+		<constant name="CLOCK_PHYSICS" value="1" enum="UpdateClock">
+			Use the physics callback.
+		</constant>
+		<constant name="CLOCK_UNSCALED" value="2" enum="UpdateClock">
+			Use the unscaled process step.
+		</constant>
+		<constant name="CLOCK_MANUAL" value="3" enum="UpdateClock">
+			Advance explicitly with the project time scale.
+		</constant>
+		<constant name="CLOCK_SKELETON" value="4" enum="UpdateClock">
+			Use a Mesh Driver at [member driver_path].
+		</constant>
+		<constant name="CLOCK_MANUAL_UNSCALED" value="5" enum="UpdateClock">
+			Advance explicitly ignoring the project time scale.
+		</constant>
+	</constants>
+</class>

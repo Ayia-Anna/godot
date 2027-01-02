@@ -1,0 +1,6 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://network.gd" id="1"]
+
+[node name="Network" type="Node3D"]
+script = ExtResource("1")
